@@ -35,7 +35,7 @@ let _dayManager = null;
 function getDayManager() {
   if (!_dayManager) {
     _dayManager = new AutonomousDayManager({
-      env: 'DEMO',
+      env: process.env.ENTRADE_ENV || 'DEMO',
       chatId: config.telegram?.chatIdTradingDemo || '-5509642518',
     });
   }
@@ -759,7 +759,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // Đóng lệnh trên sàn Entrade Demo qua DayManager
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = getDayManager();
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(exitResult.exitPrice, exitResult.reason);
         }
@@ -852,7 +852,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // Đóng lệnh trên sàn Entrade Demo qua DayManager
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = getDayManager();
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(exitResult.exitPrice, exitResult.reason);
         }
@@ -1103,8 +1103,8 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO)
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
-        await dayMgr?.openPosition({
+        const dayMgr = getDayManager();
+        await dayMgr.openPosition({
           side: proposedDirection,
           entryPrice: candle.close,
           slPrice: plan.sl,
@@ -1528,7 +1528,7 @@ async function fastTickCycle() {
 
     // Đồng bộ giám sát PnL & Khóa Lợi Nhuận (Profit Lock Guard) theo thời gian thực trên Entrade Demo
     try {
-      const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+      const dayMgr = getDayManager();
       if (dayMgr && dayMgr.activePosition) {
         await dayMgr.onPriceTick(currentPrice);
         // Nếu Profit Lock Guard đã chốt/cắt lệnh trên sàn -> đồng bộ trạng thái Scalper
@@ -2261,9 +2261,10 @@ function start() {
 
   // Chỉ chạy Morning Routine nếu đang là khung giờ mở cửa buổi sáng (08:50 - 09:05)
   const currentHM = getVnTimeHHMM();
-  if (config.legacyEntradeDemoEnabled && currentHM >= '08:50' && currentHM <= '09:05') {
+  if (currentHM >= '08:50' && currentHM <= '09:05') {
     try {
-      getDayManager().startMorningRoutine().catch(e => console.error('   ⚠️ [Scalper] Morning routine error:', e.message));
+      const dayMgr = getDayManager();
+      dayMgr.startMorningRoutine().catch(e => console.error('   ⚠️ [Scalper] Morning routine error:', e.message));
     } catch (e) {
       console.error('   ⚠️ [Scalper] DayManager init error:', e.message);
     }

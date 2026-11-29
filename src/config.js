@@ -20,16 +20,13 @@ const geminiKey3 = cleanApiKey(process.env.GEMINI_API_KEY_AI3) || geminiKey1;
 const geminiKey4 = cleanApiKey(process.env.GEMINI_API_KEY_AI4) || geminiKey2 || geminiKey1;
 
 const config = {
-  legacyEntradeDemoEnabled: process.env.LEGACY_ENTRADE_DEMO_ENABLED === 'true',
   // Telegram - Multi-Bot (mỗi AI 1 bot riêng)
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN,        // AI 1: Bot thông báo (main)
     botTokenAI2: process.env.TELEGRAM_BOT_TOKEN_AI2, // AI 2: Chuyên gia
     botTokenAI3: process.env.TELEGRAM_BOT_TOKEN_AI3, // AI 3: Chuyên gia Flash
     botTokenAI4: process.env.TELEGRAM_BOT_TOKEN_AI4, // AI 4: AI Phản biện
-    chatId: process.env.TELEGRAM_CHAT_ID?.trim(),
-    portfolioUserIds: (process.env.TELEGRAM_PORTFOLIO_USER_IDS || '')
-      .split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id)),
+    chatId: process.env.TELEGRAM_CHAT_ID,
     chatIdDerivatives: process.env.TELEGRAM_CHAT_ID_PS || process.env.TELEGRAM_CHAT_ID, // Nhóm Phái sinh
     chatIdTradingDemo: process.env.TELEGRAM_CHAT_ID_TRADING_DEMO || '-5509642518', // Nhóm Trading Demo
     disableLegacyPsNoti: false, // Luôn bật toàn bộ thông báo Phái sinh (không mute)

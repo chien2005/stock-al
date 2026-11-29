@@ -34,8 +34,8 @@ const entradeConfig = {
 
   // Thông tin định danh tài khoản Entrade
   credentials: {
-    username: (process.env.ENTRADE_USERNAME || '').toString().trim().replace(/^['"]|['"]$/g, ''),
-    password: (process.env.ENTRADE_PASSWORD || '').toString().trim().replace(/^['"]|['"]$/g, ''),
+    username: (process.env.ENTRADE_USERNAME || 'pdchien97@gmail.com').toString().trim().replace(/^['"]|['"]$/g, ''),
+    password: (process.env.ENTRADE_PASSWORD || '200597Cc$').toString().trim().replace(/^['"]|['"]$/g, ''),
     investorId: process.env.ENTRADE_INVESTOR_ID ? parseInt(process.env.ENTRADE_INVESTOR_ID) : 1000072805,
     investorAccountIdDemo: 1000076317,
     investorAccountIdLive: 1000069866,

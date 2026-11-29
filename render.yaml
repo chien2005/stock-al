@@ -3,7 +3,7 @@ services:
     name: vn-stock-bot
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm install
     startCommand: node src/index.js
     healthCheckPath: /health
     envVars:
@@ -56,8 +56,6 @@ services:
       - key: ENTRADE_PASSWORD
         sync: false
       - key: ENTRADE_ACCOUNT_NO
-        sync: false
-      - key: LEGACY_ENTRADE_DEMO_ENABLED
         sync: false
       - key: ENTRADE_ENV
         value: "DEMO"

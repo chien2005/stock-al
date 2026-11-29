@@ -15,7 +15,6 @@ class MarketDataService {
     this.qualityGate = options.qualityGate || new DataQualityGate();
     this.clock = options.clock || { now: () => Date.now() };
     this.lastEnvelope = null;
-    this.lastFreshEnvelope = null;
     this.activeContract = null;
   }
 
@@ -86,21 +85,11 @@ class MarketDataService {
     };
 
     // Run quality validation gate
-    const previous = this.lastFreshEnvelope;
-    const sameStream = previous?.sessionId === event.sessionId &&
-      previous?.instrument.contractId === event.instrument.contractId;
-    const validation = this.qualityGate.validateEvent(event, sameStream ? previous : null, now);
+    const validation = this.qualityGate.validateEvent(event, this.lastEnvelope, now);
     event.quality.state = validation.state;
     event.quality.reasons = validation.reasons;
     event.quality.ageMs = validation.ageMs;
 
-    const volumeReset = validation.state === QUALITY_STATES.DEGRADED &&
-      validation.reasons.length === 1 &&
-      validation.reasons[0] === 'VOLUME_CUMULATIVE_DECREASE_RESET_REQUIRED';
-    if ((validation.state === QUALITY_STATES.FRESH || volumeReset) &&
-        (!previous || event.receivedTs > previous.receivedTs)) {
-      this.lastFreshEnvelope = event;
-    }
     this.lastEnvelope = event;
     return event;
   }

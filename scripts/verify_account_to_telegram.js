@@ -84,6 +84,7 @@ async function sendAccountVerification() {
 🎯 <b>[ENTRADE APP] BÁO CÁO VỊ THẾ & KÝ QUỸ CHÍNH XÁC 100%</b>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 👤 <b>Chủ tài khoản:</b> <b>${entradeConfig.credentials.ownerName}</b>
+📧 <b>Tài khoản:</b> <code>pdchien97@gmail.com</code>
 🆔 <b>Investor ID:</b> <code>${client.investorId}</code>
 💼 <b>Tiểu khoản Demo:</b> <code>${bal.investorAccountId || entradeConfig.credentials.investorAccountIdDemo}</code>
 💰 <b>Vốn tiền mặt khả dụng:</b> <code>${totalCash.toLocaleString('vi-VN')} đ</code> (<b>1 TỶ ĐỒNG</b>)

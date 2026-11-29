@@ -222,7 +222,7 @@ function evaluateStrategies({
       candidates.push({
         strategyId: 'S06',
         name: 'Spring Reclaim (Rũ Nền Thành Công)',
-        status: !STOCK_HUNTER_CONFIG.strategies.reversalLiveEnabled ? 'RESEARCH_ONLY' : 'CONFIRMED',
+        status: (isBottomSpring && !STOCK_HUNTER_CONFIG.strategies.reversalLiveEnabled) ? 'RESEARCH_ONLY' : 'CONFIRMED',
         isReversal: isBottomSpring,
         triggerLevel: zones.nearestSupport.low,
         invalidationLevel: curBar?.low || zones.nearestSupport.low * 0.97,

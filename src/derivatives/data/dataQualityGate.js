@@ -53,14 +53,14 @@ class DataQualityGate {
       state = QUALITY_STATES.INVALID;
     }
 
-    if (!Number.isFinite(event.cumulativeVolume) || event.cumulativeVolume < 0) {
+    if (typeof event.cumulativeVolume !== 'number' || isNaN(event.cumulativeVolume) || event.cumulativeVolume < 0) {
       reasons.push('VOLUME_NEGATIVE_OR_NAN');
       state = QUALITY_STATES.INVALID;
     }
 
     // DQ-01 / DQ-03: Freshness check
     const receivedAge = asOfMs - (event.receivedTs || asOfMs);
-    if (state !== QUALITY_STATES.INVALID && receivedAge > this.staleThresholdMs) {
+    if (receivedAge > this.staleThresholdMs) {
       state = QUALITY_STATES.STALE;
       reasons.push(`STALE_DATA_AGE_${receivedAge}MS`);
     } else if (receivedAge > this.degradedThresholdMs || event.flags?.cached || event.flags?.fallback) {
@@ -70,7 +70,7 @@ class DataQualityGate {
     }
 
     // DQ-05: Cumulative volume drop check
-    if (state === QUALITY_STATES.FRESH && Number.isFinite(previousEvent?.cumulativeVolume)) {
+    if (previousEvent && typeof previousEvent.cumulativeVolume === 'number') {
       if (event.cumulativeVolume < previousEvent.cumulativeVolume) {
         reasons.push('VOLUME_CUMULATIVE_DECREASE_RESET_REQUIRED');
         state = QUALITY_STATES.DEGRADED;

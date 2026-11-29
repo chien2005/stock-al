@@ -306,7 +306,7 @@ function runDecisionPipeline({
       marketRegime,
       quote,
       eventFlags: metaFlags,
-      dataStatus: feat && quote?.quality === 'VALID' ? 'VALID' : 'STALE_OR_MISSING',
+      dataStatus: feat && quote?.quality === 'VALID' ? 'VALID' : (!feat ? 'MISSING' : 'VALID'),
     });
     if (avoid) avoidCandidates.push({ ...avoid, sector: inst.sector });
 
@@ -314,7 +314,6 @@ function runDecisionPipeline({
     // V2.1: Khóa BUY toàn thị trường nếu độ phủ dữ liệu Universe < minUniverseCoverage (98%)
     if ((marketRegime.breadth?.coverage ?? 0) < cfg.market.minUniverseCoverage) continue;
     if (!inst.eligibleForBuy || !feat || !zones || !sd) continue;
-    if (quote?.quality !== 'VALID' || inst.qualityState !== 'QUALITY_PASS') continue;
     if (metaFlags.materialRisk || metaFlags.highRiskUpcomingEvent) continue;
     if (marketRegime.regime === 'UNKNOWN' || marketRegime.regime === 'PANIC') continue;
 

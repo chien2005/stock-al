@@ -232,12 +232,12 @@ async function runFastPositionGuardian() {
     const dataStatus = quote && quote.quality === 'VALID' ? 'VALID' : 'STALE_OR_MISSING';
 
     // Cập nhật highWatermark trong ledger
-    if (dataStatus === 'VALID' && Number.isFinite(quote.priceVnd) && quote.priceVnd > 0) {
+    if (quote && quote.priceVnd > 0) {
       for (const lot of lots) {
         const realLot = ledgerService.state.positionLots.find(l => l.lotId === lot.lotId);
         if (realLot) {
           realLot.lastPriceVnd = quote.priceVnd;
-          realLot.highWatermarkVnd = Math.max(realLot.highWatermarkVnd || 0, quote.priceVnd);
+          realLot.highWatermarkVnd = Math.max(realLot.highWatermarkVnd || 0, quote.highVnd || quote.priceVnd);
         }
       }
       ledgerService.save();
