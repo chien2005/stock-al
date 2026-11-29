@@ -32,14 +32,17 @@ class AlertRuntime {
     // Ingest lock to ensure serialized processing (no concurrent tick overlaps)
     this.isIngesting = false;
     this.lastTickTime = 0;
+    this.generation = 0;
+    this.previousSnapshot = null;
   }
 
   /**
    * Start independent alert loop
    */
   async start() {
-    if (this.isRunning) return;
+    if (this.isRunning || !this.config.enabled || this.config.mode === 'OFF') return;
     this.isRunning = true;
+    const generation = ++this.generation;
 
     console.log(`\n🔮 [AlertRuntime V10.0] Khởi động chế độ: ${this.config.mode.toUpperCase()}`);
     console.log(`   🛡️ Alert-Only: ${this.config.alertOnly} | SendOrders: ${this.config.sendOrders}`);
@@ -55,6 +58,8 @@ class AlertRuntime {
     } catch (e) {
       console.warn(`   ⚠️ [AlertRuntime] Lỗi resolve contracts:`, e.message);
     }
+
+    if (generation !== this.generation) return;
 
     // Schedule regular polling
     this.pollTimer = setInterval(() => {
@@ -73,6 +78,10 @@ class AlertRuntime {
   stop() {
     if (!this.isRunning) return;
     this.isRunning = false;
+    this.generation++;
+    this.previousSnapshot = null;
+    this.aggregator1m.reset();
+    this.aggregator5m.reset();
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -86,17 +95,40 @@ class AlertRuntime {
   async pollCycle() {
     if (!this.isRunning || this.isIngesting) return;
     this.isIngesting = true;
+    const generation = this.generation;
 
     try {
       // 1. Fetch live futures envelope
       const envelope = await this.snapshotAdapter.fetchFuturesEnvelope('VN30F1M');
+      if (generation !== this.generation) return;
+
+      const previous = this.previousSnapshot;
+      const sameStream = previous &&
+        envelope.sessionId === previous.sessionId &&
+        envelope.instrument.contractId === previous.instrument.contractId;
+      if (previous && envelope.receivedTs <= previous.receivedTs) return;
+      if (envelope.flags.cached || envelope.flags.fallback ||
+          envelope.instrument.contractId === 'UNKNOWN') return;
+
+      const volumeReset = envelope.quality.state === 'DEGRADED' &&
+        envelope.quality.reasons.length === 1 &&
+        envelope.quality.reasons[0] === 'VOLUME_CUMULATIVE_DECREASE_RESET_REQUIRED';
+      if (envelope.quality.state !== 'FRESH' && !volumeReset) return;
+
+      if (!sameStream || volumeReset) {
+        this.aggregator1m.reset();
+        this.aggregator5m.reset();
+      }
+      this.previousSnapshot = envelope;
       this.lastTickTime = envelope.receivedTs;
 
-      // 2. Feed into candle aggregators
-      const m1Event = this.aggregator1m.ingest(envelope);
-      const m5Event = this.aggregator5m.ingest(envelope);
-
-      // Future engines (PPFE, rolling windows, forecast store) will receive envelope here
+      // A snapshot reports the size of the last trade, which can repeat on every poll.
+      const continuous = sameStream && !volumeReset &&
+        envelope.receivedTs - previous.receivedTs <= this.config.snapshotIntervalMs * 2;
+      const volumeDelta = continuous ? envelope.cumulativeVolume - previous.cumulativeVolume : 0;
+      const tick = { ...envelope, lastTradeVolume: Math.max(0, volumeDelta) };
+      this.aggregator1m.ingest(tick);
+      this.aggregator5m.ingest(tick);
     } finally {
       this.isIngesting = false;
     }

@@ -203,7 +203,7 @@ async function main() {
   startDerivativeAlerts();
 
   cron.schedule('59 8 * * 1-5', async () => {
-    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (!config.legacyEntradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     try {
       const { getDayManager } = require('./derivatives/volumeScalper');
       await getDayManager().startMorningRoutine();
@@ -269,6 +269,7 @@ async function main() {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         status: 'ok',
+        revision: process.env.RENDER_GIT_COMMIT || null,
         bot: `AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion}`,
         mode: STOCK_HUNTER_CONFIG.mode,
         active: isCurrentInstanceActive(),

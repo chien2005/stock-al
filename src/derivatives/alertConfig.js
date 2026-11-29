@@ -10,7 +10,7 @@
 const { config: globalConfig } = require('../config');
 
 const ALERT_CONFIG_SEED = {
-  enabled: process.env.DERIVATIVE_ALERT_V10_ENABLED === 'true' || true,
+  enabled: (process.env.DERIVATIVE_ALERT_V10_ENABLED ?? 'true') === 'true',
   mode: process.env.DERIVATIVE_ALERT_MODE || 'SHADOW', // 'SHADOW' | 'LIVE' | 'OFF'
   alertOnly: true,
   sendOrders: false, // HARD INVARIANT: must NEVER be true
@@ -61,6 +61,9 @@ function validateAlertConfig(cfg = ALERT_CONFIG_SEED) {
 
   if (cfg.sendOrders === true) {
     errors.push('CRITICAL INVARIANT VIOLATION: sendOrders must NEVER be true in alert runtime (ARC-05, NFR-07)');
+  }
+  if (!['SHADOW', 'LIVE', 'OFF'].includes(cfg.mode)) {
+    errors.push('mode must be SHADOW, LIVE, or OFF');
   }
   if (cfg.alertOnly !== true) {
     errors.push('alertOnly must be true');

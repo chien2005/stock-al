@@ -208,6 +208,10 @@ class LedgerService {
       return { ok: false, reason: 'DUPLICATE_FILL_ID', fillId: id };
     }
 
+    if (!Number.isInteger(qty) || qty <= 0 || !Number.isFinite(priceVnd) || priceVnd <= 0) {
+      return { ok: false, reason: 'INVALID_QTY_OR_PRICE' };
+    }
+
     this.reconcileAt(sellTimestamp);
     const eligibleLots = this.state.positionLots.filter(l => l.symbol === sym && l.qty > 0 && l.availableQty > 0);
     const totalAvailable = eligibleLots.reduce((s, l) => s + l.availableQty, 0);

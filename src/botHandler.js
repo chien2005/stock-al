@@ -28,6 +28,16 @@ const { isLotSettledAt } = require('./stock_hunter/core/calendar');
 
 let bot = null;
 
+function canAccessPortfolio(msg) {
+  if (!msg.from || msg.sender_chat) return false;
+  const chatId = String(msg.chat.id);
+  const userId = String(msg.from?.id);
+  if (chatId !== config.telegram.chatId) return false;
+  const allowedUsers = config.telegram.portfolioUserIds;
+  if (allowedUsers.length > 0) return allowedUsers.includes(userId);
+  return msg.chat.type === 'private' && userId === chatId;
+}
+
 function startBotHandler() {
   if (!config.telegram.botToken) {
     console.log('⚠️ Không có TELEGRAM_BOT_TOKEN, bỏ qua bot handler.');
@@ -147,6 +157,7 @@ async function handleScanCommand(msg) {
 }
 
 async function handleBuyFillCommand(msg, match) {
+  if (!canAccessPortfolio(msg)) return;
   const chatId = msg.chat.id;
   const parts = match[1].trim().split(/\s+/);
   if (parts.length < 3) {
@@ -163,6 +174,7 @@ async function handleBuyFillCommand(msg, match) {
 
   const ledger = getLedgerService();
   const res = ledger.recordBuyFill({
+    fillId: 'TG_' + chatId + '_' + msg.message_id,
     symbol,
     qty,
     priceVnd,
@@ -186,6 +198,7 @@ async function handleBuyFillCommand(msg, match) {
 }
 
 async function handleSellFillCommand(msg, match) {
+  if (!canAccessPortfolio(msg)) return;
   const chatId = msg.chat.id;
   const parts = match[1].trim().split(/\s+/);
   if (parts.length < 3) {
@@ -199,7 +212,13 @@ async function handleSellFillCommand(msg, match) {
   const priceVnd = rawPrice < 1000 ? Math.round(rawPrice * 1000) : Math.round(rawPrice);
 
   const ledger = getLedgerService();
-  const res = ledger.recordSellFill({ symbol, qty, priceVnd, reason: 'MANUAL_SELL' });
+  const res = ledger.recordSellFill({
+    fillId: 'TG_' + chatId + '_' + msg.message_id,
+    symbol,
+    qty,
+    priceVnd,
+    reason: 'MANUAL_SELL',
+  });
 
   if (!res.ok) {
     await bot.sendMessage(chatId, `❌ Không ghi nhận được lệnh bán: <code>${res.reason}</code> (Khả dụng: ${res.available ?? 0} cp)`, { parse_mode: 'HTML' });
@@ -217,6 +236,7 @@ async function handleSellFillCommand(msg, match) {
 }
 
 async function handleConfirmBrokerCommand(msg, match) {
+  if (!canAccessPortfolio(msg)) return;
   const chatId = msg.chat.id;
   const symbol = match[1].trim().toUpperCase();
   const ledger = getLedgerService();
@@ -225,6 +245,7 @@ async function handleConfirmBrokerCommand(msg, match) {
 }
 
 async function handlePortfolioCommand(msg) {
+  if (!canAccessPortfolio(msg)) return;
   const chatId = msg.chat.id;
   const ledger = getLedgerService();
   const snap = ledger.reconcileAt(new Date());

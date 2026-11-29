@@ -92,7 +92,8 @@ function evaluateAvoidReasons({
   }
 
   // A11 QUALITY_UNKNOWN
-  if (universeGate?.failReasons?.some(r => r.startsWith('U06'))) {
+  if (universeGate?.qualityState === 'UNKNOWN' ||
+      universeGate?.failReasons?.some(r => r.startsWith('U06'))) {
     reasons.push({ code: 'A11_QUALITY_UNKNOWN', severity: 55, detail: 'Thiếu dữ liệu chất lượng cơ bản bắt buộc' });
   }
 

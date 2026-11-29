@@ -22,6 +22,8 @@ class AutonomousDayManager {
     this.chatId = options.chatId || config.telegram.chatIdTradingDemo || '-5509642518';
     this.telegramToken = config.telegram.botToken;
     this.isSimulation = options.isSimulation || false;
+    this.morningRun = null;
+    this.lastMorningDate = null;
 
     // Quản lý trạng thái ngày
     this.dateStr = new Date().toLocaleDateString('vi-VN');
@@ -56,6 +58,20 @@ class AutonomousDayManager {
    * BƯỚC 1: 8h59 SÁNG — ĐĂNG NHẬP, XÁC ĐỊNH VỐN ĐẦU NGÀY
    */
   async startMorningRoutine() {
+    const date = new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    if (this.morningRun) return this.morningRun;
+    if (this.lastMorningDate === date) return true;
+
+    this.morningRun = this.initializeMorning(date);
+    try {
+      return await this.morningRun;
+    } finally {
+      this.morningRun = null;
+    }
+  }
+
+  async initializeMorning(date) {
+    this.dateStr = date;
     console.log(`\n⏰ [08:59] KÍCH HOẠT QUY TRÌNH ĐẦU NGÀY...`);
 
     const loginRes = await this.client.login();
@@ -88,6 +104,7 @@ class AutonomousDayManager {
 🚀 <i>Bot đã sẵn sàng đón sóng ATO và phiên 9h00!</i>
 `;
     await this.sendNoti(msg.trim());
+    this.lastMorningDate = date;
     return true;
   }
 
@@ -121,7 +138,6 @@ class AutonomousDayManager {
     const orderRes = await this.client.placeOrder({
       symbol: 'VN30F1M',
       side,
-      price: entryPrice,
       quantity: 1,
       orderType: 'MTL'
     });
@@ -151,7 +167,7 @@ class AutonomousDayManager {
     const msg = `
 ${icon} [ENTRADE DEMO]
 ━━━━━━━━━━━━━━━━━━━━━━
-🎯 <b>Giá khớp (Entry):</b> <code>${entryPrice.toFixed(1)}</code>
+🎯 <b>Giá tham chiếu lúc gửi MTL:</b> <code>${entryPrice.toFixed(1)}</code>
 🛡️ <b>Stoploss ban đầu:</b> <code>${slPrice.toFixed(1)}</code> (-${riskPoints}đ)
 🎯 <b>Mục tiêu (TP):</b> <code>${tpTarget}</code>
 💡 <b>Lý do vào lệnh:</b> ${reason}

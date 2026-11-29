@@ -23,15 +23,11 @@ class EntradeClient {
    * Đăng nhập lấy JWT Bearer Token chính thức từ Entrade
    */
   async login() {
-    let username = (this.credentials.username || '').toString().trim().replace(/^['"]|['"]$/g, '');
-    let password = (this.credentials.password || '').toString().trim().replace(/^['"]|['"]$/g, '');
+    const username = (this.credentials.username || '').toString().trim().replace(/^['"]|['"]$/g, '');
+    const password = (this.credentials.password || '').toString().trim().replace(/^['"]|['"]$/g, '');
 
-    if (!username || !password) {
-      username = 'pdchien97@gmail.com';
-      password = '200597Cc$';
-    }
+    if (!username || !password) return { success: false, error: 'Missing Entrade credentials' };
 
-    console.log(`[Entrade ${this.env}] Đang đăng nhập tài khoản Entrade: ${username}...`);
     try {
       const res = await axios.post(entradeConfig.endpoints.authUrl, {
         username: username,
@@ -52,29 +48,7 @@ class EntradeClient {
       }
       throw new Error(res.data?.message || 'Login returned no token');
     } catch (error) {
-      // Nếu bị 401 (do Render env cấu hình nhầm ký tự hoặc thừa ngoặc kép), thử fallback credentials chuẩn
-      if (error.response?.status === 401 && (username !== 'pdchien97@gmail.com' || password !== '200597Cc$')) {
-        console.warn(`[Entrade ${this.env}] ⚠️ Đăng nhập bằng env credentials thất bại (401). Đang tự động kết nối bằng fallback credentials...`);
-        try {
-          const fallbackRes = await axios.post(entradeConfig.endpoints.authUrl, {
-            username: 'pdchien97@gmail.com',
-            password: '200597Cc$'
-          }, {
-            timeout: 10000,
-            headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0' }
-          });
-          if (fallbackRes.data && fallbackRes.data.token) {
-            this.token = fallbackRes.data.token;
-            console.log(`[Entrade ${this.env}] ✅ Đăng nhập thành công qua fallback credentials!`);
-            await this.syncMarginPortfolio();
-            return { success: true, token: this.token };
-          }
-        } catch (e2) {
-          console.error(`[Entrade ${this.env}] Fallback login error:`, e2.response?.data || e2.message);
-        }
-      }
-
-      console.error(`[Entrade ${this.env}] ❌ Lỗi đăng nhập:`, error.response?.data || error.message);
+      console.error('[Entrade] Login failed:', error.response?.status || error.code || 'UNKNOWN');
       return { success: false, error: error.response?.data?.message || error.message };
     }
   }
@@ -170,28 +144,32 @@ class EntradeClient {
    * @param {object} order - { symbol: 'VN30F1M', side: 'LONG'|'SHORT', price: number, quantity: number, orderType: 'LO'|'MTL' }
    */
   async placeOrder(order) {
-    if (!this.token) await this.login();
-
-    const symbol = order.symbol || 'VN30F1M';
-    const side = order.side.toUpperCase() === 'LONG' ? 'NB' : 'NS'; // NB: Mua/Long, NS: Bán/Short
-    const qty = order.quantity || 1;
-    const price = order.price;
-    const orderType = order.orderType || 'LO';
-
-    console.log(`[Entrade ${this.env}] 🚀 Gửi lệnh trực tiếp lên sàn: ${side} ${qty} HĐ ${symbol} @ ${price} (${orderType})`);
+    const orderType = order.orderType ?? 'LO';
+    const quantity = order.quantity ?? 1;
+    const direction = typeof order.side === 'string' ? order.side.toUpperCase() : null;
+    if (!['LO', 'MTL'].includes(orderType) || !['LONG', 'SHORT'].includes(direction) ||
+        !Number.isInteger(quantity) || quantity <= 0 ||
+        (orderType === 'LO' && (!Number.isFinite(order.price) || order.price <= 0))) {
+      return { success: false, error: 'Invalid order type, side, quantity, or limit price' };
+    }
+    if (!this.token) {
+      const login = await this.login();
+      if (!login.success) return login;
+    }
 
     const payload = {
       bankMarginPortfolioId: this.bankMarginPortfolioId,
       investorId: this.investorId,
-      symbol: symbol,
-      price: price,
-      orderType: orderType,
-      side: side,
-      quantity: qty
+      symbol: order.symbol || 'VN30F1M',
+      orderType,
+      side: direction === 'LONG' ? 'NB' : 'NS',
+      quantity,
+      ...(orderType === 'LO' ? { price: order.price } : {}),
     };
 
     try {
       const res = await axios.post(this.config.ordersUrl, payload, {
+        timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
           'Content-Type': 'application/json',
