@@ -37,6 +37,7 @@ const entradeConfig = {
     username: (process.env.ENTRADE_USERNAME || '').toString().trim().replace(/^['"]|['"]$/g, ''),
     password: (process.env.ENTRADE_PASSWORD || '').toString().trim().replace(/^['"]|['"]$/g, ''),
     investorId: process.env.ENTRADE_INVESTOR_ID ? parseInt(process.env.ENTRADE_INVESTOR_ID) : 1000072805,
+    investorIdFromEnv: Boolean(process.env.ENTRADE_INVESTOR_ID),
     investorAccountIdDemo: 1000076317,
     investorAccountIdLive: 1000069866,
     bankMarginPortfolioId: 34, // Gói ký quỹ phái sinh Entrade

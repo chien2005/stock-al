@@ -42,6 +42,18 @@ class EntradeClient {
 
       if (res.data && res.data.token) {
         this.token = res.data.token;
+        try {
+          const payload = JSON.parse(Buffer.from(this.token.split('.')[1], 'base64url').toString('utf8'));
+          if (payload.investorId && !entradeConfig.credentials.investorIdFromEnv) {
+            this.investorId = Number(payload.investorId);
+          }
+          if (payload.fullName) {
+            this.ownerName = payload.fullName;
+          }
+          if (payload.username) {
+            this.loggedInUsername = payload.username;
+          }
+        } catch (e) { /* ignore JWT parse error */ }
         console.log(`[Entrade ${this.env}] ✅ Đăng nhập thành công! Token đã được cấp.`);
         await this.syncMarginPortfolio();
         return { success: true, token: this.token };

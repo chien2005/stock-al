@@ -110,7 +110,7 @@ class AutonomousDayManager {
 🌅 <b>[ENTRADE DEMO] KHỞI ĐỘNG PHIÊN GIAO DỊCH VN30F</b>
 📅 Ngày: <b>${this.dateStr}</b> | Giờ: <b>08:59:00</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-👤 Chủ tài khoản: <b>${this.client.credentials.ownerName || 'Phạm Đức Chiến'}</b>
+👤 Chủ tài khoản: <b>${this.client.ownerName || this.client.credentials.ownerName || 'Entrade Trader'}</b>
 🆔 Tiểu khoản Demo: <code>${bal.investorAccountId || this.client.credentials.investorAccountIdDemo}</code> (ID: ${this.client.investorId})
 💰 <b>Vốn thực tế trên App Entrade:</b> <code>${this.initialEquity.toLocaleString('vi-VN')} đ</code>
 
