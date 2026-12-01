@@ -32,7 +32,9 @@ services:
       - key: TELEGRAM_CHAT_ID
         sync: false
       - key: TELEGRAM_CHAT_ID_PS
-        sync: false
+        value: "-1004377440384"
+      - key: TELEGRAM_CHAT_ID_TRADING_DEMO
+        value: "-5509642518"
       - key: TELEGRAM_BOT_TOKEN_AI2
         sync: false
       - key: TELEGRAM_BOT_TOKEN_AI3
@@ -58,6 +60,6 @@ services:
       - key: ENTRADE_ACCOUNT_NO
         sync: false
       - key: LEGACY_ENTRADE_DEMO_ENABLED
-        sync: false
+        value: "true"
       - key: ENTRADE_ENV
         value: "DEMO"

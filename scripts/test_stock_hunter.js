@@ -108,10 +108,9 @@ test('T01-T05', 'Phân loại chính xác session HOSE ATO / Continuous / Lunch 
 });
 
 test('P01-P03', 'Tính T+2 qua cuối tuần & ngày nghỉ lễ chính xác', () => {
-  // Mua Thứ Hai 2026-11-23 -> T+2 là Thứ Tư 2026-11-25
-  assert.strictEqual(sh.calendar.calculateSettlementDate('2026-11-23'), '2026-11-25');
-  // Mua Thứ Sáu 2026-11-20 -> T+2 là Thứ Ba 2026-11-24
-  assert.strictEqual(sh.calendar.calculateSettlementDate('2026-11-20'), '2026-11-24');
+  // Lịch VSDC: nghỉ 24/11. Mua 23/11 về 26/11, mua 20/11 về 25/11.
+  assert.strictEqual(sh.calendar.calculateSettlementDate('2026-11-23'), '2026-11-26');
+  assert.strictEqual(sh.calendar.calculateSettlementDate('2026-11-20'), '2026-11-25');
   // Mua Thứ Năm 2026-04-29 (trước lễ 30/4 & 01/5) -> nhảy qua lễ + T7/CN
   const settleHoliday = sh.calendar.calculateSettlementDate('2026-04-29');
   assert.strictEqual(settleHoliday, '2026-05-05');
@@ -280,7 +279,7 @@ test('R02-P01-P06-E01-E05-E08', 'Ledger T+2 locked/available, chống duplicate 
     buyTimestamp: new Date('2026-11-23T10:00:00+07:00'),
   });
   assert.strictEqual(buy1.ok, true);
-  assert.strictEqual(buy1.lot.settleDate, '2026-11-25');
+  assert.strictEqual(buy1.lot.settleDate, '2026-11-26');
 
   // P06: Duplicate fill ID -> reject
   const dup = ledger.recordBuyFill({ fillId: 'F-001', symbol: 'DEMO', qty: 500, priceVnd: 20000 });
@@ -292,24 +291,24 @@ test('R02-P01-P06-E01-E05-E08', 'Ledger T+2 locked/available, chống duplicate 
   assert.strictEqual(lowerStop.ok, false);
   assert.strictEqual(lowerStop.reason, 'NEVER_LOWER_STOP_POLICY');
 
-  // P01 + E01: Thứ Ba 2026-11-24 giá chạm 19,150đ -> EXIT_PENDING_LOCKED (hàng chưa về!)
+  // P01 + E01: Thứ Tư 2026-11-25 giá chạm 19,150đ -> EXIT_PENDING_LOCKED (hàng chưa về!)
   const exitTue = sh.exitEngine.evaluateExitForSymbol({
     symbol: 'DEMO',
     lots: ledger.state.positionLots,
     quote: { priceVnd: 19150, lowVnd: 19150, quality: 'VALID' },
-    asOf: new Date('2026-11-24T10:00:00+07:00'),
+    asOf: new Date('2026-11-25T10:00:00+07:00'),
   });
   assert.strictEqual(exitTue.priority, 'P1');
   assert.strictEqual(exitTue.action, 'EXIT_PENDING_LOCKED');
   assert.strictEqual(exitTue.lockedQty, 500);
 
-  // E05: Chiều Thứ Tư 2026-11-25 (14:00, hàng T+2 đã về), giá lãi +1% (20,200) nhưng FAILED_BREAKOUT -> P2 EXIT!
+  // E05: Chiều Thứ Năm 2026-11-26 (14:00, hàng T+2 đã về), giá lãi +1% (20,200) nhưng FAILED_BREAKOUT -> P2 EXIT!
   const exitWed = sh.exitEngine.evaluateExitForSymbol({
     symbol: 'DEMO',
     lots: ledger.state.positionLots,
     quote: { priceVnd: 20200, lowVnd: 20000, quality: 'VALID' },
     supplyDemand: { state: 'SUPPLY_PRESSURE', cues: ['FAILED_BREAKOUT'] },
-    asOf: new Date('2026-11-25T14:00:00+07:00'),
+    asOf: new Date('2026-11-26T14:00:00+07:00'),
   });
   assert.strictEqual(exitWed.priority, 'P2');
   assert.strictEqual(exitWed.action, 'EXIT');
@@ -321,7 +320,7 @@ test('R02-P01-P06-E01-E05-E08', 'Ledger T+2 locked/available, chống duplicate 
 // ── 8. NOTIFICATION FORMATTER ──
 test('N01', 'Bản tin NO_TRADE khi không có kèo đạt chuẩn & không ép đủ ngành', () => {
   const msg = sh.notifierService.formatMainScanReport({
-    asOf: '2026-11-25T14:00:00+07:00',
+    asOf: '2026-11-26T14:00:00+07:00',
     session: 'CONTINUOUS_PM',
     marketRegime: {
       regime: 'DOWNTREND', liquidityLabel: 'LOW', liquidityRatio: 0.78, exposureCap: 0.2,
@@ -363,7 +362,7 @@ test('V21-02', 'SL đã bị xuyên -> lưu stopBreached=true, giá hồi lên t
   });
   assert.strictEqual(buy.ok, true);
 
-  ledger.markSymbolStopBreached('DEMO', 19100, new Date('2026-11-24T10:00:00+07:00'));
+  ledger.markSymbolStopBreached('DEMO', 19100, new Date('2026-11-23T10:00:00+07:00'));
   // Giá hồi lại lên 19,500 (> SL 19,200) -> Vẫn phải bắt buộc EXIT!
   const exitRes = sh.exitEngine.evaluateExitForSymbol({
     symbol: 'DEMO',

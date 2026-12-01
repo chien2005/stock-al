@@ -142,7 +142,10 @@ async function runDerivativesOIJob(session = 'evening') {
 
   try {
     const msg = await oiTracker.buildOIEveningNotificationAsync(session);
-    await sendDerivativesMessage(msg);
+    const sent = session === 'evening'
+      ? await require('./eod/delivery').scheduledDelivery('1935',msg,sendDerivativesMessage)
+      : await sendDerivativesMessage(msg);
+    if (!sent) return false;
     console.log(`   ✅ Derivatives OI [${session}] hoàn thành`);
     return true;
   } catch (e) {

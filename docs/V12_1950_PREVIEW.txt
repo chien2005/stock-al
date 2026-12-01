@@ -1,0 +1,47 @@
+🌙 <b>CHIẾN LƯỢC PHIÊN TIẾP THEO — 19h50</b>
+🗓 Chốt 27/11/2026 → phiên 30/11/2026 · 41I1GC000
+━━━━━━━━━━━━━━━━━━
+
+📊 <b>KẾT PHIÊN</b>
+F1M <b>1.757,1</b> (+23,6đ | +1,36%)
+VN30 1.753,5 · Chênh lệch +3,6đ
+
+🕯 <b>NẾN NGÀY</b> · 🟢 Nến tăng
+Biên 29,3đ · Thân 19,1đ · Râu trên 5,4đ · Râu dưới 4,8đ
+Khớp 262.073 HĐ · gấp 1,2 lần bình quân 5 phiên trước.
+
+<b>🟩 HỖ TRỢ</b>
+• S1  <b>1.752,0–1.753,5</b> · cách 3,6đ · Fibo 15p + Fibo 5p
+• S2  <b>1.750,1–1.750,9</b> · cách 6,2đ · Fibo 5p + giá bình quân phiên
+
+<b>🟥 KHÁNG CỰ</b>
+• R1  <b>1.758,4–1.758,5</b> · cách 1,3đ · đỉnh/đáy 5p + đỉnh/đáy 15p
+• R2  <b>1.762,5</b> · cách 5,4đ · đỉnh phiên + đỉnh/đáy 15p
+
+⭐ <b>VÙNG HỘI TỤ</b>
+• 1.752,0–1.753,5 · Fibo 15p + Fibo 5p + đỉnh/đáy 60p
+• 1.750,1–1.750,9 · Fibo 5p + giá bình quân phiên + Fibo 15p + MA20 · 5p + trục phiên
+• 1.758,4–1.758,5 · đỉnh/đáy 5p + đỉnh/đáy 15p + Fibo 60p
+
+🔥 <b>DÒNG TIỀN &amp; VỊ THẾ</b>
+Ngoại mua 6.574 / bán 5.749 · ròng <b>+825 HĐ</b> · Tự doanh chưa xác minh.
+OI khác nguồn: VPS 42.780 / HNX 37.465 HĐ. Loại khỏi nhận định hướng.
+Số VPS trùng OI của HNX phiên trước.
+
+🎯 <b>DỰ BÁO PHIÊN TỚI · Nghiêng hồi tăng</b>
+15p: trên MA20, RSI 49,8 · 5p: trên MA20, RSI 56,0.
+Trung vị lịch sử: chênh mở cửa -0,6đ · 09h30 -0,2đ · 10h00 -2,4đ (hai mốc sau so với mở cửa).
+Vùng kiểm định trước theo quy tắc: <b>1.758,4–1.758,5</b>.
+Rủi ro đối nghịch: Nhịp dự kiến ngược xu hướng ngày.
+
+━━━━━━━━━━━━━━━━━━
+🧭 <b>CHIẾN LƯỢC TẠI BÀN GIAO DỊCH</b>
+• <b>Bối cảnh:</b> giá ngày dưới MA20, RSI 34,0. Biên thường gặp 17,6–31,8đ (52 phiên tham chiếu).
+• <b>Nhịp cuối:</b> 15 phút trước ATC +5,9đ. Chốt liên tục 1.754,0, ATC 1.757,1. RSI 1p 64,5.
+• <b>ATO:</b> quan sát giá mở so với hai vùng gần nhất.
+<b>Vùng chờ:</b> 1.758,4–1.758,5. Sau ATO, chờ nến 5p đóng trên 1.758,5.
+<b>Điểm quan sát trên 1p:</b> chờ giá quay về chạm 1.758,5. Nến kiểm tra phải đóng lại trên mốc; nến 1p liền sau phải đóng cao hơn đỉnh nến kiểm tra. Chỉ khi đó mới đánh dấu điểm theo dõi ở phút kế tiếp.
+<b>Mục tiêu:</b> 1.762,5. Nếu giá chạm mục tiêu trước xác nhận, bỏ lượt. Qua nghỉ trưa hoặc đứt chuỗi phút phải chờ xác nhận 5p mới.
+Hủy hướng ưu tiên nếu nến 15p đóng dưới 1.752,0.
+Nếu mở cửa vượt mục tiêu, bỏ điểm chờ cũ. Chưa xác minh chi phí khứ hồi nên chỉ theo dõi.
+<i>Kế hoạch thử nghiệm · dữ liệu sơ bộ · V12 · 6d46a468edf2e42c · 2026-11-27-r1-96d31592cb52</i>

@@ -1,0 +1,16 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const {fromObservations} = require('../src/derivatives/eod/context');
+const {hash} = require('../src/derivatives/eod/snapshotStore');
+const {formatClosingOIReport} = require('../src/derivatives/oiTracker');
+const {formatTechnicalPlan} = require('../src/derivatives/eveningPlanEngine');
+const args = process.argv.slice(2);
+const index = args.indexOf('--fixture');
+const name = index >= 0 ? args[index+1] : 'conflict-2711';
+if (!/^[a-z0-9-]+$/.test(name || '')) throw Error('Invalid fixture');
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname,'../fixtures/eod',name+'.json'),'utf8'));
+if (fixture.fixture !== true || (args.includes('--session') && args[args.indexOf('--session')+1] !== fixture.date)) throw Error('Fixture mismatch');
+const session = fromObservations(fixture);
+session.fixture = true;
+session.snapshotId = fixture.date+'-test-'+hash(session).slice(0,12);
+for (const formatter of [formatClosingOIReport,formatTechnicalPlan]) console.log('[TEST OFFLINE · '+name+']\n'+formatter(session)+'\n');

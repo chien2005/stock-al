@@ -397,31 +397,35 @@ function formatRadarNotification(params) {
 
   // 6. BẢN ĐỒ CUNG CẦU & CÁC MỐC FIBO SẮP QUÉT TỚI
   msg += `🎯 <b>BẢN ĐỒ FIBONACCI & MỤC TIÊU SẮP QUÉT TỚI:</b>\n`;
-  msg += `  • <i>Biên sóng phiên: <b>${fibo.swingLow} ➔ ${fibo.swingHigh}</b> (Biên ${fibo.range}đ)</i>\n`;
+  if (fibo && fibo.isAvailable !== false) {
+    msg += `  • <i>Biên sóng phiên: <b>${fibo.swingLow} ➔ ${fibo.swingHigh}</b> (Biên ${fibo.range}đ)</i>\n`;
 
-  // Vùng Cung trên
-  if (sdTargets.nextSupplyTarget) {
-    const t = sdTargets.nextSupplyTarget;
-    msg += `  🔴 <b>VÙNG CUNG TRÊN GẦN NHẤT:</b> <b>${t.price}</b> (${t.levelName}) — <i>cách ${t.dist}đ</i>\n`;
-    msg += `     👉 <i>Mục đích: ${t.role}</i>\n`;
-  }
-  if (sdTargets.huntSupplyTarget && sdTargets.huntSupplyTarget.price !== sdTargets.nextSupplyTarget?.price) {
-    const ht = sdTargets.huntSupplyTarget;
-    msg += `  🚀 <b>VÙNG QUÉT SHORT SQUEEZE:</b> <b>${ht.price}</b> (${ht.levelName}) — <i>cách ${ht.dist}đ (Kéo rướn quét SL Short)</i>\n`;
-  }
+    // Vùng Cung trên
+    if (sdTargets.nextSupplyTarget) {
+      const t = sdTargets.nextSupplyTarget;
+      msg += `  🔴 <b>VÙNG CUNG TRÊN GẦN NHẤT:</b> <b>${t.price}</b> (${t.levelName}) — <i>cách ${t.dist}đ</i>\n`;
+      msg += `     👉 <i>Mục đích: ${t.role}</i>\n`;
+    }
+    if (sdTargets.huntSupplyTarget && sdTargets.huntSupplyTarget.price !== sdTargets.nextSupplyTarget?.price) {
+      const ht = sdTargets.huntSupplyTarget;
+      msg += `  🚀 <b>VÙNG QUÉT SHORT SQUEEZE:</b> <b>${ht.price}</b> (${ht.levelName}) — <i>cách ${ht.dist}đ (Kéo rướn quét SL Short)</i>\n`;
+    }
 
-  // Điểm cân bằng
-  msg += `  ⚖️ <b>RANH GIỚI CÂN BẰNG FIBO 50%:</b> <b>${fibo.f500}</b> <i>(Ranh giới Bull / Bear)</i>\n`;
+    // Điểm cân bằng
+    msg += `  ⚖️ <b>RANH GIỚI CÂN BẰNG FIBO 50%:</b> <b>${fibo.f500}</b> <i>(Ranh giới Bull / Bear)</i>\n`;
 
-  // Vùng Cầu dưới
-  if (sdTargets.nextDemandTarget) {
-    const d = sdTargets.nextDemandTarget;
-    msg += `  🟢 <b>VÙNG CẦU DƯỚI GẦN NHẤT:</b> <b>${d.price}</b> (${d.levelName}) — <i>cách ${d.dist}đ</i>\n`;
-    msg += `     👉 <i>Mục đích: ${d.role}</i>\n`;
-  }
-  if (sdTargets.huntDemandTarget && sdTargets.huntDemandTarget.price !== sdTargets.nextDemandTarget?.price) {
-    const hd = sdTargets.huntDemandTarget;
-    msg += `  💀 <b>VÙNG QUÉT LONG LIQUIDATION:</b> <b>${hd.price}</b> (${hd.levelName}) — <i>cách ${hd.dist}đ (Nhúng xuyên quét SL Long)</i>\n`;
+    // Vùng Cầu dưới
+    if (sdTargets.nextDemandTarget) {
+      const d = sdTargets.nextDemandTarget;
+      msg += `  🟢 <b>VÙNG CẦU DƯỚI GẦN NHẤT:</b> <b>${d.price}</b> (${d.levelName}) — <i>cách ${d.dist}đ</i>\n`;
+      msg += `     👉 <i>Mục đích: ${d.role}</i>\n`;
+    }
+    if (sdTargets.huntDemandTarget && sdTargets.huntDemandTarget.price !== sdTargets.nextDemandTarget?.price) {
+      const hd = sdTargets.huntDemandTarget;
+      msg += `  💀 <b>VÙNG QUÉT LONG LIQUIDATION:</b> <b>${hd.price}</b> (${hd.levelName}) — <i>cách ${hd.dist}đ (Nhúng xuyên quét SL Long)</i>\n`;
+    }
+  } else {
+    msg += `  • <i>Đầu phiên: Đang tích lũy đủ cấu trúc sóng hôm nay để dựng mốc Fibonacci động.</i>\n`;
   }
 
   return msg;
@@ -475,10 +479,10 @@ async function runIntradaySignal(triggerContext = null) {
     const structureInfo = analyzeMarketStructureFromCandles(m5Data, m15Data);
 
     // 4. Smart Money
-    const foreignBuy = oiData ? (oiData.foreignBuy || 0) : 0;
-    const foreignSell = oiData ? (oiData.foreignSell || 0) : 0;
-    const foreignNet = oiData ? (oiData.foreignNet !== undefined ? oiData.foreignNet : (foreignBuy - foreignSell)) : 0;
-    const totalVolume = oiData ? (oiData.totalVolume || 0) : 1;
+    const foreignBuy = oiData && Number.isFinite(oiData.foreignBuy) ? oiData.foreignBuy : 0;
+    const foreignSell = oiData && Number.isFinite(oiData.foreignSell) ? oiData.foreignSell : 0;
+    const foreignNet = oiData && Number.isFinite(oiData.foreignNet) ? oiData.foreignNet : (foreignBuy - foreignSell);
+    const totalVolume = oiData && Number.isFinite(oiData.totalVolume) && oiData.totalVolume > 0 ? oiData.totalVolume : 1;
 
     const vnTime = dataFetcher.getVnTime();
     const todayStr = `${vnTime.getDate()}/${vnTime.getMonth() + 1}/${vnTime.getFullYear()}`;

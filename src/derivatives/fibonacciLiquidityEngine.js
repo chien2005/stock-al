@@ -145,6 +145,20 @@ function _buildFallbackFibonacci() {
  * Phân tích xác suất và sắp xếp các mốc giá theo khả năng cao nhất giá sẽ tiến tới
  */
 function mapSupplyDemandTargets(fibo, currentPrice, m5Data, m1Data, oiData) {
+  if (!fibo || fibo.isAvailable === false) {
+    return {
+      currentPrice: currentPrice || null,
+      equilibrium: null,
+      upperCandidates: [],
+      lowerCandidates: [],
+      nextSupplyTarget: null,
+      huntSupplyTarget: null,
+      nextDemandTarget: null,
+      huntDemandTarget: null,
+      primaryTargetRole: 'NEUTRAL',
+      primaryTarget: null,
+    };
+  }
   const p = currentPrice || fibo.f500;
 
   // 2.1. Tập hợp các mức Cản / Cung phía trên (Resistances / Supply targets)
@@ -157,7 +171,7 @@ function mapSupplyDemandTargets(fibo, currentPrice, m5Data, m1Data, oiData) {
     { price: fibo.f100, levelName: 'Đỉnh cũ Fibo 100%', role: 'Test đỉnh cũ' },
     { price: fibo.fExtHigh1272, levelName: 'Fibo Ext 127.2%', role: 'Quét râu vượt đỉnh / Quét SL phe Short' },
     { price: fibo.fExtHigh1618, levelName: 'Fibo Ext 161.8%', role: 'Mở rộng sóng tăng Golden Extension' },
-  ].filter(c => c.price > p + 0.2);
+  ].filter(c => Number.isFinite(c.price) && c.price > p + 0.2);
 
   // Sắp xếp mức cản gần nhất lên đầu
   upperCandidates.sort((a, b) => a.price - b.price);
@@ -170,7 +184,7 @@ function mapSupplyDemandTargets(fibo, currentPrice, m5Data, m1Data, oiData) {
     { price: fibo.f0, levelName: 'Đáy cũ Fibo 0%', role: 'Test đáy cũ' },
     { price: fibo.fExtLow1272, levelName: 'Fibo Ext 127.2%', role: 'Nhúng xuyên đáy / Quét SL phe Long' },
     { price: fibo.fExtLow1618, levelName: 'Fibo Ext 161.8%', role: 'Mở rộng sóng giảm Climax' },
-  ].filter(c => c.price < p - 0.2);
+  ].filter(c => Number.isFinite(c.price) && c.price < p - 0.2);
 
   // Sắp xếp mức hỗ trợ gần nhất lên đầu
   lowerCandidates.sort((a, b) => b.price - a.price);
@@ -252,7 +266,7 @@ function detectSidewayCrowdZone(fibo, currentPrice, m5Data, m1Data) {
   // Tiêu chí vùng tụ tập đám đông:
   // 1. Biên độ 30 phút gần nhất rất hẹp (< 2.8đ)
   // 2. Hoặc giá đang kẹt giữa Fibo 38.2% và Fibo 61.8% mà không bứt phá được
-  const isInsideEquilibriumBand = Math.abs(currentPrice - fibo.f500) <= 1.6;
+  const isInsideEquilibriumBand = Number.isFinite(fibo?.f500) && Math.abs(currentPrice - fibo.f500) <= 1.6;
   const isTightCompression = chopSpan <= 2.8;
 
   const isSidewayChop = (isTightCompression || (isInsideEquilibriumBand && chopSpan <= 3.6)) && isDryVolume;

@@ -80,20 +80,38 @@ class EntradeClient {
     }
   }
 
+  async _requestWithAuthRetry(fn) {
+    if (!this.token) {
+      const loginRes = await this.login();
+      if (!loginRes.success) throw new Error(loginRes.error || 'Entrade login failed');
+    }
+    try {
+      return await fn();
+    } catch (error) {
+      if (error.response?.status === 401) {
+        console.warn(`[Entrade ${this.env}] 🔄 Token hết hạn (401), đang đăng nhập lại...`);
+        const relogin = await this.login();
+        if (relogin.success) {
+          return await fn();
+        }
+      }
+      throw error;
+    }
+  }
+
   /**
    * Lấy số dư và tài sản thực tế từ hệ thống sàn Entrade (Demo hoặc Live)
    */
   async getAccountBalance() {
-    if (!this.token) await this.login();
-
     try {
       const url = this.config.accountUrl(this.investorId);
-      const res = await axios.get(url, {
+      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+        timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
           'User-Agent': 'Mozilla/5.0'
         }
-      });
+      }));
 
       const data = res.data || {};
       const totalCash = data.totalCash !== undefined ? data.totalCash : 1000000000;
@@ -122,16 +140,15 @@ class EntradeClient {
    * Lấy danh sách lệnh trên sàn Entrade
    */
   async getOrders() {
-    if (!this.token) await this.login();
-
     try {
       const url = `${this.config.ordersUrl}?investorId=${this.investorId}`;
-      const res = await axios.get(url, {
+      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+        timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
           'User-Agent': 'Mozilla/5.0'
         }
-      });
+      }));
       return res.data?.data || [];
     } catch (error) {
       console.error(`[Entrade] Lỗi lấy sổ lệnh:`, error.response?.data || error.message);
@@ -140,8 +157,28 @@ class EntradeClient {
   }
 
   /**
+   * Lấy danh sách vị thế (deals) đang mở trên sàn Entrade
+   */
+  async getDeals() {
+    try {
+      const url = `${this.config.baseUrl}/derivative/deals?investorId=${this.investorId}`;
+      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+        timeout: 10000,
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'User-Agent': 'Mozilla/5.0'
+        }
+      }));
+      return res.data?.data || [];
+    } catch (error) {
+      console.error(`[Entrade] Lỗi lấy vị thế (deals):`, error.response?.data || error.message);
+      return [];
+    }
+  }
+
+  /**
    * Đặt lệnh Mở / Đóng vị thế trực tiếp lên hệ thống Entrade (Trừ thẳng vào tài khoản của bạn)
-   * @param {object} order - { symbol: 'VN30F1M', side: 'LONG'|'SHORT', price: number, quantity: number, orderType: 'LO'|'MTL' }
+   * @param {object} order - { symbol: '41I1GC000', side: 'LONG'|'SHORT', price: number, quantity: number, orderType: 'LO'|'MTL' }
    */
   async placeOrder(order) {
     const orderType = order.orderType ?? 'LO';
@@ -157,7 +194,7 @@ class EntradeClient {
       if (!login.success) return login;
     }
 
-    const payload = {
+    const buildPayload = () => ({
       bankMarginPortfolioId: this.bankMarginPortfolioId,
       investorId: this.investorId,
       symbol: order.symbol || 'VN30F1M',
@@ -165,17 +202,17 @@ class EntradeClient {
       side: direction === 'LONG' ? 'NB' : 'NS',
       quantity,
       ...(orderType === 'LO' ? { price: order.price } : {}),
-    };
+    });
 
     try {
-      const res = await axios.post(this.config.ordersUrl, payload, {
+      const res = await this._requestWithAuthRetry(() => axios.post(this.config.ordersUrl, buildPayload(), {
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
           'Content-Type': 'application/json',
           'User-Agent': 'Mozilla/5.0'
         }
-      });
+      }));
 
       console.log(`[Entrade ${this.env}] ✅ Lệnh đã được sàn tiếp nhận thành công!`);
       return { success: true, order: res.data };

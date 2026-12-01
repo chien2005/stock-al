@@ -15,10 +15,11 @@ const ProfitLockGuard = require('./profitLockGuard');
 const entradeConfig = require('./entradeConfig');
 const { config } = require('../config');
 const { sendToChat } = require('../telegramService');
+const { resolveActiveContracts } = require('../derivatives/data/contractResolver');
 
 class AutonomousDayManager {
   constructor(options = {}) {
-    this.client = new EntradeClient({ env: options.env || entradeConfig.environment });
+    this.client = options.client || new EntradeClient({ env: options.env || entradeConfig.environment });
     this.chatId = options.chatId || config.telegram.chatIdTradingDemo || '-5509642518';
     this.telegramToken = config.telegram.botToken;
     this.isSimulation = options.isSimulation || false;
@@ -38,6 +39,18 @@ class AutonomousDayManager {
     this.haltDurationMs = 30 * 60 * 1000; // Thời gian cúp cầu dao (30 phút)
     this.haltUntil = 0;             // Thời điểm hết hạn cúp cầu dao tạm thời
     this.isHalted = false;          // Cầu dao khẩn cấp hết ngày
+    this.statusReportIntervalMs = options.statusReportIntervalMs || 5 * 60 * 1000;
+  }
+
+  async _resolveOrderSymbol(chartCode = 'VN30F1M') {
+    try {
+      const contracts = await resolveActiveContracts();
+      if (contracts?.resolved) {
+        if (chartCode === 'VN30F2M' && contracts.f2m?.symbol) return contracts.f2m.symbol;
+        if (contracts.f1m?.symbol) return contracts.f1m.symbol;
+      }
+    } catch (e) { /* fallback */ }
+    return chartCode;
   }
 
   /**
@@ -72,6 +85,12 @@ class AutonomousDayManager {
 
   async initializeMorning(date) {
     this.dateStr = date;
+    this.activePosition = null;
+    this.profitGuard = null;
+    this.closedTrades = [];
+    this.consecutiveLosses = 0;
+    this.haltUntil = 0;
+    this.isHalted = false;
     console.log(`\n⏰ [08:59] KÍCH HOẠT QUY TRÌNH ĐẦU NGÀY...`);
 
     const loginRes = await this.client.login();
@@ -109,7 +128,7 @@ class AutonomousDayManager {
   }
 
   /**
-   * BƯỚC 2: MỞ LỆNH THỰC CHIẾN (VÀO VỊ THẾ)
+   * BƯỚC 2: MỞ LỆNH THỰC CHIẾN (VÀO VỊ THẾ) — Bắn API + Ghi text khuyến nghị chi tiết trên Telegram
    */
   async openPosition(orderPlan) {
     if (this.isHalted) {
@@ -129,75 +148,100 @@ class AutonomousDayManager {
     }
 
     const side = orderPlan.side.toUpperCase(); // 'LONG' | 'SHORT'
-    const entryPrice = orderPlan.entryPrice;
-    const slPrice = orderPlan.slPrice;
+    const entryPrice = Number(orderPlan.entryPrice);
+    const slPrice = Number(orderPlan.slPrice);
     const tpTarget = orderPlan.tpTarget || 'Theo Trailing Fibo';
     const reason = orderPlan.reason || 'Cung cầu xác nhận';
+    const chartCode = orderPlan.chartCode || 'VN30F1M';
+    const resolvedSymbol = orderPlan.symbol || await this._resolveOrderSymbol(chartCode);
 
-    // Đặt lệnh qua Entrade
+    // Đặt lệnh qua Entrade (MTL không truyền price!)
     const orderRes = await this.client.placeOrder({
-      symbol: 'VN30F1M',
+      symbol: resolvedSymbol,
       side,
       quantity: 1,
       orderType: 'MTL'
     });
 
-    if (!orderRes.success) {
-      await this.sendNoti(`❌ <b>Lỗi đặt lệnh Entrade:</b> ${orderRes.error}`);
-      return null;
-    }
+    const apiOrderPlaced = Boolean(orderRes?.success);
+    const orderId = orderRes?.order?.orderId || orderRes?.order?.id || `PAPER-${Date.now()}`;
 
-    // Khởi tạo vị thế và Profit Lock Guard
+    // Luôn khởi tạo theo dõi vị thế & Profit Lock Guard (kể cả khi API lỗi để user theo dõi text vào/ra/PnL)
     this.activePosition = {
-      id: orderRes.order?.orderId || `ORD-${Date.now()}`,
+      id: orderId,
+      symbol: resolvedSymbol,
+      chartCode,
       side,
       entryPrice,
+      lastPrice: entryPrice,
       quantity: 1,
       initialSL: slPrice,
       currentSL: slPrice,
+      tpTarget,
+      reason,
+      apiOrderPlaced,
+      apiError: apiOrderPlaced ? null : (orderRes?.error || 'Lỗi kết nối sàn'),
       maxProfitReached: 0,
-      openTime: new Date()
+      openTime: new Date(),
+      lastStatusReportAt: Date.now(),
     };
 
     this.profitGuard = new ProfitLockGuard(this.activePosition);
 
-    const icon = side === 'LONG' ? '🟢 <b>MỞ VỊ THẾ LONG</b>' : '🔴 <b>MỞ VỊ THẾ SHORT</b>';
-    const riskPoints = Math.abs(entryPrice - slPrice).toFixed(1);
+    const icon = orderPlan.isReverse
+      ? (side === 'LONG' ? '🔄🟢 <b>KHUYẾN NGHỊ ĐẢO CHIỀU &amp; MỞ LONG</b>' : '🔄🔴 <b>KHUYẾN NGHỊ ĐẢO CHIỀU &amp; MỞ SHORT</b>')
+      : (side === 'LONG' ? '🟢 <b>KHUYẾN NGHỊ &amp; MỞ VỊ THẾ LONG</b>' : '🔴 <b>KHUYẾN NGHỊ &amp; MỞ VỊ THẾ SHORT</b>');
+    const riskPoints = Number.isFinite(entryPrice) && Number.isFinite(slPrice)
+      ? Math.abs(entryPrice - slPrice).toFixed(1)
+      : '1.5';
+
+    const apiStatusLine = apiOrderPlaced
+      ? `✅ <b>Sàn Entrade Demo:</b> Đã gửi lệnh MTL thành công (Mã: <code>${orderId}</code>)`
+      : `⚠️ <b>Sàn Entrade Demo lỗi API:</b> <code>${this.activePosition.apiError}</code>\n📝 <i>Đã bật theo dõi vị thế giả lập qua Telegram để bạn quan sát lãi/lỗ!</i>`;
 
     const msg = `
 ${icon} [ENTRADE DEMO]
 ━━━━━━━━━━━━━━━━━━━━━━
-🎯 <b>Giá tham chiếu lúc gửi MTL:</b> <code>${entryPrice.toFixed(1)}</code>
+📌 <b>Hợp đồng:</b> <code>${resolvedSymbol}</code> (${chartCode}) | <b>Loại lệnh:</b> MTL (1 HĐ)
+🎯 <b>Giá khuyến nghị / Tham chiếu vào:</b> <code>${entryPrice.toFixed(1)}</code>
 🛡️ <b>Stoploss ban đầu:</b> <code>${slPrice.toFixed(1)}</code> (-${riskPoints}đ)
 🎯 <b>Mục tiêu (TP):</b> <code>${tpTarget}</code>
 💡 <b>Lý do vào lệnh:</b> ${reason}
+${apiStatusLine}
 
-⚠️ <i>Cơ chế Profit Lock đang kích hoạt: Lãi +1.0đ tự động dời SL lên +0.6đ khóa lãi ròng!</i>
+⚠️ <i>Profit Lock Guard đang bật: Lãi +1.0đ tự động dời SL lên +0.6đ khóa lãi ròng!</i>
 `;
     await this.sendNoti(msg.trim());
     return this.activePosition;
   }
 
   /**
-   * BƯỚC 3: GIÁM SÁT TỪNG TICK GIÁ & DỜI SL KHÓA LÃI
+   * BƯỚC 3: GIÁM SÁT TỪNG TICK GIÁ, DỜI SL KHÓA LÃI & CẬP NHẬT TRẠNG THÁI VỊ THẾ ĐANG MỞ
    */
   async onPriceTick(currentPrice) {
     if (!this.activePosition || !this.profitGuard) return;
+
+    this.activePosition.lastPrice = currentPrice;
+    const isLong = this.activePosition.side === 'LONG';
+    const grossPts = isLong ? (currentPrice - this.activePosition.entryPrice) : (this.activePosition.entryPrice - currentPrice);
+    const feePts = entradeConfig.riskRules.taxFeePerContract;
+    const netPts = grossPts - feePts;
+    const netMoney = netPts * 100000;
 
     const evaluation = this.profitGuard.evaluatePriceTick(currentPrice);
 
     // Kịch bản A: Dời SL khóa lãi (+1.0đ -> +0.6đ)
     if (evaluation.action === 'UPDATE_SL') {
-      const isLong = this.activePosition.side === 'LONG';
       const lockedPoints = isLong
         ? (evaluation.newSL - this.activePosition.entryPrice).toFixed(1)
         : (this.activePosition.entryPrice - evaluation.newSL).toFixed(1);
+      this.activePosition.lastStatusReportAt = Date.now();
 
       const msg = `
 🔒 <b>[PROFIT LOCK GUARD] BẢO VỆ LỢI NHUẬN</b>
 ━━━━━━━━━━━━━━━━━━━━━━
-Vị thế: <b>${this.activePosition.side} @ ${this.activePosition.entryPrice.toFixed(1)}</b>
-Giá hiện tại: <code>${currentPrice.toFixed(1)}</code>
+📌 <b>Đang giữ:</b> <b>${this.activePosition.side}</b> <code>${this.activePosition.symbol}</code> @ <code>${this.activePosition.entryPrice.toFixed(1)}</code>
+💹 <b>Giá hiện tại:</b> <code>${currentPrice.toFixed(1)}</code> | <b>Lãi ròng tạm tính:</b> <code>${netPts >= 0 ? '+' : ''}${netPts.toFixed(1)}đ</code> (${netMoney >= 0 ? '+' : ''}${Math.round(netMoney).toLocaleString('vi-VN')} đ)
 🎯 <b>Dời Stoploss mới:</b> <code>${evaluation.newSL.toFixed(1)}</code> (Khóa chắc <b>+${lockedPoints}đ</b>)
 💡 <b>Chi tiết:</b> ${evaluation.reason}
 
@@ -210,27 +254,63 @@ Giá hiện tại: <code>${currentPrice.toFixed(1)}</code>
     else if (evaluation.action === 'STOP_OUT') {
       await this.closePosition(evaluation.exitPrice, evaluation.reason);
     }
+
+    // Kịch bản C: Báo cáo định kỳ trạng thái vị thế đang mở (mỗi 5 phút) để dễ quan sát
+    else if (Date.now() - (this.activePosition.lastStatusReportAt || 0) >= this.statusReportIntervalMs) {
+      this.activePosition.lastStatusReportAt = Date.now();
+      const statusIcon = netPts >= 0 ? '📈' : '📉';
+      const msg = `
+${statusIcon} <b>[THEO DÕI VỊ THẾ ĐANG MỞ]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Vị thế:</b> <b>${this.activePosition.side}</b> <code>${this.activePosition.symbol}</code> @ <code>${this.activePosition.entryPrice.toFixed(1)}</code>
+💹 <b>Giá hiện tại:</b> <code>${currentPrice.toFixed(1)}</code> | 🛡️ <b>SL hiện tại:</b> <code>${this.activePosition.currentSL.toFixed(1)}</code>
+💰 <b>Lãi/Lỗ tạm tính (sau phí):</b> <code>${netPts >= 0 ? '+' : ''}${netPts.toFixed(1)}đ</code> (<b>${netMoney >= 0 ? '+' : ''}${Math.round(netMoney).toLocaleString('vi-VN')} đ</b>)
+🎯 <b>Mục tiêu:</b> ${this.activePosition.tpTarget}
+`;
+      await this.sendNoti(msg.trim());
+    }
   }
 
   /**
-   * BƯỚC 4: ĐÓNG VỊ THẾ & CẬP NHẬT TÀI SẢN
+   * BƯỚC 4: ĐÓNG VỊ THẾ, KHỚP LỆNH ĐỐI ỨNG TRÊN SÀN & BẮN TEXT LÃI/LỖ
    */
   async closePosition(exitPrice, reason = '') {
-    if (!this.activePosition) return;
+    if (!this.activePosition) return null;
 
     const pos = this.activePosition;
     const isLong = pos.side === 'LONG';
-    const grossPoints = isLong ? (exitPrice - pos.entryPrice) : (pos.entryPrice - exitPrice);
+    const closeSide = isLong ? 'SHORT' : 'LONG';
+
+    // Nếu lệnh mở đã đặt thành công lên API Entrade Demo -> Bắn lệnh đối ứng MTL để đóng vị thế trên sàn
+    let closeApiStatus = '📝 <i>Chế độ theo dõi text (lệnh mở trước đó chưa lên sàn).</i>';
+    if (pos.apiOrderPlaced) {
+      const closeRes = await this.client.placeOrder({
+        symbol: pos.symbol || 'VN30F1M',
+        side: closeSide,
+        quantity: pos.quantity || 1,
+        orderType: 'MTL'
+      });
+      if (closeRes.success) {
+        const closeOrderId = closeRes.order?.orderId || closeRes.order?.id || 'OK';
+        closeApiStatus = `✅ <b>Sàn Entrade Demo:</b> Đã khớp lệnh đóng ${closeSide} MTL (Mã: <code>${closeOrderId}</code>)`;
+      } else {
+        closeApiStatus = `⚠️ <b>Lỗi đóng lệnh API Entrade:</b> <code>${closeRes.error}</code>`;
+      }
+    }
+
+    const finalExitPrice = Number(exitPrice);
+    const grossPoints = Number((isLong ? (finalExitPrice - pos.entryPrice) : (pos.entryPrice - finalExitPrice)).toFixed(2));
     const feePoints = entradeConfig.riskRules.taxFeePerContract;
-    const netPoints = grossPoints - feePoints;
-    const netMoney = netPoints * 100000;
+    const netPoints = Number((grossPoints - feePoints).toFixed(2));
+    const netMoney = Math.round(netPoints * 100000);
 
     this.currentEquity += netMoney;
 
     const tradeRecord = {
+      symbol: pos.symbol,
       side: pos.side,
       entry: pos.entryPrice,
-      exit: exitPrice,
+      exit: finalExitPrice,
       grossPoints,
       netPoints,
       netMoney,
@@ -239,18 +319,27 @@ Giá hiện tại: <code>${currentPrice.toFixed(1)}</code>
     };
     this.closedTrades.push(tradeRecord);
 
+    const totalTrades = this.closedTrades.length;
+    const winTrades = this.closedTrades.filter(t => t.netPoints > 0).length;
+    const lossTrades = totalTrades - winTrades;
+    const dayNetPoints = this.closedTrades.reduce((acc, t) => acc + t.netPoints, 0);
+    const dayNetMoney = this.currentEquity - this.initialEquity;
+
     const isWin = netPoints > 0;
-    const resultIcon = isWin ? '🎉 <b>ĐÓNG LỆNH — CHỐT LÃI</b>' : '🛑 <b>ĐÓNG LỆNH — CẮT LỖ</b>';
+    const resultIcon = isWin ? '🎉 <b>KHUYẾN NGHỊ ĐÓNG LỆNH — CHỐT LÃI</b>' : '🛑 <b>KHUYẾN NGHỊ ĐÓNG LỆNH — CẮT LỖ</b>';
 
     const msg = `
 ${resultIcon} [ENTRADE DEMO]
 ━━━━━━━━━━━━━━━━━━━━━━
-Vị thế: <b>${pos.side}</b> | Vào: <code>${pos.entryPrice.toFixed(1)}</code> ➔ Đóng: <code>${exitPrice.toFixed(1)}</code>
-Điểm tổng: <b>${grossPoints > 0 ? '+' : ''}${grossPoints.toFixed(1)}đ</b>
-Phí thuế 2 chiều: <b>-${feePoints.toFixed(1)}đ</b>
-💰 <b>LÃI/LỖ RÒNG:</b> <code>${netPoints > 0 ? '+' : ''}${netPoints.toFixed(1)}đ</code> (<b>${netMoney > 0 ? '+' : ''}${netMoney.toLocaleString('vi-VN')} đ</b>)
-📊 <b>Tài sản Demo hiện tại:</b> <code>${this.currentEquity.toLocaleString('vi-VN')} đ</code>
+📌 <b>Hợp đồng:</b> <code>${pos.symbol || 'VN30F1M'}</code> | <b>Vị thế:</b> <b>${pos.side}</b>
+📍 <b>Giá vào:</b> <code>${pos.entryPrice.toFixed(1)}</code> ➔ <b>Giá đóng:</b> <code>${finalExitPrice.toFixed(1)}</code>
+📊 <b>Điểm tổng:</b> <b>${grossPoints > 0 ? '+' : ''}${grossPoints.toFixed(1)}đ</b> | Phí thuế: <b>-${feePoints.toFixed(1)}đ</b>
+💰 <b>LÃI/LỖ RÒNG LỆNH NÀY:</b> <code>${netPoints > 0 ? '+' : ''}${netPoints.toFixed(1)}đ</code> (<b>${netMoney > 0 ? '+' : ''}${Math.round(netMoney).toLocaleString('vi-VN')} đ</b>)
 📝 <b>Lý do đóng:</b> ${reason}
+${closeApiStatus}
+━━━━━━━━━━━━━━━━━━━━━━
+📈 <b>Lũy kế hôm nay:</b> ${totalTrades} lệnh (<b>${winTrades}W / ${lossTrades}L</b>) | <b>Tổng ngày:</b> <code>${dayNetPoints >= 0 ? '+' : ''}${dayNetPoints.toFixed(1)}đ</code> (<b>${dayNetMoney >= 0 ? '+' : ''}${Math.round(dayNetMoney).toLocaleString('vi-VN')} đ</b>)
+💼 <b>Tài sản Demo hiện tại:</b> <code>${Math.round(this.currentEquity).toLocaleString('vi-VN')} đ</code>
 `;
     await this.sendNoti(msg.trim());
 
@@ -273,19 +362,22 @@ Phí thuế 2 chiều: <b>-${feePoints.toFixed(1)}đ</b>
     const totalDayLoss = this.initialEquity - this.currentEquity;
     if (totalDayLoss >= (this.maxDailyLossPoints * 100000)) {
       this.isHalted = true;
-      await this.sendNoti(`🚨 <b>[CẦU DAO KHẨN CẤP]</b> Tổng lỗ ngày đã chạm ${totalDayLoss.toLocaleString('vi-VN')}đ (-${this.maxDailyLossPoints}đ). Bot tự động NGỪNG GIAO DỊCH để bảo toàn vốn!`);
+      await this.sendNoti(`🚨 <b>[CẦU DAO KHẨN CẤP]</b> Tổng lỗ ngày đã chạm ${Math.round(totalDayLoss).toLocaleString('vi-VN')}đ (-${this.maxDailyLossPoints}đ). Bot tự động NGỪNG GIAO DỊCH để bảo toàn vốn!`);
     }
+
+    return tradeRecord;
   }
 
   /**
-   * BƯỚC 5: 14h30 — TỔNG KẾT BÁO CÁO TOÀN PHIÊN
+   * BƯỚC 5: 14h28/14h30 — TỔNG KẾT BÁO CÁO TOÀN PHIÊN
    */
-  async endOfDayReport() {
-    console.log(`\n🏁 [14:30] KẾT PHIÊN — TỔNG KẾT NGÀY GIAO DỊCH...`);
+  async endOfDayReport(lastPrice = null) {
+    console.log(`\n🏁 [14:28] KẾT PHIÊN — TỔNG KẾT NGÀY GIAO DỊCH...`);
 
     // Nếu còn vị thế mở -> Buộc đóng trước 14h28
     if (this.activePosition) {
-      await this.closePosition(this.activePosition.entryPrice, 'Đóng bắt buộc cuối ngày 14h28 (Không giữ qua đêm)');
+      const exitPx = Number.isFinite(lastPrice) ? lastPrice : (this.activePosition.lastPrice || this.activePosition.entryPrice);
+      await this.closePosition(exitPx, 'Đóng bắt buộc cuối ngày 14h28 (Không giữ qua đêm)');
     }
 
     const totalTrades = this.closedTrades.length;

@@ -7,3 +7,5 @@ scratch/
 data/sh_cache_d.json
 data/sh_replay_log.jsonl
 
+
+data/eod-v12/

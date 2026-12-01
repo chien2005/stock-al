@@ -1,0 +1,26 @@
+{
+  "fixture": true,
+  "date": "2026-11-27",
+  "contractId": "TEST_F1",
+  "scope": "CONTRACT",
+  "observations": [
+    {
+      "date": "2026-11-27",
+      "contractId": "TEST_F1",
+      "scope": "CONTRACT",
+      "source": "user-report-A",
+      "close": 1733.5,
+      "foreignBuy": 7880,
+      "foreignSell": 8262
+    },
+    {
+      "date": "2026-11-27",
+      "contractId": "TEST_F1",
+      "scope": "CONTRACT",
+      "source": "user-report-B",
+      "close": 1757.1,
+      "foreignBuy": 6574,
+      "foreignSell": 5749
+    }
+  ]
+}

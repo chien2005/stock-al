@@ -278,7 +278,7 @@ async function handleOICommand(msg) {
   const chatId = msg.chat.id;
   try {
     const { buildOIEveningNotification } = require('./derivatives/oiTracker');
-    const reply = buildOIEveningNotification();
+    const reply = await buildOIEveningNotification();
     await bot.sendMessage(chatId, reply, { parse_mode: 'HTML', disable_web_page_preview: true });
   } catch (error) {
     await bot.sendMessage(chatId, '❌ Không thể lấy báo cáo OI & Vị thế lúc này.');

@@ -182,7 +182,8 @@ async function fetchOHLCV(symbol, resolution = 'D', days = 30) {
   // Source 3: Entrade (chỉ cho derivatives)
   if (symbol.includes('VN30F')) {
     try {
-      const entRes = resolution === '1' ? '1' : resolution === '5' ? '5' : '1D';
+      const entRes = { '1':'1', '5':'5', D:'1D', '1D':'1D' }[resolution];
+      if (!entRes) return null;
       const res = await axios.get(
         `${ENTRADE_CHART_URL}?symbol=${symbol}&resolution=${entRes}&from=${from}&to=${now}`,
         { headers: HEADERS, timeout: 8000 }
@@ -617,110 +618,74 @@ function getCurrentDerivativeSymbols() {
 
 async function fetchDerivativesOIData() {
   try {
-    let derivSymbols = ['41I1G9000', '41I1GA000', '41I1GC000', '41I1H3000'];
-    let mapData = null;
-    try {
-      const mapRes = await axios.get(VPS_PS_LIST_MAP, { headers: HEADERS, timeout: 5000 });
-      if (Array.isArray(mapRes.data) && mapRes.data.length > 0) {
-        mapData = mapRes.data;
-        const vn30fSyms = mapRes.data
-          .filter(d => (d.CHART_CODE || '').startsWith('VN30F'))
-          .map(d => d.SYMBOL);
-        if (vn30fSyms.length > 0) derivSymbols = vn30fSyms;
-      }
-    } catch (e) { /* fallback default symbols */ }
-
-    const res = await axios.get(`${VPS_PS_SNAPSHOT}/${derivSymbols.join(',')}`, {
-      headers: HEADERS, timeout: 8000,
-    });
-
-    const rawList = Array.isArray(res.data) ? res.data : [];
-
-    // Tìm contract F1M (tháng hiện tại)
-    let f1mCode = derivSymbols[0];
-    if (mapData) {
-      const f1mItem = mapData.find(d => d.CHART_CODE === 'VN30F1M');
-      if (f1mItem) f1mCode = f1mItem.SYMBOL;
-    }
+    const response = await axios.get(VPS_PS_LIST_MAP, { headers: HEADERS, timeout: 5000 });
+    const mapData = response.data.filter(row => /^VN30F(?:1M|2M|1Q|2Q)$/.test(row.CHART_CODE));
+    const derivSymbols = mapData.map(row => row.SYMBOL);
+    if (!derivSymbols.length || !derivSymbols.every(id => /^[A-Z0-9]+$/.test(id)) ||
+        new Set(derivSymbols).size !== derivSymbols.length ||
+        new Set(mapData.map(row => row.CHART_CODE)).size !== mapData.length) throw Error('Invalid contract mapping');
+    const symbol = alias => mapData.find(row => row.CHART_CODE === alias)?.SYMBOL ?? null;
+    const f1mCode = symbol('VN30F1M'), f2mCode = symbol('VN30F2M');
+    if (!f1mCode) throw Error('Missing F1 mapping');
+    const res = await axios.get(VPS_PS_SNAPSHOT + '/' + derivSymbols.join(','), { headers: HEADERS, timeout: 8000 });
+    const rows = res.data;
+    const rowFor = id => {
+      const matches = rows.filter(row => row.sym === id);
+      return matches.length === 1 ? matches[0] : null;
+    };
+    const f1mData = rowFor(f1mCode), f2mData = f2mCode ? rowFor(f2mCode) : null;
     _activeDerivSymbol = f1mCode;
-    const f1mData = rawList.find(d => d.sym === f1mCode) || rawList[0];
-
-    // Tìm contract F2M (tháng kế tiếp) — quan trọng vào ngày đáo hạn
-    let f2mCode = null;
-    let f2mData = null;
-    if (mapData) {
-      const f2mItem = mapData.find(d => d.CHART_CODE === 'VN30F2M');
-      if (f2mItem) {
-        f2mCode = f2mItem.SYMBOL;
-        _activeDerivSymbolF2 = f2mCode;
-        f2mData = rawList.find(d => d.sym === f2mCode) || null;
-      }
-    }
-
+    _activeDerivSymbolF2 = f2mCode;
     // Kiểm tra ngày đáo hạn từ matureDate F1M
     const f1mMatureDate = f1mData ? (f1mData.matureDate || null) : null;
     const isExpiry = isDerivativesExpiryDay(new Date(), f1mMatureDate);
     const isPreExpiry = isDerivativesPreExpiryDay(new Date(), f1mMatureDate);
 
-    let totalOI = 0;
-    let totalOIChange = 0;
-    let totalVolume = 0;
-    let hasOI = false;
-    let totalForeignBuy = 0;
-    let totalForeignSell = 0;
-
-    for (const raw of rawList) {
-      const oi = parseInt(raw.oi || '0');
-      const oiChange = parseInt(raw.oichange || '0');
-      const volume = parseInt(raw.lot || '0');
-      const foreignBuy = parseInt(raw.fBVol || '0');
-      const foreignSell = parseInt(raw.fSVolume || '0');
-
-      if (oi > 0) hasOI = true;
-      totalOI += oi;
-      totalOIChange += oiChange;
-      totalVolume += volume;
-      totalForeignBuy += foreignBuy;
-      totalForeignSell += foreignSell;
+    function count(row, field) {
+      const raw = row?.[field];
+      if (!/^[+-]?\d+$/.test(String(raw ?? '').trim())) return null;
+      const n = Number(raw);
+      return Number.isSafeInteger(n) && (field === 'oichange' || n >= 0) ? n : null;
     }
-
-    const f1mForeignBuy = f1mData ? parseInt(f1mData.fBVol || '0') : 0;
-    const f1mForeignSell = f1mData ? parseInt(f1mData.fSVolume || '0') : 0;
-    const f1mOI = f1mData ? parseInt(f1mData.oi || '0') : 0;
-    const f1mPrice = f1mData && f1mData.lastPrice ? parseFloat(f1mData.lastPrice) : null;
-
-    // F2M data (quan trọng vào ngày đáo hạn vì Smart Money chuyển sang F2)
-    const f2mForeignBuy = f2mData ? parseInt(f2mData.fBVol || '0') : 0;
-    const f2mForeignSell = f2mData ? parseInt(f2mData.fSVolume || '0') : 0;
-    const f2mOI = f2mData ? parseInt(f2mData.oi || '0') : 0;
-    const f2mVolume = f2mData ? parseInt(f2mData.lot || '0') : 0;
-    const f2mPrice = f2mData && f2mData.lastPrice ? parseFloat(f2mData.lastPrice) : null;
+    const total = field => {
+      const values = derivSymbols.map(id => count(rowFor(id), field));
+      return values.length === 4 && values.every(Number.isFinite) ? values.reduce((a,b) => a+b,0) : null;
+    };
+    const net = (a,b) => a === null || b === null ? null : a-b;
+    const totalOI = total('oi'), totalOIChange = total('oichange'), totalVolume = total('lot');
+    const totalForeignBuy = total('fBVol'), totalForeignSell = total('fSVolume');
+    const f1mForeignBuy = count(f1mData,'fBVol'), f1mForeignSell = count(f1mData,'fSVolume');
+    const f2mForeignBuy = count(f2mData,'fBVol'), f2mForeignSell = count(f2mData,'fSVolume');
+    const f1mOI = count(f1mData,'oi'), f2mOI = count(f2mData,'oi');
+    const f2mVolume = count(f2mData,'lot');
+    const price = row => Number.isFinite(Number(row?.lastPrice)) && Number(row.lastPrice) > 0 ? Number(row.lastPrice) : null;
+    const f1mPrice = price(f1mData), f2mPrice = price(f2mData);
     const f2mMatureDate = f2mData ? (f2mData.matureDate || null) : null;
 
     return {
-      totalOI: hasOI ? totalOI : null,
+      totalOI: totalOI,
       totalOIChange: totalOIChange,
-      totalVolume: totalVolume > 0 ? totalVolume : null,
-      f1mVolume: f1mData ? parseInt(f1mData.lot || '0') : (totalVolume || 0),
+      totalVolume,
+      f1mVolume: count(f1mData,'lot'),
       // Dữ liệu hợp đồng chính VN30F1M (chuẩn phái sinh nhất)
       foreignBuy: f1mForeignBuy,
       foreignSell: f1mForeignSell,
-      foreignNet: f1mForeignBuy - f1mForeignSell,
+      foreignNet: net(f1mForeignBuy, f1mForeignSell),
       // Tổng toàn bộ các kỳ hạn
       allForeignBuy: totalForeignBuy,
       allForeignSell: totalForeignSell,
-      allForeignNet: totalForeignBuy - totalForeignSell,
+      allForeignNet: net(totalForeignBuy, totalForeignSell),
       f1mOI,
       f1mForeignBuy,
       f1mForeignSell,
-      f1mForeignNet: f1mForeignBuy - f1mForeignSell,
+      f1mForeignNet: net(f1mForeignBuy, f1mForeignSell),
       f1mPrice,
       f1mRealtime: f1mData,
       f1mMatureDate,
       // ─── F2M DATA (Hợp đồng tháng kế tiếp) ─────────────
       f2mForeignBuy,
       f2mForeignSell,
-      f2mForeignNet: f2mForeignBuy - f2mForeignSell,
+      f2mForeignNet: net(f2mForeignBuy, f2mForeignSell),
       f2mOI,
       f2mVolume,
       f2mPrice,
@@ -729,22 +694,24 @@ async function fetchDerivativesOIData() {
       // Structured objects cho F1 và F2
       f1mData: {
         symbol: f1mCode,
+        mappingVerified: mapData?.some(item => item.CHART_CODE === 'VN30F1M' && item.SYMBOL === f1mCode) === true,
         price: f1mPrice,
-        volume: f1mData ? parseInt(f1mData.lot || '0') : 0,
+        volume: count(f1mData,'lot'),
         oi: f1mOI,
         foreignBuy: f1mForeignBuy,
         foreignSell: f1mForeignSell,
-        foreignNet: f1mForeignBuy - f1mForeignSell,
+        foreignNet: net(f1mForeignBuy, f1mForeignSell),
         matureDate: f1mMatureDate,
       },
       f2mData: {
         symbol: f2mCode,
+        mappingVerified: mapData?.some(item => item.CHART_CODE === 'VN30F2M' && item.SYMBOL === f2mCode) === true,
         price: f2mPrice,
         volume: f2mVolume,
         oi: f2mOI,
         foreignBuy: f2mForeignBuy,
         foreignSell: f2mForeignSell,
-        foreignNet: f2mForeignBuy - f2mForeignSell,
+        foreignNet: net(f2mForeignBuy, f2mForeignSell),
         matureDate: f2mMatureDate,
       },
       // Ngày đáo hạn & T-1
@@ -755,7 +722,7 @@ async function fetchDerivativesOIData() {
     };
   } catch (e) {
     console.error('   ⚠️ Derivatives OI fetch error:', e.message);
-    return { totalOI: null, totalOIChange: null, totalVolume: null, foreignBuy: 0, foreignSell: 0, foreignNet: 0 };
+    return { totalOI: null, totalOIChange: null, totalVolume: null, foreignBuy: null, foreignSell: null, foreignNet: null };
   }
 }
 

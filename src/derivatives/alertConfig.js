@@ -48,7 +48,7 @@ const ALERT_CONFIG_SEED = {
   llmInFastPath: false,
 
   // Telegram routing
-  telegramChatId: globalConfig.telegram?.chatIdDerivatives || globalConfig.telegram?.chatId,
+  telegramChatId: globalConfig.telegram?.chatIdDerivatives || '-1004377440384',
   coalesceWindowMs: 30000,
   radarIntervalMs: 300000, // 5 min
 };

@@ -104,7 +104,7 @@ async function sendTelegramMessage(message) {
 
 async function sendDerivativesMessage(message) {
   try {
-    const chatId = config.telegram.chatIdDerivatives || config.telegram.chatId;
+    const chatId = config.telegram.chatIdDerivatives || '-1004377440384';
     await sendToChat(chatId, message);
     return true;
   } catch (error) {

@@ -720,6 +720,14 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         maxProfit: Number(_state.maxProfit.toFixed(2)),
       };
       _state.tradeLog.push(trade);
+      try {
+        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        if (dayMgr && dayMgr.activePosition) {
+          await dayMgr.closePosition(candle.close, trade.reason);
+        }
+      } catch (e) {
+        console.error('   ⚠️ [Scalper Entrade] Lỗi đóng vị thế Triple Top:', e.message);
+      }
       _state.position = 'NONE';
       _state.marketState = 'STAND_ASIDE';
       _state.standAsideReason = 'Chốt lời Triple Top, tạm đứng ngoài quan sát';
@@ -817,6 +825,20 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.maxProfit = 0;
         _state.breakevenActive = false;
         _state.currentPlan = newPlan;
+
+        try {
+          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          await dayMgr?.openPosition({
+            side: 'SHORT',
+            entryPrice: candle.close,
+            slPrice: newPlan.sl,
+            tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
+            reason: `Đảo chiều SHORT sau đóng LONG: ${exitResult.reason}`,
+            isReverse: true,
+          });
+        } catch (err) {
+          console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều SHORT:', err.message);
+        }
       } else {
         const exitMsg = proNotifier.formatExitNotification({
           trade,
@@ -910,6 +932,20 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.maxProfit = 0;
         _state.breakevenActive = false;
         _state.currentPlan = newPlan;
+
+        try {
+          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          await dayMgr?.openPosition({
+            side: 'LONG',
+            entryPrice: candle.close,
+            slPrice: newPlan.sl,
+            tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
+            reason: `Đảo chiều LONG sau đóng SHORT: ${exitResult.reason}`,
+            isReverse: true,
+          });
+        } catch (err) {
+          console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều LONG:', err.message);
+        }
       } else {
         const exitMsg = proNotifier.formatExitNotification({
           trade,
@@ -922,7 +958,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         await sendDerivativesMessage(exitMsg);
         _state.position = 'NONE';
         _state.marketState = 'STAND_ASIDE';
-        _state.standAsideReason = `Vừa đóng Long (${trade.reason}), tạm đứng ngoài quan sát!`;
+        _state.standAsideReason = `Vừa đóng Short (${trade.reason}), tạm đứng ngoài quan sát!`;
         _state.currentPlan = null;
       }
       return;
@@ -1585,6 +1621,14 @@ async function fastTickCycle() {
           maxProfit: Number(_state.maxProfit.toFixed(2)),
         };
         _state.tradeLog.push(trade);
+        try {
+          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          if (dayMgr && dayMgr.activePosition) {
+            await dayMgr.closePosition(currentPrice, trade.reason);
+          }
+        } catch (e) {
+          console.error('   ⚠️ [Scalper Entrade] Lỗi thoát khẩn cấp Flash Crash:', e.message);
+        }
         _state.position = 'NONE';
       }
 
@@ -1633,7 +1677,7 @@ function buildIndicatorBlock(indicators) {
 function buildOIBlock(oiData) {
   if (!oiData) return '';
   let block = '';
-  if (oiData.foreignBuy !== undefined) {
+  if (Number.isFinite(oiData.foreignBuy) && Number.isFinite(oiData.foreignSell)) {
     const fnNet = oiData.foreignBuy - oiData.foreignSell;
     block += `NN Mua: ${oiData.foreignBuy.toLocaleString()} | NN Bán: ${oiData.foreignSell.toLocaleString()} | Net: <b>${fnNet >= 0 ? '+' : ''}${fnNet.toLocaleString()} HĐ</b> (${fnNet > 0 ? 'Long ròng' : 'Short ròng'})`;
 
@@ -1642,10 +1686,10 @@ function buildOIBlock(oiData) {
     const crowdNet = -(fnNet + tdNet);
     block += `\n   Tự doanh${tdEst.isEstimated ? ' (ước tính)' : ''}: <b>${tdNet >= 0 ? '+' : ''}${tdNet.toLocaleString()} HĐ</b> | Đám đông: <b>${crowdNet >= 0 ? '+' : ''}${crowdNet.toLocaleString()} HĐ</b>`;
   }
-  if (oiData.totalVolume) {
+  if (Number.isFinite(oiData.totalVolume) && oiData.totalVolume > 0) {
     block += `\n   Tổng Vol PS: ${oiData.totalVolume.toLocaleString()} HĐ`;
   }
-  if (oiData.totalOI) {
+  if (Number.isFinite(oiData.totalOI) && oiData.totalOI > 0) {
     block += ` | OI: ${oiData.totalOI.toLocaleString()} HĐ`;
   }
   return block;
@@ -2013,6 +2057,14 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         maxProfit: Number(_state.maxProfit.toFixed(2)),
       };
       _state.tradeLog.push(trade);
+      try {
+        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        if (dayMgr && dayMgr.activePosition) {
+          await dayMgr.closePosition(candle5m.close, trade.reason);
+        }
+      } catch (e) {
+        console.error('   ⚠️ [Scalper Entrade] Lỗi đóng vị thế 5M Climax:', e.message);
+      }
       _state.position = 'NONE';
     }
 
@@ -2048,6 +2100,14 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         maxProfit: Number(_state.maxProfit.toFixed(2)),
       };
       _state.tradeLog.push(trade);
+      try {
+        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        if (dayMgr && dayMgr.activePosition) {
+          await dayMgr.closePosition(candle5m.close, trade.reason);
+        }
+      } catch (e) {
+        console.error('   ⚠️ [Scalper Entrade] Lỗi đóng vị thế 5M đối ứng:', e.message);
+      }
       const closedPos = _state.position;
       _state.position = 'NONE';
 
@@ -2119,6 +2179,19 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         _state.maxProfit = 0;
         _state.breakevenActive = false;
         _state.currentPlan = plan;
+
+        try {
+          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          await dayMgr?.openPosition({
+            side: dir,
+            entryPrice: entry,
+            slPrice: plan.sl,
+            tpTarget: `TP1 ${plan.tp1} (+${plan.tp1Distance}đ) / TP2 ${plan.tp2} (+${plan.tp2Distance}đ)`,
+            reason: `Breakout 5M bùng nổ (${(volRatioAvg * 100).toFixed(0)}% MA Vol, Conf: ${decision.confidence}%)`,
+          });
+        } catch (err) {
+          console.error('   ⚠️ [Scalper Entrade] Lỗi mở lệnh 5M:', err.message);
+        }
       }
 
       if (now - _state.last5mBreakoutAlertTime > ALERT_5M_COOLDOWN_MS) {
