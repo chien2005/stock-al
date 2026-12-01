@@ -1,7 +1,5 @@
 FROM node:20-alpine
 
-RUN apk add --no-cache font-dejavu
-
 WORKDIR /app
 
 COPY package*.json ./

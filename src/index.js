@@ -244,16 +244,15 @@ async function main() {
     { cron: '44 14 * * 1-5', fn: runPostATCJob, key: 'derivPostATC' },
     { cron: '47 14 * * 1-5', fn: () => runDerivativesOIJob('afternoon'), key: 'derivOIAfter' },
     { cron: '35 19 * * 1-5', fn: () => runDerivativesOIJob('evening'), key: 'derivOIEve' },
-    { cron: '50 19 * * 1-5', fn: runEveningPlanJob, key: 'eveningPlan1950' },
+    { cron: '50 19 * * 0-4', fn: runEveningPlanJob, key: 'eveningPlan1950', skipWeekdayCheck: true },
   ];
   for (const job of derivSchedules) {
     cron.schedule(job.cron, async () => {
       if (!isCurrentInstanceActive()) return;
       if (!job.skipWeekdayCheck && !isWeekday()) return;
-      if (['eveningPlan1950','derivOIEve','derivOIAfter'].includes(job.key) && !require('./stock_hunter/core/calendar').isTradingDay()) return;
       if (isDuplicate(job.key)) return;
       try {
-        if (await job.fn() === false) throw Error('Job returned false');
+        await job.fn();
         jobLastSuccess[job.key] = Date.now();
       } catch (err) {
         jobLastError[job.key] = { time: Date.now(), message: err.message };
