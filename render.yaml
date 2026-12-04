@@ -60,6 +60,8 @@ services:
       - key: ENTRADE_ACCOUNT_NO
         sync: false
       - key: LEGACY_ENTRADE_DEMO_ENABLED
-        value: "true"
+        value: "false"
+      - key: LEGACY_AI_TRADING_ENABLED
+        value: "false"
       - key: ENTRADE_ENV
         value: "DEMO"

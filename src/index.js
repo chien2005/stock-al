@@ -75,6 +75,27 @@ async function runDailyGlobalSummaryJob() {
 }
 
 async function main() {
+  // Legacy AI trading disabled on product: replaced by Project 99 (tradingal).
+  if (process.env.LEGACY_AI_TRADING_ENABLED !== 'true') {
+    const PORT = process.env.PORT || 3000;
+    const server = http.createServer((req, res) => {
+      if (req.url === '/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          status: 'disabled',
+          message: 'Legacy vn-stock-bot disabled on product; replaced by project-99-tradingal',
+        }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Legacy vn-stock-bot is disabled. Active bot: project-99-tradingal.');
+    });
+    server.listen(PORT, '0.0.0.0', () => {
+      console.log(`🛑 Legacy AI trading bot disabled on port ${PORT}. Replaced by project-99-tradingal.`);
+    });
+    return;
+  }
+
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
   ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v2.0 & VN30F      ║
