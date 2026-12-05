@@ -75,25 +75,28 @@ async function runDailyGlobalSummaryJob() {
 }
 
 async function main() {
-  // Legacy AI trading disabled on product: replaced by Project 99 (tradingal).
-  if (process.env.LEGACY_AI_TRADING_ENABLED !== 'true') {
+  // Optional full-service park flag (if ever needed to park entire vn-stock-bot)
+  if (process.env.DISABLE_ALL_VN_STOCK_BOT === 'true') {
     const PORT = process.env.PORT || 3000;
     const server = http.createServer((req, res) => {
       if (req.url === '/health') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
           status: 'disabled',
-          message: 'Legacy vn-stock-bot disabled on product; replaced by project-99-tradingal',
+          message: 'vn-stock-bot parked via DISABLE_ALL_VN_STOCK_BOT=true',
         }));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Legacy vn-stock-bot is disabled. Active bot: project-99-tradingal.');
+      res.end('vn-stock-bot is parked.');
     });
     server.listen(PORT, '0.0.0.0', () => {
-      console.log(`🛑 Legacy AI trading bot disabled on port ${PORT}. Replaced by project-99-tradingal.`);
+      console.log(`🛑 vn-stock-bot parked on port ${PORT}.`);
     });
     return;
+  }
+  if (!config.legacyAiTradingEnabled) {
+    console.log('🛑 Legacy AI trading (volumeScalper & Entrade Demo) disabled on product; keeping Project 99 & PS Group Notifications active.');
   }
 
   console.log(`
@@ -220,7 +223,7 @@ async function main() {
   setInterval(syncActiveState, 5 * 60 * 1000);
 
   // ─── 6. DERIVATIVES VN30F ENGINE (GIỮ NGUYÊN 100% + V10 PPFE) ──
-  startVolumeScalper();
+  if (config.legacyAiTradingEnabled) startVolumeScalper();
   startDerivativeAlerts();
 
   cron.schedule('59 8 * * 1-5', async () => {
@@ -252,7 +255,7 @@ async function main() {
     try {
       resetDerivativesState();
       resetIntradayState();
-      startVolumeScalper();
+      if (config.legacyAiTradingEnabled) startVolumeScalper();
     } catch (err) { console.error('🔮 [Derivatives Reset] Lỗi:', err.message); }
   }, { scheduled: true, timezone: config.timezone });
 

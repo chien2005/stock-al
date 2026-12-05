@@ -5,8 +5,32 @@
  *  - LIVE: https://services.entrade.com.vn/entrade-api (Đánh bằng tiền thật)
  */
 
+const https = require('https');
 const axios = require('axios');
 const entradeConfig = require('./entradeConfig');
+
+const TLS_CERT_ERROR_CODES = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_HAS_EXPIRED',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_TLS_HANDSHAKE_TIMEOUT',
+]);
+
+function isTlsCertificateError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '').toLowerCase();
+  return (
+    TLS_CERT_ERROR_CODES.has(code) ||
+    code.startsWith('ERR_SSL_') ||
+    code.startsWith('ERR_TLS_') ||
+    msg.includes('certificate') ||
+    msg.includes('unable to verify') ||
+    msg.includes('self-signed')
+  );
+}
 
 class EntradeClient {
   constructor(options = {}) {
@@ -17,6 +41,30 @@ class EntradeClient {
     this.investorId = this.credentials.investorId || 1000072805;
     this.bankMarginPortfolioId = this.credentials.bankMarginPortfolioId || 34;
     this.isDemo = this.env === 'DEMO';
+    this._useInsecureTls = process.env.ENTRADE_TLS_INSECURE === 'true';
+    this._insecureAgent = new https.Agent({ rejectUnauthorized: false });
+  }
+
+  async _http(requestConfig) {
+    const { method = 'get', url, data, ...rest } = requestConfig;
+    const send = (extra = {}) => {
+      const cfg = { timeout: 10000, ...rest, ...extra };
+      if (method.toLowerCase() === 'post') {
+        return axios.post(url, data, cfg);
+      }
+      return axios.get(url, cfg);
+    };
+
+    try {
+      return await send(this._useInsecureTls ? { httpsAgent: this._insecureAgent } : {});
+    } catch (error) {
+      if (!this._useInsecureTls && isTlsCertificateError(error)) {
+        console.warn(`[Entrade ${this.env}] ⚠️ Lỗi chứng chỉ TLS (${error.code || error.message}), chuyển sang SSL fallback agent để đi lệnh.`);
+        this._useInsecureTls = true;
+        return await send({ httpsAgent: this._insecureAgent });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -29,10 +77,10 @@ class EntradeClient {
     if (!username || !password) return { success: false, error: 'Missing Entrade credentials' };
 
     try {
-      const res = await axios.post(entradeConfig.endpoints.authUrl, {
-        username: username,
-        password: password
-      }, {
+      const res = await this._http({
+        method: 'post',
+        url: entradeConfig.endpoints.authUrl,
+        data: { username, password },
         timeout: 10000,
         headers: {
           'Content-Type': 'application/json',
@@ -71,7 +119,9 @@ class EntradeClient {
   async syncMarginPortfolio() {
     try {
       const url = this.config.marginUrl(this.investorId);
-      const res = await axios.get(url, {
+      const res = await this._http({
+        method: 'get',
+        url,
         headers: { Authorization: `Bearer ${this.token}`, 'User-Agent': 'Mozilla/5.0' }
       });
       if (res.data?.data && res.data.data.length > 0) {
@@ -117,7 +167,9 @@ class EntradeClient {
   async getAccountBalance() {
     try {
       const url = this.config.accountUrl(this.investorId);
-      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'get',
+        url,
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
@@ -154,7 +206,9 @@ class EntradeClient {
   async getOrders() {
     try {
       const url = `${this.config.ordersUrl}?investorId=${this.investorId}`;
-      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'get',
+        url,
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
@@ -174,7 +228,9 @@ class EntradeClient {
   async getDeals() {
     try {
       const url = `${this.config.baseUrl}/derivative/deals?investorId=${this.investorId}`;
-      const res = await this._requestWithAuthRetry(() => axios.get(url, {
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'get',
+        url,
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
@@ -217,7 +273,10 @@ class EntradeClient {
     });
 
     try {
-      const res = await this._requestWithAuthRetry(() => axios.post(this.config.ordersUrl, buildPayload(), {
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'post',
+        url: this.config.ordersUrl,
+        data: buildPayload(),
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,

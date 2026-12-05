@@ -22,6 +22,7 @@ const oiEstimator = require('./oiEstimator');
 const { fetchMarketLiquidity } = require('../stockService');
 const { sendDerivativesMessage } = require('../telegramService');
 const fibonacciLiquidityEngine = require('./fibonacciLiquidityEngine');
+const orderFlowTracker = require('./orderFlowTracker');
 
 // ─── STATE QUẢN LÝ VÒNG CHẠY ─────────────────────────────────
 let _signalCount = 0;
@@ -30,6 +31,7 @@ let _lastSignalTime = null;
 function resetIntradayState() {
   _signalCount = 0;
   _lastSignalTime = null;
+  orderFlowTracker.resetOrderFlowState();
   console.log('   🔄 Radar Cung Cầu & Fibonacci State đã reset');
 }
 
@@ -326,6 +328,8 @@ function formatRadarNotification(params) {
     structureInfo,
     liquidityInfo,
     smartMoneyInfo,
+    ssiFlowInfo,
+    vpsOrderbookInfo,
     contextInfo,
     signalCount,
     triggerContext,
@@ -394,6 +398,34 @@ function formatRadarNotification(params) {
     msg += `  • 💧 Khớp: <b>${liquidityInfo.totalVal.toLocaleString('vi-VN')} tỷ</b> (Tốc độ: <b>${liquidityInfo.speed} tỷ/phút</b>) ➔ <i>${liquidityInfo.modeLabel}</i>\n`;
   }
   msg += `\n`;
+
+  // 5b. CHỈ SỐ KHỚP LỆNH (SSI) & SỔ LỆNH KÊ CHỜ (VPS)
+  if (ssiFlowInfo || vpsOrderbookInfo) {
+    msg += `📊 <b>KHỚP LỆNH (SSI) & KÊ CHỜ (VPS):</b>\n`;
+    if (ssiFlowInfo) {
+      const fmtC = orderFlowTracker.formatContracts;
+      const fmtD = orderFlowTracker.formatDeltaContracts;
+      msg += `  • 🟢/🔴 <b>SSI Khớp ngày (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${fmtC(ssiFlowInfo.longVol)} Long (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${fmtC(ssiFlowInfo.shortVol)} Short (${ssiFlowInfo.shortPct}%)</b>\n`;
+      if (ssiFlowInfo.hasDelta) {
+        msg += `    └ ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
+      }
+      if (ssiFlowInfo.hypothesis) {
+        msg += `    └ 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
+      }
+    }
+    if (vpsOrderbookInfo) {
+      const fmtC = orderFlowTracker.formatContracts;
+      const fmtD = orderFlowTracker.formatDeltaContracts;
+      msg += `  • 📥 <b>VPS Kê chờ khớp:</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>\n`;
+      if (vpsOrderbookInfo.hasDelta) {
+        msg += `    └ ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+      }
+      if (vpsOrderbookInfo.deltaComment) {
+        msg += `    └ 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;
+      }
+    }
+    msg += `\n`;
+  }
 
   // 6. BẢN ĐỒ CUNG CẦU & CÁC MỐC FIBO SẮP QUÉT TỚI
   msg += `🎯 <b>BẢN ĐỒ FIBONACCI & MỤC TIÊU SẮP QUÉT TỚI:</b>\n`;
@@ -510,6 +542,18 @@ async function runIntradaySignal(triggerContext = null) {
 
     const contextInfo = marketContext.buildMarketContext(f1mPrice, vn30PriceVal, oiData);
 
+    // 4b. SSI Matched Flow & VPS Resting Orderbook + Delta
+    const hh = String(vnTime.getHours()).padStart(2, '0');
+    const mm = String(vnTime.getMinutes()).padStart(2, '0');
+    const timeLabel = `${hh}:${mm}`;
+    const rawSsiFlow = await orderFlowTracker.fetchSSIMatchedFlow(futuresPrice?.symbol || 'VN30F1M').catch(() => null);
+    const effectiveFlow = rawSsiFlow || orderFlowTracker.estimateMatchedFlowFromCandles(
+      m1Data,
+      futuresPrice?.lot || oiData?.f1mVolume || 0
+    );
+    const ssiFlowInfo = orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr);
+    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(futuresPrice?.orderbook, timeLabel, todayStr);
+
     // 5. Format & Gửi Telegram
     const msg = formatRadarNotification({
       f1mPrice,
@@ -525,6 +569,8 @@ async function runIntradaySignal(triggerContext = null) {
       structureInfo,
       liquidityInfo,
       smartMoneyInfo,
+      ssiFlowInfo,
+      vpsOrderbookInfo,
       contextInfo,
       signalCount: _signalCount,
       triggerContext,

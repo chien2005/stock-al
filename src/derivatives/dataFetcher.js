@@ -348,6 +348,7 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
         _lastKnownPrices[priceKey] = p;
         _lastKnownPrices[prevKey] = r;
         _lastKnownPrices.updatedAt = now;
+        const { extractVPSOrderbook } = require('./orderFlowTracker');
         return {
           price: p,
           prevPrice: r,
@@ -355,6 +356,7 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
           low: d.lowPrice ? parseFloat(d.lowPrice) : p,
           lot: parseInt(d.lot || '0', 10),
           lastVolume: parseInt(d.lastVolume || '0', 10),
+          orderbook: extractVPSOrderbook(d),
           symbol: d.sym || sym,
           source: 'VPS_SNAPSHOT',
           receivedTs: now,
