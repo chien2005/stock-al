@@ -139,5 +139,5 @@ test('formatRadarNotification includes SSI matched flow and VPS resting orderboo
   assert.match(msg, /KHỚP LỆNH \(SSI\) & KÊ CHỜ \(VPS\)/);
   assert.match(msg, /SSI Khớp ngày/);
   assert.match(msg, /VPS Kê chờ khớp/);
-  assert.match(msg, /Δ Long \+3\.0k/);
+  assert.match(msg, /Δ Long \+3\.00k/);
 });

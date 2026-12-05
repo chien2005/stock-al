@@ -200,7 +200,7 @@ function estimateMatchedFlowFromCandles(m1Data, totalLot) {
 function formatContracts(n) {
   const abs = Math.abs(n);
   if (abs >= 1000) {
-    return `${(n / 1000).toFixed(1)}k`;
+    return `${(n / 1000).toFixed(2)}k`;
   }
   return `${Math.round(n)}`;
 }
