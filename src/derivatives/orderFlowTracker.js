@@ -135,26 +135,51 @@ function estimateMatchedFlowFromCandles(m1Data, totalLot) {
 
   const c = m1Data.c;
   const o = m1Data.o || c;
+  const h = m1Data.h || c;
+  const l = m1Data.l || c;
   const v = m1Data.v || [];
+  const t = m1Data.t || [];
+
+  // Chỉ lấy các nến của phiên giao dịch gần nhất (tránh trộn nến hôm qua)
+  let startIdx = 0;
+  if (t.length === c.length && t.length > 0) {
+    const toVnDate = (tsSec) => new Date(tsSec * 1000).toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const latestDay = toVnDate(t[t.length - 1]);
+    for (let i = t.length - 1; i >= 0; i--) {
+      if (toVnDate(t[i]) !== latestDay) {
+        startIdx = i + 1;
+        break;
+      }
+    }
+  }
 
   let rawBuy = 0;
   let rawSell = 0;
 
-  for (let i = 0; i < c.length; i++) {
+  for (let i = startIdx; i < c.length; i++) {
     const vol = Number(v[i] || 0);
     if (vol <= 0) continue;
     const close = Number(c[i]);
     const open = Number(o[i] ?? close);
+    const high = Number(h[i] ?? Math.max(open, close));
+    const low = Number(l[i] ?? Math.min(open, close));
     const prev = i > 0 ? Number(c[i - 1]) : open;
 
-    if (close > open || (close === open && close > prev)) {
-      rawBuy += vol;
-    } else if (close < open || (close === open && close < prev)) {
-      rawSell += vol;
-    } else {
-      rawBuy += vol * 0.5;
-      rawSell += vol * 0.5;
+    // Phân bổ áp lực Mua/Bán trong nến 1p theo vị trí đóng cửa trong biên độ (tránh gán 100%/0%)
+    const range = high - low;
+    let buyRatio = 0.5;
+    if (range > 0) {
+      const closePos = (close - low) / range; // 0..1
+      const bodyBias = close > open ? 0.08 : close < open ? -0.08 : 0;
+      buyRatio = Math.max(0.15, Math.min(0.85, 0.5 + (closePos - 0.5) * 0.5 + bodyBias));
+    } else if (close > prev) {
+      buyRatio = 0.65;
+    } else if (close < prev) {
+      buyRatio = 0.35;
     }
+
+    rawBuy += vol * buyRatio;
+    rawSell += vol * (1 - buyRatio);
   }
 
   const rawTotal = rawBuy + rawSell;
