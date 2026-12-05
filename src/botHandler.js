@@ -70,9 +70,9 @@ function startBotHandler() {
     bot.onText(/^\/ban\s+(.+)/i, handleSellFillCommand);
     bot.onText(/^\/xacnhanhang\s+(.+)/i, handleConfirmBrokerCommand);
     bot.onText(/^\/danhmuc/i, handlePortfolioCommand);
-    bot.onText(/^\/(oi|vithe|ps)/i, handleOICommand);
-    bot.onText(/^\/(atc|preatc|pre_atc)/i, handlePreATCCommand);
-    bot.onText(/^\/(overnight|ato|postatc|post_atc|quadem)/i, handlePostATCCommand);
+    bot.onText(/^\/(oi|vithe|ps)\b/i, handleOICommand);
+    bot.onText(/^\/(atc|preatc|pre_atc)\b/i, handlePreATCCommand);
+    bot.onText(/^\/(overnight|ato|postatc|post_atc|quadem)\b/i, handlePostATCCommand);
 
     // ─── VN30F V10 PROACTIVE FORECAST COMMANDS (SRS Sec 12.7) ────
     bot.onText(/^\/f1\b/i, handleF1Command);
@@ -80,6 +80,8 @@ function startBotHandler() {
     bot.onText(/^\/f1flow\b/i, handleF1FlowCommand);
     bot.onText(/^\/f1zones\b/i, handleF1ZonesCommand);
     bot.onText(/^\/f1stats\b/i, handleF1StatsCommand);
+    bot.onText(/^\/(f1ssi|psflow|ke|f1ke)\b/i, handleF1SsiVpsCommand);
+    bot.onText(/^\/(psnoti|radar)\b/i, handlePsNotiCommand);
 
     bot.on('polling_error', (error) => {
       if (error.code !== 'ETELEGRAM') {
@@ -109,6 +111,9 @@ async function handleHelpCommand(msg) {
     `<code>/ban VCB 200 66.0</code> - Ghi nhận bán FIFO (MÃ SL GIÁ_NGHÌN)\n` +
     `<code>/danhmuc</code> - Xem NAV, tiền mặt, lô T+2 & Stop\n\n` +
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
+    `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) & đang kê (VPS) + Δ\n` +
+    `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
+    `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
     `<code>/oi</code> | <code>/atc</code> | <code>/overnight</code>\n\n` +
     `<b>⏰ Lịch báo cáo T+ tự động:</b>\n` +
     `• 09:30 | 11:30 | 13:30 | 14:00 | 14:46 (T2-T6)\n` +
@@ -436,6 +441,85 @@ function stopBotHandler() {
     try { bot.stopPolling(); } catch (e) { /* ignore */ }
     bot = null;
     console.log('💬 Bot Handler đã dừng (standby mode)');
+  }
+}
+
+
+async function handleF1SsiVpsCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const dataFetcher = require('./derivatives/dataFetcher');
+    const orderFlowTracker = require('./derivatives/orderFlowTracker');
+
+    const [futuresPrice, m1Data, oiData] = await Promise.all([
+      dataFetcher.fetchRealtimeFuturesPrice().catch(() => null),
+      dataFetcher.fetchIntraday1m('VN30F1M').catch(() => null),
+      dataFetcher.fetchDerivativesOIData().catch(() => null),
+    ]);
+
+    const vnTime = dataFetcher.getVnTime();
+    const todayStr = `${vnTime.getDate()}/${vnTime.getMonth() + 1}/${vnTime.getFullYear()}`;
+    const hh = String(vnTime.getHours()).padStart(2, '0');
+    const mm = String(vnTime.getMinutes()).padStart(2, '0');
+    const timeLabel = `${hh}:${mm}`;
+
+    const rawSsiFlow = await orderFlowTracker.fetchSSIMatchedFlow(futuresPrice?.symbol || 'VN30F1M').catch(() => null);
+    const effectiveFlow = rawSsiFlow || orderFlowTracker.estimateMatchedFlowFromCandles(
+      m1Data,
+      futuresPrice?.lot || oiData?.f1mVolume || 0
+    );
+    const ssiFlowInfo = orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr);
+    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(futuresPrice?.orderbook, timeLabel, todayStr);
+
+    const fmtC = orderFlowTracker.formatContracts;
+    const fmtD = orderFlowTracker.formatDeltaContracts;
+
+    let text = `📊 <b>VN30F1M — KHỚP LỆNH (SSI) & KÊ CHỜ (VPS)</b> (${timeLabel})\n` +
+      `━━━━━━━━━━━━━━━━━━━━\n` +
+      `📍 Giá F1M: <b>${futuresPrice?.price?.toFixed(1) || 'N/A'}</b>\n\n`;
+
+    if (ssiFlowInfo) {
+      text += `🟢/🔴 <b>SSI Khớp ngày (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b>\n` +
+        `  • Long: <b>${fmtC(ssiFlowInfo.longVol)} (${ssiFlowInfo.longPct}%)</b> | Short: <b>${fmtC(ssiFlowInfo.shortVol)} (${ssiFlowInfo.shortPct}%)</b>\n`;
+      if (ssiFlowInfo.hasDelta) {
+        text += `  • ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
+      }
+      if (ssiFlowInfo.hypothesis) {
+        text += `  • 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
+      }
+      text += `\n`;
+    } else {
+      text += `• <i>Chưa có dữ liệu khớp lệnh SSI trong phiên.</i>\n\n`;
+    }
+
+    if (vpsOrderbookInfo) {
+      text += `📥 <b>VPS Kê chờ khớp (Top 3 bước giá):</b>\n` +
+        `  • Kê Long: <b>${fmtC(vpsOrderbookInfo.bidVol)} (${vpsOrderbookInfo.bidPct}%)</b> | Kê Short: <b>${fmtC(vpsOrderbookInfo.askVol)} (${vpsOrderbookInfo.askPct}%)</b>\n`;
+      if (vpsOrderbookInfo.hasDelta) {
+        text += `  • ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+      }
+      if (vpsOrderbookInfo.deltaComment) {
+        text += `  • 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;
+      }
+    } else {
+      text += `• <i>Chưa có dữ liệu sổ lệnh kê chờ VPS.</i>\n`;
+    }
+
+    await bot.sendMessage(chatId, text, { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi lấy chỉ số SSI/VPS: ${e.message}`);
+  }
+}
+
+async function handlePsNotiCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const intradaySignalEngine = require('./derivatives/intradaySignalEngine');
+    await bot.sendMessage(chatId, '⚡ Đang tạo & bắn bản tin Radar PS mới nhất vào nhóm PS...');
+    await intradaySignalEngine.runIntradaySignal({ label: 'Gọi nhanh từ Telegram' });
+    await bot.sendMessage(chatId, '✅ Đã bắn xong bản tin Radar PS (có SSI & VPS)!');
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi bắn Radar PS: ${e.message}`);
   }
 }
 
