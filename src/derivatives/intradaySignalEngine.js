@@ -409,6 +409,13 @@ function formatRadarNotification(params) {
       if (ssiFlowInfo.hasDelta) {
         msg += `    └ ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
       }
+      if (ssiFlowInfo.topLongPrices?.length || ssiFlowInfo.topShortPrices?.length) {
+        const fmtP = orderFlowTracker.formatTopPriceLevels;
+        const estTag = ssiFlowInfo.isEstimatedPrices ? ' <i>(ước)</i>' : '';
+        msg += `    └ 🎯 <i>Top 3 giá khớp nhiều${estTag}:</i>\n`;
+        msg += `      • 🟢 Long: <b>${fmtP(ssiFlowInfo.topLongPrices)}</b>\n`;
+        msg += `      • 🔴 Short: <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
+      }
       if (ssiFlowInfo.hypothesis) {
         msg += `    └ 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
       }
@@ -419,6 +426,12 @@ function formatRadarNotification(params) {
       msg += `  • 📥 <b>VPS Kê chờ khớp:</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>\n`;
       if (vpsOrderbookInfo.hasDelta) {
         msg += `    └ ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+      }
+      if (vpsOrderbookInfo.topLongPrices?.length || vpsOrderbookInfo.topShortPrices?.length) {
+        const fmtP = orderFlowTracker.formatTopPriceLevels;
+        msg += `    └ 🎯 <i>Top 3 giá kê nhiều nhất:</i>\n`;
+        msg += `      • 🟢 Kê Long: <b>${fmtP(vpsOrderbookInfo.topLongPrices)}</b>\n`;
+        msg += `      • 🔴 Kê Short: <b>${fmtP(vpsOrderbookInfo.topShortPrices)}</b>\n`;
       }
       if (vpsOrderbookInfo.deltaComment) {
         msg += `    └ 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;

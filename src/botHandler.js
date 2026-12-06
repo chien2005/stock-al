@@ -484,6 +484,13 @@ async function handleF1SsiVpsCommand(msg) {
       if (ssiFlowInfo.hasDelta) {
         text += `  • ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
       }
+      if (ssiFlowInfo.topLongPrices?.length || ssiFlowInfo.topShortPrices?.length) {
+        const fmtP = orderFlowTracker.formatTopPriceLevels;
+        const estTag = ssiFlowInfo.isEstimatedPrices ? ' <i>(ước)</i>' : '';
+        text += `  • 🎯 <i>Top 3 giá khớp nhiều${estTag}:</i>\n`;
+        text += `    - 🟢 Long: <b>${fmtP(ssiFlowInfo.topLongPrices)}</b>\n`;
+        text += `    - 🔴 Short: <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
+      }
       if (ssiFlowInfo.hypothesis) {
         text += `  • 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
       }
@@ -497,6 +504,12 @@ async function handleF1SsiVpsCommand(msg) {
         `  • Kê Long: <b>${fmtC(vpsOrderbookInfo.bidVol)} (${vpsOrderbookInfo.bidPct}%)</b> | Kê Short: <b>${fmtC(vpsOrderbookInfo.askVol)} (${vpsOrderbookInfo.askPct}%)</b>\n`;
       if (vpsOrderbookInfo.hasDelta) {
         text += `  • ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+      }
+      if (vpsOrderbookInfo.topLongPrices?.length || vpsOrderbookInfo.topShortPrices?.length) {
+        const fmtP = orderFlowTracker.formatTopPriceLevels;
+        text += `  • 🎯 <i>Top 3 giá kê nhiều nhất:</i>\n`;
+        text += `    - 🟢 Kê Long: <b>${fmtP(vpsOrderbookInfo.topLongPrices)}</b>\n`;
+        text += `    - 🔴 Kê Short: <b>${fmtP(vpsOrderbookInfo.topShortPrices)}</b>\n`;
       }
       if (vpsOrderbookInfo.deltaComment) {
         text += `  • 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;

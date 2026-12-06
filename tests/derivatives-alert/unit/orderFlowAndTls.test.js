@@ -141,3 +141,29 @@ test('formatRadarNotification includes SSI matched flow and VPS resting orderboo
   assert.match(msg, /VPS Kê chờ khớp/);
   assert.match(msg, /Δ Long \+3\.00k/);
 });
+
+test('orderFlowTracker ranks Top 3 matched Long/Short price levels and Top 3 VPS resting Bid/Ask levels', () => {
+  const ob = orderFlowTracker.extractVPSOrderbook({
+    g1: '1762.0|500|i',
+    g2: '1761.5|320|i',
+    g3: '1761.0|810|i',
+    g4: '1770.0|654|i',
+    g5: '1770.5|120|i',
+    g6: '1771.0|410|i',
+  });
+  assert.equal(ob.topLongPrices[0].price, 1761.0);
+  assert.equal(ob.topLongPrices[0].vol, 810);
+  assert.equal(ob.topShortPrices[0].price, 1770.0);
+  assert.equal(ob.topShortPrices[0].vol, 654);
+
+  const flow = orderFlowTracker.estimateMatchedFlowFromCandles({
+    t: [1764810000, 1764810060, 1764810120, 1764810180],
+    o: [1764.0, 1765.0, 1770.0, 1768.0],
+    h: [1765.5, 1766.0, 1770.5, 1769.0],
+    l: [1763.8, 1764.8, 1768.0, 1767.5],
+    c: [1765.0, 1765.8, 1768.5, 1768.8],
+    v: [300, 200, 450, 150],
+  }, 1100);
+  assert.equal(flow.topLongPrices.length, 3);
+  assert.equal(flow.topShortPrices.length, 3);
+});

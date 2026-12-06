@@ -61,6 +61,15 @@ function extractVPSOrderbook(snapshotItem) {
   const bidPct = totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0;
   const askPct = totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0;
 
+  const topLongPrices = bids
+    .filter((l) => l.price > 0 && l.vol > 0)
+    .sort((a, b) => b.vol - a.vol)
+    .slice(0, 3);
+  const topShortPrices = asks
+    .filter((l) => l.price > 0 && l.vol > 0)
+    .sort((a, b) => b.vol - a.vol)
+    .slice(0, 3);
+
   return {
     bidVol,
     askVol,
@@ -71,6 +80,8 @@ function extractVPSOrderbook(snapshotItem) {
     bestAsk: asks[0]?.price || 0,
     bids,
     asks,
+    topLongPrices,
+    topShortPrices,
   };
 }
 
@@ -98,6 +109,44 @@ async function fetchSSIMatchedFlow(symbol) {
       const data = res.data?.data;
       if (!data) continue;
 
+      // Nếu API trả về mảng tick khớp lệnh (le-table), cộng dồn theo giá + chiều Long/Short
+      if (Array.isArray(data) && data.length > 1 && (data[0]?.matchedPrice || data[0]?.price || data[0]?.p)) {
+        let longVol = 0;
+        let shortVol = 0;
+        const longMap = new Map();
+        const shortMap = new Map();
+
+        for (const tick of data) {
+          const p = Number(tick.matchedPrice ?? tick.price ?? tick.p ?? 0);
+          const v = parseInt(tick.matchedVol ?? tick.vol ?? tick.qtty ?? tick.v ?? '0', 10);
+          const sideRaw = String(tick.side ?? tick.type ?? tick.bs ?? '').toUpperCase();
+          if (p <= 0 || v <= 0) continue;
+          const pKey = Number(p.toFixed(1));
+          if (sideRaw === 'B' || sideRaw === 'BU' || sideRaw === 'BUY' || sideRaw === 'LONG') {
+            longVol += v;
+            longMap.set(pKey, (longMap.get(pKey) || 0) + v);
+          } else if (sideRaw === 'S' || sideRaw === 'SD' || sideRaw === 'SELL' || sideRaw === 'SHORT') {
+            shortVol += v;
+            shortMap.set(pKey, (shortMap.get(pKey) || 0) + v);
+          }
+        }
+        if (longVol > 0 || shortVol > 0) {
+          const toTop3 = (m) => Array.from(m.entries())
+            .map(([price, vol]) => ({ price, vol }))
+            .sort((a, b) => b.vol - a.vol)
+            .slice(0, 3);
+          return {
+            longVol,
+            shortVol,
+            totalVol: longVol + shortVol,
+            topLongPrices: toTop3(longMap),
+            topShortPrices: toTop3(shortMap),
+            isEstimatedPrices: false,
+            source: 'SSI_IBOARD',
+          };
+        }
+      }
+
       const item = Array.isArray(data) ? data[0] : data;
       if (!item) continue;
 
@@ -115,6 +164,9 @@ async function fetchSSIMatchedFlow(symbol) {
           longVol: activeBuy,
           shortVol: activeSell,
           totalVol: activeBuy + activeSell,
+          topLongPrices: [],
+          topShortPrices: [],
+          isEstimatedPrices: false,
           source: 'SSI_IBOARD',
         };
       }
@@ -155,6 +207,8 @@ function estimateMatchedFlowFromCandles(m1Data, totalLot) {
 
   let rawBuy = 0;
   let rawSell = 0;
+  const longPriceMap = new Map();
+  const shortPriceMap = new Map();
 
   for (let i = startIdx; i < c.length; i++) {
     const vol = Number(v[i] || 0);
@@ -178,21 +232,37 @@ function estimateMatchedFlowFromCandles(m1Data, totalLot) {
       buyRatio = 0.35;
     }
 
-    rawBuy += vol * buyRatio;
-    rawSell += vol * (1 - buyRatio);
+    const barBuy = vol * buyRatio;
+    const barSell = vol * (1 - buyRatio);
+    rawBuy += barBuy;
+    rawSell += barSell;
+
+    const pKey = Number(close.toFixed(1));
+    longPriceMap.set(pKey, (longPriceMap.get(pKey) || 0) + barBuy);
+    shortPriceMap.set(pKey, (shortPriceMap.get(pKey) || 0) + barSell);
   }
 
   const rawTotal = rawBuy + rawSell;
   if (rawTotal <= 0) return null;
 
   const targetTotal = totalLot > 0 ? totalLot : Math.round(rawTotal);
-  const longVol = Math.round((rawBuy / rawTotal) * targetTotal);
+  const scale = targetTotal / rawTotal;
+  const longVol = Math.round(rawBuy * scale);
   const shortVol = Math.max(0, targetTotal - longVol);
+
+  const toTop3 = (m) => Array.from(m.entries())
+    .map(([price, rawVol]) => ({ price, vol: Math.round(rawVol * scale) }))
+    .filter((item) => item.vol > 0)
+    .sort((a, b) => b.vol - a.vol)
+    .slice(0, 3);
 
   return {
     longVol,
     shortVol,
     totalVol: targetTotal,
+    topLongPrices: toTop3(longPriceMap),
+    topShortPrices: toTop3(shortPriceMap),
+    isEstimatedPrices: true,
     source: 'INTRADAY_TICK_FLOW',
   };
 }
@@ -217,7 +287,7 @@ function analyzeSSIMatchedFlow(currentFlow, timeLabel, tradingDate = null) {
   _ensureSameDay(tradingDate);
   if (!currentFlow || currentFlow.totalVol <= 0) return null;
 
-  const { longVol, shortVol, totalVol, source } = currentFlow;
+  const { longVol, shortVol, totalVol, topLongPrices = [], topShortPrices = [], isEstimatedPrices = false, source } = currentFlow;
   const longPct = +((longVol / totalVol) * 100).toFixed(1);
   const shortPct = +((shortVol / totalVol) * 100).toFixed(1);
   const overallDominant = longVol > shortVol ? 'LONG' : shortVol > longVol ? 'SHORT' : 'BALANCED';
@@ -279,6 +349,9 @@ function analyzeSSIMatchedFlow(currentFlow, timeLabel, tradingDate = null) {
     deltaShort,
     prevTimeLabel,
     timeLabel,
+    topLongPrices,
+    topShortPrices,
+    isEstimatedPrices,
     hypothesis,
     source,
   };
@@ -291,7 +364,7 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
   _ensureSameDay(tradingDate);
   if (!orderbook || orderbook.totalPending <= 0) return null;
 
-  const { bidVol, askVol, totalPending, bidPct, askPct, bestBid, bestAsk } = orderbook;
+  const { bidVol, askVol, totalPending, bidPct, askPct, bestBid, bestAsk, topLongPrices = [], topShortPrices = [] } = orderbook;
 
   let deltaBid = 0;
   let deltaAsk = 0;
@@ -350,8 +423,18 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
     prevAskVol,
     prevTimeLabel,
     timeLabel,
+    topLongPrices,
+    topShortPrices,
     deltaComment,
   };
+}
+
+
+function formatTopPriceLevels(levels) {
+  if (!Array.isArray(levels) || levels.length === 0) return 'Chưa có';
+  return levels
+    .map((l) => `${Number(l.price).toFixed(1)} (${formatContracts(l.vol)} HĐ)`)
+    .join(' | ');
 }
 
 module.exports = {
@@ -364,4 +447,5 @@ module.exports = {
   resetOrderFlowState,
   formatContracts,
   formatDeltaContracts,
+  formatTopPriceLevels,
 };
