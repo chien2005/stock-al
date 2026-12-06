@@ -204,7 +204,7 @@ async function fetchIntraday1m(symbol = 'VN30F1M') {
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const from = getStartOfDayTimestamp() - 86400; // Include yesterday for reference
+  const from = getStartOfDayTimestamp() - (86400 * 4); // Look back 4 days so weekend/holiday tests still have latest session 1m candles
 
   try {
     const res = await axios.get(
