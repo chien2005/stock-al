@@ -142,19 +142,48 @@ test('formatRadarNotification includes SSI matched flow and VPS resting orderboo
   assert.match(msg, /Δ Long \+3\.00k/);
 });
 
-test('orderFlowTracker ranks Top 3 matched Long/Short price levels and Top 3 VPS resting Bid/Ask levels', () => {
-  const ob = orderFlowTracker.extractVPSOrderbook({
-    g1: '1762.0|500|i',
-    g2: '1761.5|320|i',
-    g3: '1761.0|810|i',
-    g4: '1770.0|654|i',
-    g5: '1770.5|120|i',
-    g6: '1771.0|410|i',
+test('orderFlowTracker prefers VPS g7 total orderbook depth and formats compact flow without Top 3 resting prices', () => {
+  const obFull = orderFlowTracker.extractVPSOrderbook({
+    g1: '1770.6|10|i',
+    g2: '1770.2|3|i',
+    g3: '1770.0|27|i',
+    g4: '1771.0|212|i',
+    g5: '1771.1|56|i',
+    g6: '1771.2|32|i',
+    g7: '5798|2781|e',
   });
-  assert.equal(ob.topLongPrices[0].price, 1761.0);
-  assert.equal(ob.topLongPrices[0].vol, 810);
-  assert.equal(ob.topShortPrices[0].price, 1770.0);
-  assert.equal(ob.topShortPrices[0].vol, 654);
+  assert.equal(obFull.hasTotalDepth, true);
+  assert.equal(obFull.top3BidVol, 40);
+  assert.equal(obFull.top3AskVol, 300);
+  assert.equal(obFull.bidVol, 5798);
+  assert.equal(obFull.askVol, 2781);
+
+  const compact = orderFlowTracker.formatCompactFlowBlock(
+    { longVol: 114033, shortVol: 109262, totalVol: 223295, longPct: 51.1, shortPct: 48.9, hasDelta: false },
+    { bidVol: 5798, askVol: 2781, bidPct: 67.6, askPct: 32.4, hasDelta: false }
+  );
+  assert.match(compact, /SSI Khớp \(223\.29k HĐ\)/);
+  assert.match(compact, /VPS Chờ kê \(Tổng sổ lệnh\)/);
+  assert.match(compact, /5\.80k Long/);
+  assert.doesNotMatch(compact, /Top 3 giá kê/);
+
+  const radarMsg = intradaySignalEngine.formatRadarNotification({
+    f1mPrice: 1771.0,
+    vn30Price: 1767.3,
+    basis: { basis: 3.7 },
+    fibo: { isAvailable: false },
+    sdTargets: {},
+    sidewayInfo: {},
+    vsaAction: {},
+    m15Analysis: { signal: 'NEUTRAL', description: 'Sideway' },
+    m5Analysis: { signal: 'NEUTRAL', description: 'Sideway' },
+    m1Analysis: { signal: 'NEUTRAL', description: 'Sideway' },
+    structureInfo: { structureTag: 'SIDEWAY' },
+    vpsOrderbookInfo: { bidVol: 5798, askVol: 2781, bidPct: 67.6, askPct: 32.4, hasDelta: false },
+    signalCount: 1,
+  });
+  assert.match(radarMsg, /VPS Kê chờ khớp \(Tổng sổ lệnh\)/);
+  assert.doesNotMatch(radarMsg, /Top 3 giá kê nhiều nhất/);
 
   const flow = orderFlowTracker.estimateMatchedFlowFromCandles({
     t: [1764810000, 1764810060, 1764810120, 1764810180],

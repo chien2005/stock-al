@@ -102,10 +102,31 @@ async function sendTelegramMessage(message) {
   }
 }
 
-async function sendDerivativesMessage(message) {
+async function sendDerivativesMessage(message, options = {}) {
   try {
+    let finalMsg = message;
+    const alreadyHasFlow = typeof finalMsg === 'string' && (
+      finalMsg.includes('KHỚP LỆNH (SSI) & KÊ CHỜ (VPS)') ||
+      finalMsg.includes('Khớp SSI &amp; Kê VPS') ||
+      finalMsg.includes('Khớp SSI & Kê VPS')
+    );
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      !options.skipOrderFlow &&
+      !alreadyHasFlow &&
+      typeof finalMsg === 'string' &&
+      finalMsg.length >= 90
+    ) {
+      try {
+        const orderFlowTracker = require('./derivatives/orderFlowTracker');
+        const flowBlock = await orderFlowTracker.getCompactFlowBlock();
+        if (flowBlock) {
+          finalMsg = `${finalMsg.trimEnd()}\n${flowBlock}`;
+        }
+      } catch (e) { /* non-blocking enrichment */ }
+    }
     const chatId = config.telegram.chatIdDerivatives || '-1004377440384';
-    await sendToChat(chatId, message);
+    await sendToChat(chatId, finalMsg);
     return true;
   } catch (error) {
     console.error('❌ Lỗi gửi Telegram (Ps):', error.response?.data?.description || error.message);

@@ -423,15 +423,9 @@ function formatRadarNotification(params) {
     if (vpsOrderbookInfo) {
       const fmtC = orderFlowTracker.formatContracts;
       const fmtD = orderFlowTracker.formatDeltaContracts;
-      msg += `  • 📥 <b>VPS Kê chờ khớp:</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>\n`;
+      msg += `  • 📥 <b>VPS Kê chờ khớp (Tổng sổ lệnh):</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>\n`;
       if (vpsOrderbookInfo.hasDelta) {
         msg += `    └ ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
-      }
-      if (vpsOrderbookInfo.topLongPrices?.length || vpsOrderbookInfo.topShortPrices?.length) {
-        const fmtP = orderFlowTracker.formatTopPriceLevels;
-        msg += `    └ 🎯 <i>Top 3 giá kê nhiều nhất:</i>\n`;
-        msg += `      • 🟢 Kê Long: <b>${fmtP(vpsOrderbookInfo.topLongPrices)}</b>\n`;
-        msg += `      • 🔴 Kê Short: <b>${fmtP(vpsOrderbookInfo.topShortPrices)}</b>\n`;
       }
       if (vpsOrderbookInfo.deltaComment) {
         msg += `    └ 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;

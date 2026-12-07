@@ -20,8 +20,7 @@ const geminiKey3 = cleanApiKey(process.env.GEMINI_API_KEY_AI3) || geminiKey1;
 const geminiKey4 = cleanApiKey(process.env.GEMINI_API_KEY_AI4) || geminiKey2 || geminiKey1;
 
 const config = {
-  legacyEntradeDemoEnabled: process.env.LEGACY_ENTRADE_DEMO_ENABLED !== 'false',
-  legacyAiTradingEnabled: process.env.LEGACY_AI_TRADING_ENABLED === 'true',
+  entradeDemoEnabled: process.env.ENTRADE_DEMO_ENABLED !== 'false',
   // Telegram - Multi-Bot (mỗi AI 1 bot riêng)
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN,        // AI 1: Bot thông báo (main)

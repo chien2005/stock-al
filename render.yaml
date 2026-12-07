@@ -54,14 +54,10 @@ services:
       - key: OPENROUTER_MODEL
         value: "openrouter/free"
       - key: ENTRADE_USERNAME
-        sync: false
+        value: "pdchien97@gmail.com"
       - key: ENTRADE_PASSWORD
         sync: false
       - key: ENTRADE_ACCOUNT_NO
         sync: false
-      - key: LEGACY_ENTRADE_DEMO_ENABLED
-        value: "false"
-      - key: LEGACY_AI_TRADING_ENABLED
-        value: "false"
       - key: ENTRADE_ENV
         value: "DEMO"

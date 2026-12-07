@@ -500,16 +500,10 @@ async function handleF1SsiVpsCommand(msg) {
     }
 
     if (vpsOrderbookInfo) {
-      text += `📥 <b>VPS Kê chờ khớp (Top 3 bước giá):</b>\n` +
+      text += `📥 <b>VPS Kê chờ khớp (Tổng sổ lệnh):</b>\n` +
         `  • Kê Long: <b>${fmtC(vpsOrderbookInfo.bidVol)} (${vpsOrderbookInfo.bidPct}%)</b> | Kê Short: <b>${fmtC(vpsOrderbookInfo.askVol)} (${vpsOrderbookInfo.askPct}%)</b>\n`;
       if (vpsOrderbookInfo.hasDelta) {
         text += `  • ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
-      }
-      if (vpsOrderbookInfo.topLongPrices?.length || vpsOrderbookInfo.topShortPrices?.length) {
-        const fmtP = orderFlowTracker.formatTopPriceLevels;
-        text += `  • 🎯 <i>Top 3 giá kê nhiều nhất:</i>\n`;
-        text += `    - 🟢 Kê Long: <b>${fmtP(vpsOrderbookInfo.topLongPrices)}</b>\n`;
-        text += `    - 🔴 Kê Short: <b>${fmtP(vpsOrderbookInfo.topShortPrices)}</b>\n`;
       }
       if (vpsOrderbookInfo.deltaComment) {
         text += `  • 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;

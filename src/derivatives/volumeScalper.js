@@ -721,7 +721,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       };
       _state.tradeLog.push(trade);
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(candle.close, trade.reason);
         }
@@ -767,7 +767,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // Đóng lệnh trên sàn Entrade Demo qua DayManager
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(exitResult.exitPrice, exitResult.reason);
         }
@@ -827,13 +827,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.currentPlan = newPlan;
 
         try {
-          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           await dayMgr?.openPosition({
             side: 'SHORT',
             entryPrice: candle.close,
             slPrice: newPlan.sl,
             tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
             reason: `Đảo chiều SHORT sau đóng LONG: ${exitResult.reason}`,
+            timeframe: '1M',
+            orderTime: candle.time,
             isReverse: true,
           });
         } catch (err) {
@@ -874,7 +876,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // Đóng lệnh trên sàn Entrade Demo qua DayManager
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(exitResult.exitPrice, exitResult.reason);
         }
@@ -934,13 +936,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.currentPlan = newPlan;
 
         try {
-          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           await dayMgr?.openPosition({
             side: 'LONG',
             entryPrice: candle.close,
             slPrice: newPlan.sl,
             tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
             reason: `Đảo chiều LONG sau đóng SHORT: ${exitResult.reason}`,
+            timeframe: '1M',
+            orderTime: candle.time,
             isReverse: true,
           });
         } catch (err) {
@@ -1139,13 +1143,16 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO)
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         await dayMgr?.openPosition({
           side: proposedDirection,
           entryPrice: candle.close,
           slPrice: plan.sl,
           tpTarget: `TP1 ${plan.tp1} (+${plan.tp1Distance}đ) / TP2 ${plan.tp2} (+${plan.tp2Distance}đ)`,
           reason: `${setupInfo.label || 'Tín hiệu 5 lớp'} (Conf: ${decision.confidence}%)`,
+          confidence: decision.confidence,
+          timeframe: '1M',
+          orderTime: candle.time,
         });
       } catch (err) {
         console.error('   ⚠️ [Scalper Entrade] Lỗi mở lệnh:', err.message);
@@ -1564,7 +1571,7 @@ async function fastTickCycle() {
 
     // Đồng bộ giám sát PnL & Khóa Lợi Nhuận (Profit Lock Guard) theo thời gian thực trên Entrade Demo
     try {
-      const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+      const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
       if (dayMgr && dayMgr.activePosition) {
         await dayMgr.onPriceTick(currentPrice);
         // Nếu Profit Lock Guard đã chốt/cắt lệnh trên sàn -> đồng bộ trạng thái Scalper
@@ -1622,7 +1629,7 @@ async function fastTickCycle() {
         };
         _state.tradeLog.push(trade);
         try {
-          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           if (dayMgr && dayMgr.activePosition) {
             await dayMgr.closePosition(currentPrice, trade.reason);
           }
@@ -2058,7 +2065,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       };
       _state.tradeLog.push(trade);
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(candle5m.close, trade.reason);
         }
@@ -2101,7 +2108,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       };
       _state.tradeLog.push(trade);
       try {
-        const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+        const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
         if (dayMgr && dayMgr.activePosition) {
           await dayMgr.closePosition(candle5m.close, trade.reason);
         }
@@ -2181,13 +2188,16 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         _state.currentPlan = plan;
 
         try {
-          const dayMgr = config.legacyEntradeDemoEnabled ? getDayManager() : null;
+          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           await dayMgr?.openPosition({
             side: dir,
             entryPrice: entry,
             slPrice: plan.sl,
             tpTarget: `TP1 ${plan.tp1} (+${plan.tp1Distance}đ) / TP2 ${plan.tp2} (+${plan.tp2Distance}đ)`,
             reason: `Breakout 5M bùng nổ (${(volRatioAvg * 100).toFixed(0)}% MA Vol, Conf: ${decision.confidence}%)`,
+            confidence: decision.confidence,
+            timeframe: '5M',
+            orderTime: candle5m.time,
           });
         } catch (err) {
           console.error('   ⚠️ [Scalper Entrade] Lỗi mở lệnh 5M:', err.message);
@@ -2334,7 +2344,7 @@ function start() {
 
   // Chỉ chạy Morning Routine nếu đang là khung giờ mở cửa buổi sáng (08:50 - 09:05)
   const currentHM = getVnTimeHHMM();
-  if (config.legacyEntradeDemoEnabled && currentHM >= '08:50' && currentHM <= '09:05') {
+  if (config.entradeDemoEnabled && currentHM >= '08:50' && currentHM <= '09:05') {
     try {
       getDayManager().startMorningRoutine().catch(e => console.error('   ⚠️ [Scalper] Morning routine error:', e.message));
     } catch (e) {

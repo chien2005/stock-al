@@ -6,7 +6,7 @@
  * ║     thiên giữa các noti + Phỏng đoán hành vi (Sideway, hồi,   ║
  * ║     kéo quét SL).                                             ║
  * ║  2. VPS Resting Orderbook: Tổng HĐ đang kê chờ khớp Long      ║
- * ║     (Bid g1-g3) vs Short (Ask g4-g6) + Δ biến thiên theo kỳ.  ║
+ * ║     vs Short (từ tổng dư mua/bán g7 trên toàn sổ lệnh) + Δ.   ║
  * ╚═══════════════════════════════════════════════════════════════╝
  */
 
@@ -20,11 +20,14 @@ const HEADERS = {
 let _prevSSIState = null;
 let _prevVPSOrderbookState = null;
 let _lastTradingDate = null;
+let _flowCache = { ts: 0, symbol: null, block: '', ssiFlowInfo: null, vpsOrderbookInfo: null };
+const FLOW_CACHE_TTL_MS = 8000;
 
 function resetOrderFlowState(tradingDate = null) {
   _prevSSIState = null;
   _prevVPSOrderbookState = null;
   _lastTradingDate = tradingDate;
+  _flowCache = { ts: 0, symbol: null, block: '', ssiFlowInfo: null, vpsOrderbookInfo: null };
 }
 
 function _ensureSameDay(tradingDate) {
@@ -47,32 +50,40 @@ function parseOrderbookLevel(raw) {
 }
 
 /**
- * Extract VPS resting Long (Bid g1-g3) and Short (Ask g4-g6) from snapshot item
+ * Extract VPS resting Long vs Short from snapshot item.
+ * Note: g1..g3 and g4..g6 are only the top 3 best bid/ask steps;
+ * g7 ("totalBid|totalAsk|e") carries the full orderbook resting totals shown on the VPS app.
  */
 function extractVPSOrderbook(snapshotItem) {
   if (!snapshotItem) return null;
   const bids = [snapshotItem.g1, snapshotItem.g2, snapshotItem.g3].map(parseOrderbookLevel);
   const asks = [snapshotItem.g4, snapshotItem.g5, snapshotItem.g6].map(parseOrderbookLevel);
 
-  const bidVol = bids.reduce((sum, l) => sum + l.vol, 0);
-  const askVol = asks.reduce((sum, l) => sum + l.vol, 0);
+  const top3BidVol = bids.reduce((sum, l) => sum + l.vol, 0);
+  const top3AskVol = asks.reduce((sum, l) => sum + l.vol, 0);
+
+  let totalBidFromBook = 0;
+  let totalAskFromBook = 0;
+  if (typeof snapshotItem.g7 === 'string' && snapshotItem.g7.includes('|')) {
+    const parts = snapshotItem.g7.split('|');
+    totalBidFromBook = parseInt(parts[0] || '0', 10) || 0;
+    totalAskFromBook = parseInt(parts[1] || '0', 10) || 0;
+  }
+
+  const hasTotalDepth = totalBidFromBook > 0 || totalAskFromBook > 0;
+  const bidVol = hasTotalDepth ? totalBidFromBook : top3BidVol;
+  const askVol = hasTotalDepth ? totalAskFromBook : top3AskVol;
   const totalPending = bidVol + askVol;
 
   const bidPct = totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0;
   const askPct = totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0;
 
-  const topLongPrices = bids
-    .filter((l) => l.price > 0 && l.vol > 0)
-    .sort((a, b) => b.vol - a.vol)
-    .slice(0, 3);
-  const topShortPrices = asks
-    .filter((l) => l.price > 0 && l.vol > 0)
-    .sort((a, b) => b.vol - a.vol)
-    .slice(0, 3);
-
   return {
     bidVol,
     askVol,
+    top3BidVol,
+    top3AskVol,
+    hasTotalDepth,
     totalPending,
     bidPct,
     askPct,
@@ -80,100 +91,120 @@ function extractVPSOrderbook(snapshotItem) {
     bestAsk: asks[0]?.price || 0,
     bids,
     asks,
-    topLongPrices,
-    topShortPrices,
   };
 }
 
 /**
- * Fetch SSI derivative matched Long/Short (active buy/sell) if available.
+ * Fetch SSI derivative matched Long/Short (active buy/sell) + optional le-table top prices.
  * Falls back gracefully to null if endpoint is unreachable or blocked.
  */
 async function fetchSSIMatchedFlow(symbol) {
   if (!symbol) return null;
-  const urls = [
-    `https://iboard-query.ssi.com.vn/stock/derivative/${encodeURIComponent(symbol)}`,
-    `https://iboard-query.ssi.com.vn/le-table/stock/${encodeURIComponent(symbol)}`,
-  ];
+  const ssiHeaders = {
+    ...HEADERS,
+    'Origin': 'https://iboard.ssi.com.vn',
+    'Referer': 'https://iboard.ssi.com.vn/',
+  };
 
-  for (const url of urls) {
-    try {
-      const res = await axios.get(url, {
-        headers: {
-          ...HEADERS,
-          'Origin': 'https://iboard.ssi.com.vn',
-          'Referer': 'https://iboard.ssi.com.vn/',
-        },
-        timeout: 2500,
-      });
-      const data = res.data?.data;
-      if (!data) continue;
+  let stockSummary = null;
+  let lePrices = { topLongPrices: [], topShortPrices: [], leLongVol: 0, leShortVol: 0 };
 
-      // Nếu API trả về mảng tick khớp lệnh (le-table), cộng dồn theo giá + chiều Long/Short
-      if (Array.isArray(data) && data.length > 1 && (data[0]?.matchedPrice || data[0]?.price || data[0]?.p)) {
-        let longVol = 0;
-        let shortVol = 0;
-        const longMap = new Map();
-        const shortMap = new Map();
+  const [stockRes, leRes] = await Promise.all([
+    axios.get(`https://iboard-query.ssi.com.vn/stock/${encodeURIComponent(symbol)}`, {
+      headers: ssiHeaders,
+      timeout: 2500,
+    }).catch(() => null),
+    axios.get(`https://iboard-query.ssi.com.vn/le-table/stock/${encodeURIComponent(symbol)}`, {
+      headers: ssiHeaders,
+      timeout: 2500,
+    }).catch(() => null),
+  ]);
 
-        for (const tick of data) {
-          const p = Number(tick.matchedPrice ?? tick.price ?? tick.p ?? 0);
-          const v = parseInt(tick.matchedVol ?? tick.vol ?? tick.qtty ?? tick.v ?? '0', 10);
-          const sideRaw = String(tick.side ?? tick.type ?? tick.bs ?? '').toUpperCase();
-          if (p <= 0 || v <= 0) continue;
-          const pKey = Number(p.toFixed(1));
-          if (sideRaw === 'B' || sideRaw === 'BU' || sideRaw === 'BUY' || sideRaw === 'LONG') {
-            longVol += v;
-            longMap.set(pKey, (longMap.get(pKey) || 0) + v);
-          } else if (sideRaw === 'S' || sideRaw === 'SD' || sideRaw === 'SELL' || sideRaw === 'SHORT') {
-            shortVol += v;
-            shortMap.set(pKey, (shortMap.get(pKey) || 0) + v);
-          }
-        }
-        if (longVol > 0 || shortVol > 0) {
-          const toTop3 = (m) => Array.from(m.entries())
-            .map(([price, vol]) => ({ price, vol }))
-            .sort((a, b) => b.vol - a.vol)
-            .slice(0, 3);
-          return {
-            longVol,
-            shortVol,
-            totalVol: longVol + shortVol,
-            topLongPrices: toTop3(longMap),
-            topShortPrices: toTop3(shortMap),
-            isEstimatedPrices: false,
-            source: 'SSI_IBOARD',
-          };
-        }
-      }
+  const stockData = stockRes?.data?.data;
+  const item = Array.isArray(stockData) ? stockData[0] : stockData;
+  if (item) {
+    const activeBuy = parseInt(
+      item.stockBUVol ?? item.activeBuyVol ?? item.bu ?? item.buyVolume ?? item.matchedBuyVol ?? '0',
+      10
+    ) || 0;
+    const activeSell = parseInt(
+      item.stockSDVol ?? item.activeSellVol ?? item.sd ?? item.sellVolume ?? item.matchedSellVol ?? '0',
+      10
+    ) || 0;
+    const totalBidQty = parseInt(item.totalBidQty ?? '0', 10) || 0;
+    const totalAskQty = parseInt(item.totalAskQty ?? '0', 10) || 0;
 
-      const item = Array.isArray(data) ? data[0] : data;
-      if (!item) continue;
-
-      const activeBuy = parseInt(
-        item.activeBuyVol ?? item.bu ?? item.buyVolume ?? item.matchedBuyVol ?? '0',
-        10
-      );
-      const activeSell = parseInt(
-        item.activeSellVol ?? item.sd ?? item.sellVolume ?? item.matchedSellVol ?? '0',
-        10
-      );
-
-      if (activeBuy > 0 || activeSell > 0) {
-        return {
-          longVol: activeBuy,
-          shortVol: activeSell,
-          totalVol: activeBuy + activeSell,
-          topLongPrices: [],
-          topShortPrices: [],
-          isEstimatedPrices: false,
-          source: 'SSI_IBOARD',
-        };
-      }
-    } catch (e) {
-      // Fall through to next URL or intraday proxy
+    if (activeBuy > 0 || activeSell > 0 || totalBidQty > 0 || totalAskQty > 0) {
+      stockSummary = {
+        longVol: activeBuy,
+        shortVol: activeSell,
+        totalVol: activeBuy + activeSell,
+        totalBidQty,
+        totalAskQty,
+      };
     }
   }
+
+  const leData = leRes?.data?.data;
+  const ticks = Array.isArray(leData) ? leData : (Array.isArray(leData?.items) ? leData.items : null);
+  if (ticks && ticks.length > 0) {
+    let leLongVol = 0;
+    let leShortVol = 0;
+    const longMap = new Map();
+    const shortMap = new Map();
+
+    for (const tick of ticks) {
+      const p = Number(tick.matchedPrice ?? tick.price ?? tick.p ?? 0);
+      const v = parseInt(tick.matchedVol ?? tick.vol ?? tick.qtty ?? tick.v ?? '0', 10);
+      const sideRaw = String(tick.side ?? tick.type ?? tick.bs ?? '').toUpperCase();
+      if (p <= 0 || v <= 0) continue;
+      const pKey = Number(p.toFixed(1));
+      if (sideRaw === 'B' || sideRaw === 'BU' || sideRaw === 'BUY' || sideRaw === 'LONG') {
+        leLongVol += v;
+        longMap.set(pKey, (longMap.get(pKey) || 0) + v);
+      } else if (sideRaw === 'S' || sideRaw === 'SD' || sideRaw === 'SELL' || sideRaw === 'SHORT') {
+        leShortVol += v;
+        shortMap.set(pKey, (shortMap.get(pKey) || 0) + v);
+      }
+    }
+    const toTop3 = (m) => Array.from(m.entries())
+      .map(([price, vol]) => ({ price, vol }))
+      .sort((a, b) => b.vol - a.vol)
+      .slice(0, 3);
+    lePrices = {
+      topLongPrices: toTop3(longMap),
+      topShortPrices: toTop3(shortMap),
+      leLongVol,
+      leShortVol,
+    };
+  }
+
+  if (stockSummary && (stockSummary.longVol > 0 || stockSummary.shortVol > 0)) {
+    return {
+      longVol: stockSummary.longVol,
+      shortVol: stockSummary.shortVol,
+      totalVol: stockSummary.totalVol,
+      totalBidQty: stockSummary.totalBidQty,
+      totalAskQty: stockSummary.totalAskQty,
+      topLongPrices: lePrices.topLongPrices,
+      topShortPrices: lePrices.topShortPrices,
+      isEstimatedPrices: false,
+      source: 'SSI_IBOARD',
+    };
+  }
+
+  if (lePrices.leLongVol > 0 || lePrices.leShortVol > 0) {
+    return {
+      longVol: lePrices.leLongVol,
+      shortVol: lePrices.leShortVol,
+      totalVol: lePrices.leLongVol + lePrices.leShortVol,
+      topLongPrices: lePrices.topLongPrices,
+      topShortPrices: lePrices.topShortPrices,
+      isEstimatedPrices: false,
+      source: 'SSI_IBOARD',
+    };
+  }
+
   return null;
 }
 
@@ -364,7 +395,16 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
   _ensureSameDay(tradingDate);
   if (!orderbook || orderbook.totalPending <= 0) return null;
 
-  const { bidVol, askVol, totalPending, bidPct, askPct, bestBid, bestAsk, topLongPrices = [], topShortPrices = [] } = orderbook;
+  const {
+    bidVol,
+    askVol,
+    totalPending,
+    bidPct,
+    askPct,
+    bestBid,
+    bestAsk,
+    hasTotalDepth = false,
+  } = orderbook;
 
   let deltaBid = 0;
   let deltaAsk = 0;
@@ -415,6 +455,7 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
     askPct,
     bestBid,
     bestAsk,
+    hasTotalDepth,
     dominantSide,
     hasDelta,
     deltaBid,
@@ -423,12 +464,79 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
     prevAskVol,
     prevTimeLabel,
     timeLabel,
-    topLongPrices,
-    topShortPrices,
     deltaComment,
   };
 }
 
+function formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo) {
+  if (!ssiFlowInfo && !vpsOrderbookInfo) return '';
+  let block = `\n📊 <b>Khớp SSI &amp; Kê VPS:</b>`;
+  if (ssiFlowInfo) {
+    const deltaPart = ssiFlowInfo.hasDelta
+      ? ` (Δ: ${formatDeltaContracts(ssiFlowInfo.deltaLong)} L / ${formatDeltaContracts(ssiFlowInfo.deltaShort)} S)`
+      : '';
+    block += `\n• 🔥 <b>SSI Khớp (${formatContracts(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${formatContracts(ssiFlowInfo.longVol)} Long (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${formatContracts(ssiFlowInfo.shortVol)} Short (${ssiFlowInfo.shortPct}%)</b>${deltaPart}`;
+  }
+  if (vpsOrderbookInfo) {
+    const deltaPart = vpsOrderbookInfo.hasDelta
+      ? ` (Δ: ${formatDeltaContracts(vpsOrderbookInfo.deltaBid)} L / ${formatDeltaContracts(vpsOrderbookInfo.deltaAsk)} S)`
+      : '';
+    block += `\n• 📥 <b>VPS Chờ kê (Tổng sổ lệnh):</b> 🟢 <b>${formatContracts(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${formatContracts(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>${deltaPart}`;
+  }
+  return block;
+}
+
+async function getCompactFlowBlock(options = {}) {
+  const now = Date.now();
+  if (!options.forceRefresh && _flowCache.ts && (now - _flowCache.ts) < FLOW_CACHE_TTL_MS) {
+    return _flowCache.block;
+  }
+
+  try {
+    const dataFetcher = require('./dataFetcher');
+    const vnTime = dataFetcher.getVnTime();
+    const todayStr = `${vnTime.getDate()}/${vnTime.getMonth() + 1}/${vnTime.getFullYear()}`;
+    const hh = String(vnTime.getHours()).padStart(2, '0');
+    const mm = String(vnTime.getMinutes()).padStart(2, '0');
+    const timeLabel = `${hh}:${mm}`;
+
+    const [futuresPrice, m1Data] = await Promise.all([
+      options.futuresPrice ? Promise.resolve(options.futuresPrice) : dataFetcher.fetchRealtimeFuturesPrice().catch(() => null),
+      options.m1Data ? Promise.resolve(options.m1Data) : Promise.resolve(null),
+    ]);
+
+    const symbol = options.symbol || futuresPrice?.symbol || '41I1GC000';
+    let rawSsiFlow = await fetchSSIMatchedFlow(symbol).catch(() => null);
+    if (!rawSsiFlow && m1Data) {
+      rawSsiFlow = estimateMatchedFlowFromCandles(m1Data, futuresPrice?.lot || 0);
+    }
+
+    let orderbook = futuresPrice?.orderbook || null;
+    if ((!orderbook || !orderbook.hasTotalDepth) && rawSsiFlow && (rawSsiFlow.totalBidQty > 0 || rawSsiFlow.totalAskQty > 0)) {
+      const bidVol = rawSsiFlow.totalBidQty;
+      const askVol = rawSsiFlow.totalAskQty;
+      const totalPending = bidVol + askVol;
+      orderbook = {
+        ...(orderbook || {}),
+        bidVol,
+        askVol,
+        totalPending,
+        bidPct: totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0,
+        askPct: totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0,
+        hasTotalDepth: true,
+      };
+    }
+
+    const ssiFlowInfo = analyzeSSIMatchedFlow(rawSsiFlow, timeLabel, todayStr);
+    const vpsOrderbookInfo = analyzeVPSOrderbook(orderbook, timeLabel, todayStr);
+    const block = formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo);
+
+    _flowCache = { ts: now, symbol, block, ssiFlowInfo, vpsOrderbookInfo };
+    return block;
+  } catch (e) {
+    return '';
+  }
+}
 
 function formatTopPriceLevels(levels) {
   if (!Array.isArray(levels) || levels.length === 0) return 'Chưa có';
@@ -448,4 +556,6 @@ module.exports = {
   formatContracts,
   formatDeltaContracts,
   formatTopPriceLevels,
+  formatCompactFlowBlock,
+  getCompactFlowBlock,
 };

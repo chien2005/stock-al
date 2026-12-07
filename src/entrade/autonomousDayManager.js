@@ -25,6 +25,7 @@ class AutonomousDayManager {
     this.isSimulation = options.isSimulation || false;
     this.morningRun = null;
     this.lastMorningDate = null;
+    this.lastMorningFailureDate = null;
 
     // Quản lý trạng thái ngày
     this.dateStr = new Date().toLocaleDateString('vi-VN');
@@ -95,7 +96,10 @@ class AutonomousDayManager {
 
     const loginRes = await this.client.login();
     if (!loginRes.success) {
-      await this.sendNoti(`⚠️ <b>[CẢNH BÁO 8h59]</b> Không thể đăng nhập Entrade: ${loginRes.error}`);
+      if (this.lastMorningFailureDate !== date) {
+        this.lastMorningFailureDate = date;
+        await this.sendNoti(`⚠️ <b>[CẢNH BÁO 8h59]</b> Không thể đăng nhập Entrade: ${loginRes.error}`);
+      }
       return false;
     }
 
@@ -154,17 +158,49 @@ class AutonomousDayManager {
     const reason = orderPlan.reason || 'Cung cầu xác nhận';
     const chartCode = orderPlan.chartCode || 'VN30F1M';
     const resolvedSymbol = orderPlan.symbol || await this._resolveOrderSymbol(chartCode);
+    const quantity = orderPlan.quantity || 1;
+    const timeframe = orderPlan.timeframe || '1M';
+
+    // Tự động đăng nhập & đồng bộ số dư thực tế nếu chưa login đầu ngày (hoặc server restart giữa phiên)
+    let accountSnapshot = null;
+    if (!this.isSimulation && !this.client.token && typeof this.client.login === 'function') {
+      const loginRes = await this.client.login().catch(() => ({ success: false }));
+      if (loginRes?.success && typeof this.client.getAccountBalance === 'function') {
+        const bal = await this.client.getAccountBalance().catch(() => null);
+        if (bal?.totalCash !== undefined) {
+          this.initialEquity = bal.totalCash;
+          this.currentEquity = bal.totalCash;
+          accountSnapshot = bal;
+        }
+      }
+    } else if (!this.isSimulation && this.client.token && typeof this.client.getAccountBalance === 'function') {
+      accountSnapshot = await this.client.getAccountBalance().catch(() => null);
+      if (accountSnapshot?.totalCash !== undefined) {
+        this.currentEquity = accountSnapshot.totalCash;
+      }
+    }
 
     // Đặt lệnh qua Entrade (MTL không truyền price!)
     const orderRes = await this.client.placeOrder({
       symbol: resolvedSymbol,
       side,
-      quantity: 1,
+      quantity,
       orderType: 'MTL'
     });
 
     const apiOrderPlaced = Boolean(orderRes?.success);
-    const orderId = orderRes?.order?.orderId || orderRes?.order?.id || `PAPER-${Date.now()}`;
+    const orderObj = orderRes?.order || {};
+    const orderId = orderObj.orderId || orderObj.id || `PAPER-${Date.now()}`;
+    const orderStatusText = orderObj.status || orderObj.orderStatus || (apiOrderPlaced ? 'ĐÃ GỬI LÊN SÀN' : 'THEO DÕI GIẢ LẬP');
+    const matchedPx = Number(orderObj.matchedPrice || orderObj.avgPrice || orderObj.fillPrice || 0);
+    const effectiveEntry = matchedPx > 0 ? matchedPx : entryPrice;
+    const orderTimeStr = orderPlan.orderTime || new Date().toLocaleTimeString('vi-VN', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
 
     // Luôn khởi tạo theo dõi vị thế & Profit Lock Guard (kể cả khi API lỗi để user theo dõi text vào/ra/PnL)
     this.activePosition = {
@@ -172,17 +208,20 @@ class AutonomousDayManager {
       symbol: resolvedSymbol,
       chartCode,
       side,
-      entryPrice,
-      lastPrice: entryPrice,
-      quantity: 1,
+      entryPrice: effectiveEntry,
+      lastPrice: effectiveEntry,
+      quantity,
       initialSL: slPrice,
       currentSL: slPrice,
       tpTarget,
       reason,
+      timeframe,
+      confidence: orderPlan.confidence || null,
       apiOrderPlaced,
       apiError: apiOrderPlaced ? null : (orderRes?.error || 'Lỗi kết nối sàn'),
       maxProfitReached: 0,
       openTime: new Date(),
+      openTimeStr: orderTimeStr,
       lastStatusReportAt: Date.now(),
     };
 
@@ -191,19 +230,27 @@ class AutonomousDayManager {
     const icon = orderPlan.isReverse
       ? (side === 'LONG' ? '🔄🟢 <b>KHUYẾN NGHỊ ĐẢO CHIỀU &amp; MỞ LONG</b>' : '🔄🔴 <b>KHUYẾN NGHỊ ĐẢO CHIỀU &amp; MỞ SHORT</b>')
       : (side === 'LONG' ? '🟢 <b>KHUYẾN NGHỊ &amp; MỞ VỊ THẾ LONG</b>' : '🔴 <b>KHUYẾN NGHỊ &amp; MỞ VỊ THẾ SHORT</b>');
-    const riskPoints = Number.isFinite(entryPrice) && Number.isFinite(slPrice)
-      ? Math.abs(entryPrice - slPrice).toFixed(1)
+    const riskPoints = Number.isFinite(effectiveEntry) && Number.isFinite(slPrice)
+      ? Math.abs(effectiveEntry - slPrice).toFixed(1)
       : '1.5';
+    const orderSideCode = side === 'LONG' ? 'NB (Mua/Long)' : 'NS (Bán/Short)';
+    const accountIdDisplay = accountSnapshot?.investorAccountId || this.client.credentials?.investorAccountIdDemo || '1000076317';
+    const equityDisplay = Math.round(this.currentEquity).toLocaleString('vi-VN');
+    const availDisplay = accountSnapshot?.availableCash !== undefined
+      ? `${Math.round(accountSnapshot.availableCash).toLocaleString('vi-VN')} đ`
+      : `${equityDisplay} đ`;
 
     const apiStatusLine = apiOrderPlaced
-      ? `✅ <b>Sàn Entrade Demo:</b> Đã gửi lệnh MTL thành công (Mã: <code>${orderId}</code>)`
+      ? `✅ <b>Sàn Entrade Demo:</b> ${orderStatusText} (Mã: <code>${orderId}</code>)`
       : `⚠️ <b>Sàn Entrade Demo lỗi API:</b> <code>${this.activePosition.apiError}</code>\n📝 <i>Đã bật theo dõi vị thế giả lập qua Telegram để bạn quan sát lãi/lỗ!</i>`;
 
     const msg = `
 ${icon} [ENTRADE DEMO]
 ━━━━━━━━━━━━━━━━━━━━━━
-📌 <b>Hợp đồng:</b> <code>${resolvedSymbol}</code> (${chartCode}) | <b>Loại lệnh:</b> MTL (1 HĐ)
-🎯 <b>Giá khuyến nghị / Tham chiếu vào:</b> <code>${entryPrice.toFixed(1)}</code>
+👤 <b>Tài khoản Demo:</b> <code>${accountIdDisplay}</code> | <b>Vốn:</b> <code>${equityDisplay} đ</code> (Khả dụng: <code>${availDisplay}</code>)
+📌 <b>Hợp đồng:</b> <code>${resolvedSymbol}</code> (${chartCode}) | <b>Khung:</b> ${timeframe}${this.activePosition.confidence ? ` | <b>Độ tin cậy:</b> ${this.activePosition.confidence}%` : ''}
+📋 <b>Chi tiết lệnh:</b> Chiều <b>${orderSideCode}</b> | Loại <b>MTL</b> | SL: <b>${quantity} HĐ</b> | Giờ: <code>${orderTimeStr}</code>
+🎯 <b>Giá vào lệnh:</b> <code>${effectiveEntry.toFixed(1)}</code>${matchedPx > 0 ? ' <i>(Khớp sàn)</i>' : ' <i>(Tham chiếu MTL)</i>'}
 🛡️ <b>Stoploss ban đầu:</b> <code>${slPrice.toFixed(1)}</code> (-${riskPoints}đ)
 🎯 <b>Mục tiêu (TP):</b> <code>${tpTarget}</code>
 💡 <b>Lý do vào lệnh:</b> ${reason}
@@ -304,7 +351,16 @@ ${statusIcon} <b>[THEO DÕI VỊ THẾ ĐANG MỞ]</b> [ENTRADE DEMO]
     const netPoints = Number((grossPoints - feePoints).toFixed(2));
     const netMoney = Math.round(netPoints * 100000);
 
+    const holdSec = pos.openTime ? Math.max(0, Math.round((Date.now() - pos.openTime.getTime()) / 1000)) : 0;
+    const holdLabel = holdSec >= 60 ? `${Math.floor(holdSec / 60)}p ${holdSec % 60}s` : `${holdSec}s`;
+
     this.currentEquity += netMoney;
+    if (!this.isSimulation && pos.apiOrderPlaced && this.client.token && typeof this.client.getAccountBalance === 'function') {
+      const balAfter = await this.client.getAccountBalance().catch(() => null);
+      if (balAfter?.totalCash !== undefined) {
+        this.currentEquity = balAfter.totalCash;
+      }
+    }
 
     const tradeRecord = {
       symbol: pos.symbol,
@@ -331,8 +387,8 @@ ${statusIcon} <b>[THEO DÕI VỊ THẾ ĐANG MỞ]</b> [ENTRADE DEMO]
     const msg = `
 ${resultIcon} [ENTRADE DEMO]
 ━━━━━━━━━━━━━━━━━━━━━━
-📌 <b>Hợp đồng:</b> <code>${pos.symbol || 'VN30F1M'}</code> | <b>Vị thế:</b> <b>${pos.side}</b>
-📍 <b>Giá vào:</b> <code>${pos.entryPrice.toFixed(1)}</code> ➔ <b>Giá đóng:</b> <code>${finalExitPrice.toFixed(1)}</code>
+📌 <b>Hợp đồng:</b> <code>${pos.symbol || 'VN30F1M'}</code> | <b>Vị thế:</b> <b>${pos.side}</b> (${pos.quantity || 1} HĐ MTL) | <b>Mã mở:</b> <code>${pos.id}</code>
+📍 <b>Giá vào:</b> <code>${pos.entryPrice.toFixed(1)}</code> ➔ <b>Giá đóng:</b> <code>${finalExitPrice.toFixed(1)}</code> | ⏱ <b>Giữ:</b> ${holdLabel}
 📊 <b>Điểm tổng:</b> <b>${grossPoints > 0 ? '+' : ''}${grossPoints.toFixed(1)}đ</b> | Phí thuế: <b>-${feePoints.toFixed(1)}đ</b>
 💰 <b>LÃI/LỖ RÒNG LỆNH NÀY:</b> <code>${netPoints > 0 ? '+' : ''}${netPoints.toFixed(1)}đ</code> (<b>${netMoney > 0 ? '+' : ''}${Math.round(netMoney).toLocaleString('vi-VN')} đ</b>)
 📝 <b>Lý do đóng:</b> ${reason}

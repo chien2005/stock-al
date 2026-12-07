@@ -75,30 +75,6 @@ async function runDailyGlobalSummaryJob() {
 }
 
 async function main() {
-  // Optional full-service park flag (if ever needed to park entire vn-stock-bot)
-  if (process.env.DISABLE_ALL_VN_STOCK_BOT === 'true') {
-    const PORT = process.env.PORT || 3000;
-    const server = http.createServer((req, res) => {
-      if (req.url === '/health') {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          status: 'disabled',
-          message: 'vn-stock-bot parked via DISABLE_ALL_VN_STOCK_BOT=true',
-        }));
-        return;
-      }
-      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('vn-stock-bot is parked.');
-    });
-    server.listen(PORT, '0.0.0.0', () => {
-      console.log(`🛑 vn-stock-bot parked on port ${PORT}.`);
-    });
-    return;
-  }
-  if (!config.legacyAiTradingEnabled) {
-    console.log('🛑 Legacy AI trading (volumeScalper & Entrade Demo) disabled on product; keeping Project 99 & PS Group Notifications active.');
-  }
-
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
   ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v2.0 & VN30F      ║
@@ -222,12 +198,12 @@ async function main() {
   syncActiveState();
   setInterval(syncActiveState, 5 * 60 * 1000);
 
-  // ─── 6. DERIVATIVES VN30F ENGINE (GIỮ NGUYÊN 100% + V10 PPFE) ──
-  if (config.legacyAiTradingEnabled) startVolumeScalper();
+  // ─── 6. DERIVATIVES VN30F ENGINE (AI TRADING & V10 PPFE) ──
+  startVolumeScalper();
   startDerivativeAlerts();
 
   cron.schedule('59 8 * * 1-5', async () => {
-    if (!config.legacyEntradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
+    if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
       const { getDayManager } = require('./derivatives/volumeScalper');
@@ -238,7 +214,7 @@ async function main() {
   }, { scheduled: true, timezone: config.timezone });
 
   cron.schedule('28 14 * * 1-5', async () => {
-    if (!config.legacyEntradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
+    if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
       const { getDayManager } = require('./derivatives/volumeScalper');
@@ -255,7 +231,7 @@ async function main() {
     try {
       resetDerivativesState();
       resetIntradayState();
-      if (config.legacyAiTradingEnabled) startVolumeScalper();
+      startVolumeScalper();
     } catch (err) { console.error('🔮 [Derivatives Reset] Lỗi:', err.message); }
   }, { scheduled: true, timezone: config.timezone });
 

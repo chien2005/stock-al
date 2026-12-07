@@ -40,6 +40,13 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
   const manager = new AutonomousDayManager({ env: 'DEMO', statusReportIntervalMs: 600000 });
   manager.initialEquity = 100000000;
   manager.currentEquity = 100000000;
+  manager.client.token = 'mock-token';
+  t.mock.method(manager.client, 'getAccountBalance', async () => ({
+    success: true,
+    investorAccountId: 1000076317,
+    totalCash: 100000000,
+    availableCash: 100000000,
+  }));
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
 
   const placedOrders = [];
@@ -65,6 +72,8 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
   assert.equal(placedOrders[0].orderType, 'MTL');
   assert.equal(Object.hasOwn(placedOrders[0], 'price'), false);
   assert.match(sentMessages[0], /KHUYẾN NGHỊ &amp; MỞ VỊ THẾ LONG/);
+  assert.match(sentMessages[0], /Tài khoản Demo/);
+  assert.match(sentMessages[0], /NB \(Mua\/Long\)/);
   assert.match(sentMessages[0], /1780\.0/);
   assert.match(sentMessages[0], /ORD-1/);
 
@@ -83,10 +92,23 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
   assert.match(sentMessages[2], /KHUYẾN NGHỊ ĐÓNG LỆNH — CHỐT LÃI/);
   assert.match(sentMessages[2], /\+2\.0đ/);
   assert.match(sentMessages[2], /Lũy kế hôm nay/);
+  assert.match(sentMessages[2], /ORD-1/);
+});
+
+test('morning routine suppresses repeated failure spam within the same day', async (t) => {
+  const manager = new AutonomousDayManager({ env: 'DEMO' });
+  t.mock.method(manager.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
+  const notify = t.mock.method(manager, 'sendNoti', async () => {});
+
+  assert.equal(await manager.startMorningRoutine(), false);
+  assert.equal(await manager.startMorningRoutine(), false);
+  assert.equal(await manager.startMorningRoutine(), false);
+  assert.equal(notify.mock.callCount(), 1);
 });
 
 test('AutonomousDayManager still tracks recommendation text even if Entrade API fails', async (t) => {
   const manager = new AutonomousDayManager({ env: 'DEMO' });
+  t.mock.method(manager.client, 'login', async () => ({ success: false, error: 'Market closed' }));
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
   t.mock.method(manager.client, 'placeOrder', async () => ({ success: false, error: 'Market closed' }));
 
@@ -107,9 +129,12 @@ test('AutonomousDayManager still tracks recommendation text even if Entrade API 
   assert.match(sentMessages[0], /theo dõi vị thế giả lập qua Telegram/);
 });
 
-test('Derivatives chat ID never falls back to Stock group chatId', () => {
+test('Derivatives chat ID never falls back to Stock group chatId and Entrade Demo has default config', () => {
+  const entradeConfig = require('../../../src/entrade/entradeConfig');
   assert.notEqual(config.telegram.chatIdDerivatives, config.telegram.chatId);
   assert.equal(config.telegram.chatIdDerivatives, '-1004377440384');
   assert.equal(config.telegram.chatIdTradingDemo, '-5509642518');
-  assert.equal(config.legacyEntradeDemoEnabled, true);
+  assert.equal(config.entradeDemoEnabled, true);
+  assert.ok(entradeConfig.credentials.username.length > 0);
+  assert.ok(entradeConfig.credentials.password.length > 0);
 });
