@@ -724,7 +724,7 @@ function buildDailyGlobalSummaryMessage(indices, goldData, now) {
   }
 
   msg += `\n━━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>📰 Cập nhật mỗi ngày lúc 20:00</i>\n`;
+  msg += `<i>📰 Cập nhật mỗi ngày lúc 08:00</i>\n`;
   msg += `<i>🤖 VN Stock Bot | TTCK Quốc tế & Vàng</i>`;
 
   return msg;

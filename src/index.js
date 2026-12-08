@@ -8,7 +8,7 @@
  * ║   • Mỗi 15p trong phiên: Quét Delta & Bắt đáy / Tránh xa      ║
  * ║   • Mỗi 45s trong phiên: Fast Position Guardian (SL/T+2)      ║
  * ║   • 15:05: Reconcile EOD & Cập nhật nến Đóng cửa              ║
- * ║   • 20:00: TTCK Quốc tế + Giá Vàng (hàng ngày)                ║
+ * ║   • 08:00: TTCK Quốc tế + Giá Vàng (hàng ngày)                ║
  * ║  PHÁI SINH VN30F: Giữ nguyên toàn bộ engine & Entrade Demo    ║
  * ╚═══════════════════════════════════════════════════════════════╝
  */
@@ -81,7 +81,7 @@ async function main() {
   ╠═══════════════════════════════════════════════════════════╣
   ║   📊 Cơ sở T+: 08:45 Cache | 15m Scan | 45s Guardian      ║
   ║   📋 Báo cáo chính: 09:30 | 11:30 | 13:30 | 14:00 | 14:46 ║
-  ║   🌍 TTCK+Vàng: 20:00 (Mỗi ngày)                          ║
+  ║   🌍 TTCK+Vàng: 08:00 (Mỗi ngày)                          ║
   ║   🔮 Phái sinh VN30F: Active                              ║
   ╚═══════════════════════════════════════════════════════════╝
   `);
@@ -178,7 +178,7 @@ async function main() {
     }
   }, 45 * 1000);
 
-  // ─── 4. TTCK QUỐC TẾ + VÀNG (20:00 MỖI NGÀY) ─────────────────
+  // ─── 4. TTCK QUỐC TẾ + VÀNG (08:00 MỖI NGÀY) ─────────────────
   cron.schedule(config.cronGlobalSchedule, runDailyGlobalSummaryJob, {
     scheduled: true,
     timezone: config.timezone,

@@ -20,7 +20,7 @@ services:
       - key: CRON_AI_SCHEDULE
         value: "30 20 * * 1-5"
       - key: CRON_GLOBAL_SCHEDULE
-        value: "0 20 * * *"
+        value: "0 8 * * *"
       - key: CRON_TOP_BOUGHT_SCHEDULE
         value: "30 21 * * 1-5"
       - key: CRON_WEEKLY_SCHEDULE
