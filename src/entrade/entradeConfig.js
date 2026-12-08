@@ -53,21 +53,23 @@ const entradeConfig = {
     liquidateRate: 0.1735,      // Tỷ lệ giải chấp 17.35%
     tradingFeeRate: 12850,      // Phí giao dịch sàn 12.850 đ/HĐ
     taxFeePerContract: 0.6,     // Thuế phí 2 chiều ước tính ~0.6đ/hợp đồng
-    lockTriggerPoint: 1.0,      // Khi lãi chạm +1.0đ
-    lockGuaranteedProfit: 0.6,  // Chặn SL ngay lập tức ở mức tối thiểu +0.6đ (Bảo vệ lãi ròng)
-    
-    // Các nấc dời SL tiếp theo
-    step1_profit: 1.5,
-    step1_lock: 1.0,
-    
-    step2_profit: 2.0,
-    step2_lock: 1.4,
-    
-    step3_profit: 3.0,
-    step3_lock: 2.2,
-    
-    trailingDistance: 1.2,      // Khi lãi > 4.0đ, duy trì trailing khoảng cách tối thiểu 1.2đ
-    maxInitialSL: 1.5,          // Stoploss ban đầu tối đa 1.5đ từ điểm vào lệnh
+    lockTriggerPoint: 4.5,      // Đánh theo vùng/sóng: chỉ dời hòa khi lãi đạt +4.5đ (bỏ chặn non 1-3đ)
+    lockGuaranteedProfit: 0.8,  // Dời SL hòa vốn + phí nhẹ (+0.8đ) để sóng chạy thoáng
+
+    // Các nấc dời SL theo sóng lớn & vùng cấu trúc
+    step1_profit: 6.5,
+    step1_lock: 3.0,
+
+    step2_profit: 9.5,
+    step2_lock: 5.5,
+
+    step3_profit: 12.5,
+    step3_lock: 8.0,
+
+    trailingTriggerPoint: 14.0, // Sóng lớn >= 14đ mới bật Trailing
+    trailingDistance: 3.2,      // Trailing cách đỉnh lãi 3.2đ (tránh bị râu quét)
+    minInitialSL: 2.5,          // SL tối thiểu 2.5đ (không đặt SL 1-2đ dễ bị quét râu)
+    maxInitialSL: 6.0,          // SL tối đa 6.0đ theo vùng S/R / Fibo / Đỉnh-Đáy cấu trúc
   },
 
   strategyRules: {

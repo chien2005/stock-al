@@ -31,7 +31,7 @@ class AutonomousDayManager {
     this.dateStr = new Date().toLocaleDateString('vi-VN');
     this.initialEquity = 50000000;  // Vốn đầu ngày (VNĐ)
     this.currentEquity = 50000000;  // Vốn hiện tại
-    this.maxDailyLossPoints = 4.0;  // Lỗ tối đa 4.0đ/ngày -> Dừng khẩn cấp
+    this.maxDailyLossPoints = 9.0;  // Lỗ tối đa 9.0đ/ngày -> Dừng khẩn cấp (phù hợp SL vùng 3-6đ)
     this.activePosition = null;
     this.profitGuard = null;
     this.closedTrades = [];
@@ -118,11 +118,10 @@ class AutonomousDayManager {
 🆔 Tiểu khoản Demo: <code>${bal.investorAccountId || this.client.credentials.investorAccountIdDemo}</code> (ID: ${this.client.investorId})
 💰 <b>Vốn thực tế trên App Entrade:</b> <code>${this.initialEquity.toLocaleString('vi-VN')} đ</code>
 
-🛡️ <b>QUY TẮC QUẢN TRỊ RỦI RO THÉP:</b>
-• Ngưỡng dừng lỗ ngày (Max Loss): <b>-${this.maxDailyLossPoints}đ</b> (~${maxLossVnd.toLocaleString('vi-VN')}đ)
-• Thuế phí ước tính: <b>~0.6đ/HĐ</b>
-• <b>Khóa lợi nhuận:</b> Lãi chạm <b>+1.0đ</b> ➔ Lập tức dời SL chặn <b>+0.6đ</b> (Lãi ròng)
-• <b>Cung cầu & Chart:</b> Tập trung Fibo, Quá mua/Quá bán, cản 1 ngày gần nhất.
+🛡️ <b>QUY TẮC QUẢN TRỊ RỦI RO (THEO PLAN & VÙNG):</b>
+• Max Loss ngày: <b>-${this.maxDailyLossPoints}đ</b> (~${maxLossVnd.toLocaleString('vi-VN')}đ) | Thuế phí: <b>~0.6đ/HĐ</b>
+• SL/TP: Đặt thoáng theo vùng Hỗ trợ/Kháng cự, Fibo & Đỉnh/Đáy cấu trúc (2.5–6.0đ)
+• Dời hòa vốn +0.8đ khi đạt <b>+${entradeConfig.riskRules.lockTriggerPoint}đ</b> | Khóa +3.0đ tại +${entradeConfig.riskRules.step1_profit}đ | Trailing ${entradeConfig.riskRules.trailingDistance}đ khi đạt +${entradeConfig.riskRules.trailingTriggerPoint}đ
 
 🚀 <i>Bot đã sẵn sàng đón sóng ATO và phiên 9h00!</i>
 `;
@@ -256,7 +255,7 @@ ${icon} [ENTRADE DEMO]
 💡 <b>Lý do vào lệnh:</b> ${reason}
 ${apiStatusLine}
 
-⚠️ <i>Profit Lock Guard đang bật: Lãi +1.0đ tự động dời SL lên +0.6đ khóa lãi ròng!</i>
+⚠️ <i>Plan Guard: Dời hòa vốn +0.8đ khi lãi chạm +${entradeConfig.riskRules.lockTriggerPoint}đ, không chốt non 1–3đ!</i>
 `;
     await this.sendNoti(msg.trim());
     return this.activePosition;

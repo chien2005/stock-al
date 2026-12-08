@@ -302,19 +302,19 @@ async function main() {
     console.log(`🌐 Health server listening on port ${PORT}`);
   });
 
-  // ─── 8. SELF-PING KEEP-ALIVE (Chống Render Free Tier ngủ đông sau 15p) ──
+  // ─── 8. KEEP-ALIVE 24/24 (Chống Render Free Tier ngủ đông sau 15p) ──
   const RENDER_URL = process.env.RENDER_EXTERNAL_URL || process.env.RENDER_SERVICE_URL || process.env.PING_URL || 'https://vn-stock-bot.onrender.com';
-  if (process.env.RENDER || process.env.NODE_ENV === 'production' || process.env.RENDER_EXTERNAL_URL) {
+  if (process.env.RENDER || process.env.NODE_ENV === 'production' || process.env.RENDER_EXTERNAL_URL || process.env.PING_URL) {
     const axios = require('axios');
     const pingUrl = `${RENDER_URL.replace(/\/+$/, '')}/health`;
     setInterval(() => {
       axios.get(pingUrl, { timeout: 15000 }).then((res) => {
-        console.log(`🏓 Self-ping: ${res.status} OK (${new Date().toLocaleTimeString('vi-VN', { timeZone: config.timezone })})`);
+        console.log(`🏓 Keep-alive 24/24: ${res.status} OK (${new Date().toLocaleTimeString('vi-VN', { timeZone: config.timezone })})`);
       }).catch((err) => {
-        console.log(`🏓 Self-ping failed (${pingUrl}): ${err.message}`);
+        console.log(`🏓 Keep-alive ping failed (${pingUrl}): ${err.message}`);
       });
-    }, 8 * 60 * 1000);
-    console.log(`🏓 Self-ping keep-alive active: ${pingUrl} (mỗi 8 phút)`);
+    }, 4 * 60 * 1000);
+    console.log(`🏓 Keep-alive 24/24 active: ${pingUrl} (mỗi 4 phút)`);
   }
 }
 

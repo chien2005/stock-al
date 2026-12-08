@@ -61,9 +61,9 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
   const pos = await manager.openPosition({
     side: 'LONG',
     entryPrice: 1780.0,
-    slPrice: 1778.5,
-    tpTarget: 'TP1 1782.0 / TP2 1784.0',
-    reason: 'Nổ vol Spring đáy',
+    slPrice: 1776.0,
+    tpTarget: 'TP1 1786.0 / TP2 1791.0',
+    reason: 'Nổ vol Spring đáy hỗ trợ',
   });
 
   assert.ok(pos);
@@ -77,20 +77,24 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
   assert.match(sentMessages[0], /1780\.0/);
   assert.match(sentMessages[0], /ORD-1/);
 
-  // Trigger profit lock at +1.0đ (1781.0)
-  await manager.onPriceTick(1781.0);
+  // Mid-move +2.0đ must HOLD without premature profit lock
+  await manager.onPriceTick(1782.0);
+  assert.equal(sentMessages.length, 1);
+
+  // Trigger breakeven lock at +4.5đ (1784.5)
+  await manager.onPriceTick(1784.5);
   assert.match(sentMessages[1], /PROFIT LOCK GUARD/);
   assert.match(sentMessages[1], /Lãi ròng tạm tính/);
 
-  // Close position at 1782.6 -> must send counter MTL SHORT order & log PnL
-  const closed = await manager.closePosition(1782.6, 'Chạm mục tiêu TP1');
+  // Close position at 1787.6 -> must send counter MTL SHORT order & log PnL
+  const closed = await manager.closePosition(1787.6, 'Chạm mục tiêu TP1 vùng cản');
   assert.equal(placedOrders.length, 2);
   assert.equal(placedOrders[1].side, 'SHORT');
   assert.equal(placedOrders[1].orderType, 'MTL');
   assert.equal(placedOrders[1].symbol, '41I1GC000');
-  assert.equal(closed.netPoints, 2.0); // +2.6 gross - 0.6 fee = +2.0đ
+  assert.equal(closed.netPoints, 7.0); // +7.6 gross - 0.6 fee = +7.0đ
   assert.match(sentMessages[2], /KHUYẾN NGHỊ ĐÓNG LỆNH — CHỐT LÃI/);
-  assert.match(sentMessages[2], /\+2\.0đ/);
+  assert.match(sentMessages[2], /\+7\.0đ/);
   assert.match(sentMessages[2], /Lũy kế hôm nay/);
   assert.match(sentMessages[2], /ORD-1/);
 });
@@ -135,6 +139,59 @@ test('Derivatives chat ID never falls back to Stock group chatId and Entrade Dem
   assert.equal(config.telegram.chatIdDerivatives, '-1004377440384');
   assert.equal(config.telegram.chatIdTradingDemo, '-5509642518');
   assert.equal(config.entradeDemoEnabled, true);
-  assert.ok(entradeConfig.credentials.username.length > 0);
+  assert.equal(entradeConfig.credentials.username.length > 0, true);
   assert.ok(entradeConfig.credentials.password.length > 0);
+});
+
+test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without premature 1-3đ profit lock', () => {
+  const tradeDecision = require('../../../src/derivatives/tradeDecision');
+  const marketStructure = require('../../../src/derivatives/marketStructure');
+  const ProfitLockGuard = require('../../../src/entrade/profitLockGuard');
+
+  // Build synthetic intraday candles forming Lower High (đỉnh sau thấp hơn đỉnh trước) + Fibo range 1770 -> 1782 (range 12đ)
+  const closes = [
+    1772, 1774, 1776, 1779, 1782, 1780, 1777, 1774, 1771, 1770,
+    1773, 1776, 1779.2, 1778, 1776, 1774, 1773, 1774.5, 1777.0, 1778.0,
+    1776.5, 1775.0, 1774.2,
+  ];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const raw = {
+    t: closes.map((_, i) => nowSec - (closes.length - i) * 60),
+    o: closes.map((c, i) => (i === 0 ? c : closes[i - 1])),
+    h: closes.map(c => c + 0.4),
+    l: closes.map(c => c - 0.4),
+    c: closes,
+    v: closes.map(() => 1000),
+  };
+  const priceMap = marketStructure.buildPriceMap(raw);
+  assert.ok(priceMap.fiboZones, 'Intraday Fibo zones should be built');
+  assert.ok(priceMap.levels.some(l => l.type.startsWith('FIBO')), 'Fibo levels should be registered in PriceMap');
+
+  const planShort = tradeDecision.generateTradePlan(1776.5, 'SHORT', '1M', {
+    atr: 2.2,
+    keyLevels: priceMap.levels,
+    swingHighs: priceMap.swingHighs,
+    swingLows: priceMap.swingLows,
+    fiboZones: priceMap.fiboZones,
+    liquidityMode: 'TREND',
+  });
+  assert.ok(planShort.slDistance >= 2.5 && planShort.slDistance <= 6.0, `Expected wide SL 2.5-6.0, got ${planShort.slDistance}`);
+  assert.ok(planShort.tp1Distance >= 4.5, `Expected TP1 >= 4.5đ, got ${planShort.tp1Distance}`);
+  assert.ok(planShort.tp2Distance >= 8.5, `Expected TP2 >= 8.5đ, got ${planShort.tp2Distance}`);
+
+  // Verify ProfitLockGuard does NOT lock at +2.5đ, only moves breakeven at >= +4.5đ, and locks +3.0đ at +6.5đ
+  const guard = new ProfitLockGuard({
+    side: 'SHORT',
+    entryPrice: 1776.5,
+    initialSL: planShort.sl,
+    currentSL: planShort.sl,
+    maxProfitReached: 0,
+  });
+  assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ -> HOLD
+  const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ -> breakeven +0.8đ
+  assert.equal(lockBE.action, 'UPDATE_SL');
+  assert.equal(lockBE.newSL, 1775.7);
+  const lockStep1 = guard.evaluatePriceTick(1770.0); // +6.5đ -> +3.0đ
+  assert.equal(lockStep1.action, 'UPDATE_SL');
+  assert.equal(lockStep1.newSL, 1773.5);
 });

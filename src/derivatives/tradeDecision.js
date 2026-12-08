@@ -177,8 +177,37 @@ function detectPlaybookSetup(params) {
     return { type: 'STANDARD_MOMENTUM', label: 'Xung lực thông thường', quality: 'NORMAL' };
   }
 
-  const { vwap, ema20, currentZone, waveStructure, structuralBreak } = marketStructureData;
+  const { vwap, ema20, currentZone, waveStructure, structuralBreak, fiboZones, swingPattern } = marketStructureData;
   const isLong = direction === 'LONG';
+
+  // 0b. SWING PATTERN (Đỉnh sau thấp hơn / Đáy sau cao hơn / 2 Đỉnh / 2 Đáy)
+  if (swingPattern && swingPattern.direction === direction) {
+    return {
+      type: `SWING_${swingPattern.type}`,
+      label: `📐 MẪU HÌNH: ${swingPattern.label}`,
+      quality: 'HIGH',
+      slAnchor: swingPattern.slAnchor,
+      description: swingPattern.label,
+    };
+  }
+
+  // 0c. FIBO ZONE RETRACEMENT (Hồi về Fibo 38.2% - 50% - 61.8% quanh S/R)
+  if (fiboZones) {
+    const fiboEntries = [
+      { ratio: 'Fibo 61.8%', price: fiboZones.f618 },
+      { ratio: 'Fibo 50.0%', price: fiboZones.f500 },
+      { ratio: 'Fibo 38.2%', price: fiboZones.f382 },
+    ];
+    const nearFibo = fiboEntries.find(f => f.price && Math.abs(candle.close - f.price) <= 1.8);
+    if (nearFibo && ((isLong && waveStructure !== 'LOWER_HIGHS_LOWER_LOWS') || (!isLong && waveStructure !== 'HIGHER_HIGHS_HIGHER_LOWS'))) {
+      return {
+        type: 'FIBO_ZONE',
+        label: `🌀 VÙNG ${nearFibo.ratio} (${nearFibo.price})`,
+        quality: 'HIGH',
+        description: `Giá phản ứng tại ${nearFibo.ratio} (${nearFibo.price})`,
+      };
+    }
+  }
 
   // 1. FAILED BREAKOUT (Cực kỳ giá trị trên VN30F do lái hay vẽ bẫy quét SL)
   if (structuralBreak === 'FAILED_BREAKOUT_BEARISH' && !isLong) {
@@ -341,22 +370,25 @@ function calculateConfidence(params) {
     layer1Score += 22;
     reasons.push(`Cấu trúc đảo chiều cực trị (${predictiveSignal.type}) — Quét thanh khoản S/R đón đầu`);
   } else if (marketStructureData) {
-    const { waveStructure, trendBias } = marketStructureData;
+    const { waveStructure, trendBias, swingPattern } = marketStructureData;
 
-    // A. Sóng đỉnh đáy (HH/HL vs LH/LL)
-    if (isLong && waveStructure === 'HIGHER_HIGHS_HIGHER_LOWS') {
+    // A. Sóng & Mẫu hình Đỉnh/Đáy (HH/HL, LH/LL, 2 Đỉnh/2 Đáy, Đỉnh sau thấp hơn, Đáy sau cao hơn)
+    if (swingPattern && swingPattern.direction === direction) {
+      layer1Score += 16;
+      reasons.push(`Mẫu hình: ${swingPattern.label}`);
+    } else if (isLong && waveStructure === 'HIGHER_HIGHS_HIGHER_LOWS') {
       layer1Score += 14;
-      reasons.push('Cấu trúc nến: Nâng đỉnh - Nâng đáy (Higher Highs / Higher Lows)');
+      reasons.push('Cấu trúc sóng: HH/HL (Nâng đỉnh - Nâng đáy)');
     } else if (!isLong && waveStructure === 'LOWER_HIGHS_LOWER_LOWS') {
       layer1Score += 14;
-      reasons.push('Cấu trúc nến: Hạ đỉnh - Hạ đáy (Lower Highs / Lower Lows)');
+      reasons.push('Cấu trúc sóng: LH/LL (Hạ đỉnh - Hạ đáy)');
     } else if (waveStructure === 'NEUTRAL') {
-      layer1Score += 6;
-      reasons.push('Cấu trúc nến: Biên độ dao động tích lũy (Sideway)');
+      layer1Score += 8;
+      reasons.push('Cấu trúc tích lũy biên (Sideway)');
     } else {
-      // Đánh ngược cấu trúc sóng
-      layer1Score -= 8;
-      warnings.push(`⚠️ Đánh ngược cấu trúc sóng đỉnh/đáy (${waveStructure})`);
+      // Ngược cấu trúc chính (nhẹ tay hơn nếu đang test S/R hoặc Fibo đảo chiều)
+      layer1Score -= (setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type?.startsWith('SWING_')) ? 2 : 6;
+      warnings.push(`Ngược cấu trúc sóng (${waveStructure})`);
     }
 
     // B. Xu hướng tổng thể (trendBias)
@@ -655,13 +687,13 @@ function calculateConfidence(params) {
       }
     }
 
-    // C. Chặn mở lệnh khi giá dãn biên quá xa VWAP (Mean Reversion Trap)
+    // C. Vùng dãn quá xa VWAP (nới lên ±7.5đ thay vì 4.0đ để không chặn sóng trend)
     if (marketStructureData.vwap) {
       const vwapDiff = price - marketStructureData.vwap;
-      if (!isLong && vwapDiff <= -4.0 && !hardBlockReason) {
-        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) — Nguy cơ bị hút ngược về VWAP (Mean Reversion)! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
-      } else if (isLong && vwapDiff >= 4.0 && !hardBlockReason) {
-        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) — Nguy cơ bị ép dội ngược về VWAP! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
+      if (!isLong && vwapDiff <= -7.5 && !hardBlockReason) {
+        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) — ĐỨNG NGOÀI.`;
+      } else if (isLong && vwapDiff >= 7.5 && !hardBlockReason) {
+        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) — ĐỨNG NGOÀI.`;
       }
     }
   }
@@ -726,57 +758,127 @@ function calculateConfidence(params) {
   };
 }
 
-// ─── DYNAMIC TRADE PLAN GENERATOR (ATR & Key Levels) ──────────
+// ─── ZONE & PLAN-BASED TRADE PLAN GENERATOR (S/R, Fibo & Swing Structure) ──────────
 /**
- * Tạo kế hoạch vào lệnh / SL / TP thích ứng theo biên dao động thực tế
- * Không bao giờ dùng SL cố định phi lý
+ * Lập Plan giao dịch thoáng theo Vùng Hỗ trợ/Kháng cự, Fibo và Cấu trúc Đỉnh/Đáy.
+ * Bỏ kiểu SL 1.2-1.8đ & TP ngắn 2-3đ dễ bị râu nến quét oan.
  */
 function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
   const {
-    atr = 2.0,
+    atr = 2.5,
     keyLevels = [],
-    liquidityMode = 'SCALP', // 'SCALP' (< 16k tỷ) hoặc 'TREND' (>= 16k tỷ)
+    swingHighs = [],
+    swingLows = [],
+    fiboZones = null,
+    slAnchor = null,
+    liquidityMode = 'SCALP',
     setupType = 'STANDARD',
   } = options;
 
   const isLong = direction === 'LONG';
+  const MIN_ZONE_SL = 2.5;
+  const MAX_ZONE_SL = 6.0;
+  const buffer = 1.0;
 
-  // 1. Tính toán khoảng cách SL theo Chuẩn Plan v4.0 (1.2đ - 1.8đ, tuyệt đối không thả trôi 3-4đ)
-  let slDistance = options.slDistance || null;
+  // 1. Xác định điểm đặt Stoploss theo vùng cấu trúc (Swing / S-R / Fibo + buffer)
+  let slDistance = options.slDistance ? parseFloat(Math.abs(options.slDistance).toFixed(1)) : null;
+  let slReason = 'Theo biên độ ATR/vùng chuẩn';
+
   if (!slDistance && options.sl) {
     slDistance = parseFloat(Math.abs(entry - options.sl).toFixed(1));
+    slReason = 'Theo điểm vô hiệu setup';
+  }
+
+  if (!slDistance && Number.isFinite(slAnchor)) {
+    const rawAnchorDist = isLong ? (entry - slAnchor + buffer) : (slAnchor - entry + buffer);
+    if (rawAnchorDist >= MIN_ZONE_SL && rawAnchorDist <= MAX_ZONE_SL) {
+      slDistance = parseFloat(rawAnchorDist.toFixed(1));
+      slReason = `Ngoài mốc cấu trúc ${slAnchor.toFixed(1)}`;
+    }
   }
 
   if (!slDistance) {
-    // Nếu có Key Level gần đó, đặt SL ngoài mức đó 0.3đ buffer
-    if (keyLevels && keyLevels.length > 0) {
-      if (isLong) {
-        const nearestSupport = keyLevels.filter(l => l.price < entry).sort((a, b) => b.price - a.price)[0];
-        if (nearestSupport) {
-          slDistance = parseFloat((entry - nearestSupport.price + 0.3).toFixed(1));
+    if (isLong && Array.isArray(swingLows) && swingLows.length > 0) {
+      const belowSwings = swingLows.filter(p => p < entry - 0.5).sort((a, b) => b - a);
+      for (const sw of belowSwings) {
+        const dist = parseFloat((entry - sw + buffer).toFixed(1));
+        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
+          slDistance = dist;
+          slReason = `Dưới Swing Low ${sw.toFixed(1)}`;
+          break;
         }
-      } else {
-        const nearestResist = keyLevels.filter(l => l.price > entry).sort((a, b) => a.price - b.price)[0];
-        if (nearestResist) {
-          slDistance = parseFloat((nearestResist.price - entry + 0.3).toFixed(1));
+      }
+    } else if (!isLong && Array.isArray(swingHighs) && swingHighs.length > 0) {
+      const aboveSwings = swingHighs.filter(p => p > entry + 0.5).sort((a, b) => a - b);
+      for (const sw of aboveSwings) {
+        const dist = parseFloat((sw - entry + buffer).toFixed(1));
+        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
+          slDistance = dist;
+          slReason = `Trên Swing High ${sw.toFixed(1)}`;
+          break;
         }
       }
     }
   }
 
-  // Fallback theo ATR hoặc mặc định 1.5đ (kẹp chặt giữa 1.2đ - 1.8đ theo Plan v4.0)
-  if (!slDistance) {
-    slDistance = Math.min(1.8, Math.max(1.2, parseFloat((atr * 0.7).toFixed(1))));
+  if (!slDistance && Array.isArray(keyLevels) && keyLevels.length > 0) {
+    if (isLong) {
+      const nearestSupport = keyLevels
+        .filter(l => (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price < entry - 0.8)
+        .sort((a, b) => b.price - a.price)[0];
+      if (nearestSupport) {
+        slDistance = parseFloat((entry - nearestSupport.price + buffer).toFixed(1));
+        slReason = `Dưới vùng ${nearestSupport.label || nearestSupport.price}`;
+      }
+    } else {
+      const nearestResist = keyLevels
+        .filter(l => (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price > entry + 0.8)
+        .sort((a, b) => a.price - b.price)[0];
+      if (nearestResist) {
+        slDistance = parseFloat((nearestResist.price - entry + buffer).toFixed(1));
+        slReason = `Trên vùng ${nearestResist.label || nearestResist.price}`;
+      }
+    }
   }
-  slDistance = Math.max(1.0, Math.min(1.8, slDistance)); // Kỷ luật thép Plan v4.0: Max 1.8đ
 
-  // 2. Tính toán TP1 và TP2 (Tối thiểu R:R 1:1.5 và 1:2.5)
-  let tp1Distance = parseFloat(Math.max(2.0, slDistance * 1.5).toFixed(1));
-  let tp2Distance = parseFloat(Math.max(3.5, slDistance * 2.5).toFixed(1));
+  if (!slDistance) {
+    slDistance = parseFloat(Math.min(5.2, Math.max(3.0, atr * 1.6)).toFixed(1));
+  }
+  slDistance = parseFloat(Math.max(MIN_ZONE_SL, Math.min(MAX_ZONE_SL, slDistance)).toFixed(1));
 
-  if (liquidityMode !== 'SCALP') {
-    // Thanh khoản tốt: Nới TP2 theo trend
-    tp2Distance = parseFloat(Math.max(5.0, slDistance * 3.5).toFixed(1));
+  // 2. Xác định TP1 & TP2 theo vùng Hỗ trợ / Kháng cự / Fibo tiếp theo (R:R chuẩn >= 1:1.5 và >= 1:2.5)
+  const minTP1Dist = parseFloat(Math.max(4.5, slDistance * 1.5).toFixed(1));
+  const minTP2Dist = parseFloat(Math.max(8.5, slDistance * (liquidityMode !== 'SCALP' ? 3.0 : 2.5)).toFixed(1));
+
+  let tp1Distance = minTP1Dist;
+  let tp2Distance = minTP2Dist;
+
+  const targetPool = [];
+  if (Array.isArray(keyLevels)) {
+    for (const l of keyLevels) {
+      if (isLong && (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price > entry) {
+        targetPool.push(l.price);
+      } else if (!isLong && (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price < entry) {
+        targetPool.push(l.price);
+      }
+    }
+  }
+  if (fiboZones) {
+    for (const fp of [fiboZones.low, fiboZones.f618, fiboZones.f500, fiboZones.f382, fiboZones.high]) {
+      if (fp && ((isLong && fp > entry) || (!isLong && fp < entry))) targetPool.push(fp);
+    }
+  }
+
+  const sortedTargets = [...new Set(targetPool.map(p => Number(p.toFixed(1))))]
+    .sort((a, b) => (isLong ? a - b : b - a));
+
+  const t1Cand = sortedTargets.find(p => Math.abs(p - entry) >= minTP1Dist);
+  if (t1Cand !== undefined) {
+    tp1Distance = parseFloat(Math.min(minTP1Dist + 3.0, Math.abs(t1Cand - entry)).toFixed(1));
+  }
+  const t2Cand = sortedTargets.find(p => Math.abs(p - entry) >= Math.max(minTP2Dist, tp1Distance + 3.0));
+  if (t2Cand !== undefined) {
+    tp2Distance = parseFloat(Math.min(18.0, Math.abs(t2Cand - entry)).toFixed(1));
   }
 
   const sl = isLong ? parseFloat((entry - slDistance).toFixed(1)) : parseFloat((entry + slDistance).toFixed(1));
@@ -791,13 +893,12 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
     slDistance,
     tp1Distance,
     tp2Distance,
+    slReason,
     rr1: `1:${(tp1Distance / slDistance).toFixed(1)}`,
     rr2: `1:${(tp2Distance / slDistance).toFixed(1)}`,
     liquidityMode,
     scaleOutPct: 50,
-    note: liquidityMode === 'SCALP'
-      ? 'Thanh khoản thấp: Đạt TP1 dời SL về hòa vốn ngay, chủ động chốt hết tại TP2'
-      : 'Thanh khoản tốt: Chốt 50% tại TP1, dời SL hòa vốn, gồng 50% còn lại theo Trailing Stop',
+    note: `Đánh theo vùng S/R & Fibo (${slReason}); dời hòa vốn khi chạm TP1 (+${tp1Distance}đ) hoặc +4.5đ`,
   };
 }
 

@@ -60,11 +60,12 @@ class ProfitLockGuard {
       };
     }
 
-    // 2. Thuật toán dời SL khóa lợi nhuận (Profit Lock Guard)
+    // 2. Thuật toán dời SL theo sóng/vùng (chỉ dời khi vượt ngưỡng >= +4.5đ, không chặn non 1-3đ)
     let candidateSL = this.pos.currentSL;
     let lockReason = '';
+    const trailingStart = this.rules.trailingTriggerPoint || 14.0;
 
-    // Nấc 1: Khi lãi chạm +1.0đ -> Khóa tối thiểu +0.6đ (Bảo vệ phí)
+    // Nấc 1: Lãi chạm +4.5đ -> Dời hòa vốn +0.8đ (đủ bù phí, giữ lệnh chạy theo plan)
     if (this.pos.maxProfitReached >= this.rules.lockTriggerPoint && this.pos.maxProfitReached < this.rules.step1_profit) {
       const lockPrice = isLong 
         ? (this.pos.entryPrice + this.rules.lockGuaranteedProfit)
@@ -72,11 +73,11 @@ class ProfitLockGuard {
 
       if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
         candidateSL = lockPrice;
-        lockReason = `Lãi chạm +${this.pos.maxProfitReached.toFixed(1)}đ -> Dời SL khóa chắc +${this.rules.lockGuaranteedProfit}đ (Bảo vệ thuế phí)`;
+        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Dời SL hòa vốn +${this.rules.lockGuaranteedProfit}đ`;
       }
     }
 
-    // Nấc 2: Khi lãi chạm +1.5đ -> Khóa +1.0đ
+    // Nấc 2: Lãi chạm +6.5đ -> Khóa +3.0đ
     else if (this.pos.maxProfitReached >= this.rules.step1_profit && this.pos.maxProfitReached < this.rules.step2_profit) {
       const lockPrice = isLong 
         ? (this.pos.entryPrice + this.rules.step1_lock)
@@ -84,11 +85,11 @@ class ProfitLockGuard {
 
       if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
         candidateSL = lockPrice;
-        lockReason = `Lãi chạm +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step1_lock}đ`;
+        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step1_lock}đ`;
       }
     }
 
-    // Nấc 3: Khi lãi chạm +2.0đ -> Khóa +1.4đ
+    // Nấc 3: Lãi chạm +9.5đ -> Khóa +5.5đ
     else if (this.pos.maxProfitReached >= this.rules.step2_profit && this.pos.maxProfitReached < this.rules.step3_profit) {
       const lockPrice = isLong 
         ? (this.pos.entryPrice + this.rules.step2_lock)
@@ -96,31 +97,31 @@ class ProfitLockGuard {
 
       if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
         candidateSL = lockPrice;
-        lockReason = `Lãi chạm +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step2_lock}đ`;
+        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step2_lock}đ`;
       }
     }
 
-    // Nấc 4: Khi lãi chạm +3.0đ -> Khóa +2.2đ
-    else if (this.pos.maxProfitReached >= this.rules.step3_profit && this.pos.maxProfitReached < 4.0) {
+    // Nấc 4: Lãi chạm +12.5đ -> Khóa +8.0đ
+    else if (this.pos.maxProfitReached >= this.rules.step3_profit && this.pos.maxProfitReached < trailingStart) {
       const lockPrice = isLong 
         ? (this.pos.entryPrice + this.rules.step3_lock)
         : (this.pos.entryPrice - this.rules.step3_lock);
 
       if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
         candidateSL = lockPrice;
-        lockReason = `Lãi chạm +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step3_lock}đ`;
+        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step3_lock}đ`;
       }
     }
 
-    // Nấc 5: Lãi > 4.0đ -> Trailing Stop linh hoạt cách đỉnh lãi 1.2đ
-    else if (this.pos.maxProfitReached >= 4.0) {
+    // Nấc 5: Sóng lớn >= 14.0đ -> Trailing Stop thoáng cách đỉnh 3.2đ
+    else if (this.pos.maxProfitReached >= trailingStart) {
       const trailingSL = isLong 
         ? (currentPrice - this.rules.trailingDistance)
         : (currentPrice + this.rules.trailingDistance);
 
       if (isLong ? (trailingSL > candidateSL) : (trailingSL < candidateSL)) {
         candidateSL = trailingSL;
-        lockReason = `Sóng lớn +${this.pos.maxProfitReached.toFixed(1)}đ -> Trailing SL theo giá ${candidateSL.toFixed(1)}`;
+        lockReason = `Sóng lớn +${this.pos.maxProfitReached.toFixed(1)}đ -> Trailing SL ${candidateSL.toFixed(1)}`;
       }
     }
 

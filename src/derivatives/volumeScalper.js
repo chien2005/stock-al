@@ -140,7 +140,7 @@ const FLASH_DROP_1M_PTS = 7.0;            // Tụt >= 7 điểm trong vòng 60 g
 const TRIPLE_TOP_TOLERANCE = 3.0;         // Đỉnh 3 chớm vượt đỉnh 1 & 2 từ 1-3đ
 
 // Breakeven
-const BREAKEVEN_THRESHOLD = 3.0;          // Lãi >= 3đ → Kích hoạt breakeven
+const BREAKEVEN_THRESHOLD = 4.5;          // Lãi >= 4.5đ mới dời hòa vốn (bỏ chặn non 1-3đ)
 
 // Technical Indicator Periods
 const MA9_PERIOD = 9;
@@ -803,6 +803,9 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         const newPlan = tradeDecision.generateTradePlan(candle.close, 'SHORT', '1M', {
           atr,
           keyLevels: marketStructureData?.levels,
+          swingHighs: marketStructureData?.swingHighs,
+          swingLows: marketStructureData?.swingLows,
+          fiboZones: marketStructureData?.fiboZones,
           liquidityMode: liquidityInfo?.mode,
         });
         const exitMsg = proNotifier.formatExitNotification({
@@ -912,6 +915,9 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         const newPlan = tradeDecision.generateTradePlan(candle.close, 'LONG', '1M', {
           atr,
           keyLevels: marketStructureData?.levels,
+          swingHighs: marketStructureData?.swingHighs,
+          swingLows: marketStructureData?.swingLows,
+          fiboZones: marketStructureData?.fiboZones,
           liquidityMode: liquidityInfo?.mode,
         });
         const exitMsg = proNotifier.formatExitNotification({
@@ -1130,10 +1136,14 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       _state.maxProfit = 0;
       _state.breakevenActive = false;
 
-      // Tạo Kế hoạch Giao dịch Thích ứng với SL chặt Plan v4.0 (1.2đ - 1.8đ)
+      // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy
       const plan = tradeDecision.generateTradePlan(candle.close, proposedDirection, '1M', {
         atr,
         keyLevels: marketStructureData?.levels,
+        swingHighs: marketStructureData?.swingHighs,
+        swingLows: marketStructureData?.swingLows,
+        fiboZones: marketStructureData?.fiboZones,
+        slAnchor: setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
         liquidityMode: liquidityInfo?.mode,
         setupType: setupInfo.type,
         slDistance: predictiveAnalysis?.signal?.slDistance || null,
@@ -1207,9 +1217,9 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
     return { exitPrice: currentPlan.tp2, reason: `🎯 Chốt lời hoàn tất TP2 (+${currentPlan.tp2Distance}đ) — Đạt mục tiêu sóng`, shouldReverse: false };
   }
 
-  // 3. Breakeven bảo toàn vốn (nếu từng chạm TP1 hoặc lãi >= 3đ)
+  // 3. Breakeven bảo toàn vốn (chỉ khi từng chạm TP1 hoặc lãi >= 4.5đ)
   if (_state.breakevenActive && candle.close <= _state.entryPrice) {
-    return { exitPrice: _state.entryPrice, reason: `🛡️ Breakeven hòa vốn (từng lãi +${_state.maxProfit.toFixed(1)}đ)`, shouldReverse: false };
+    return { exitPrice: _state.entryPrice, reason: `🛡️ Hòa vốn sau khi đạt mốc +${_state.maxProfit.toFixed(1)}đ`, shouldReverse: false };
   }
 
   // 4. Kích hoạt Breakeven khi chạm TP1
@@ -1217,65 +1227,41 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
     _state.breakevenActive = true;
   }
 
-  // 5. Cây đối ứng ĐỎ nổ vol đạt chuẩn dynamicThresholds → Exit và kiểm tra đảo
-  if (!candle.isGreen && candle.volume >= vt.exitOppositeMin && candle.volume <= vt.exitOppositeMax) {
-    const isBearTrap = candle.lowerWick >= WICK_TRAP_MIN && candle.lowerWick > candle.body;
-    return {
-      exitPrice: candle.close,
-      reason: `🔴 Cây đối ứng ĐỎ nổ vol ${candle.volume.toLocaleString()} HĐ${isBearTrap ? ' (Bear Trap — CHỈ ĐÓNG, KHÔNG ĐẢO)' : ' → ĐẢO SHORT'}`,
-      shouldReverse: !isBearTrap,
-    };
-  }
-
-  // 6. Climax Long (chốt lời đỉnh cao trào)
+  // 5. Climax Long cực mạnh (> climax threshold) -> chốt lời vùng cực trị
   if (candle.isGreen && candle.volume > vt.climax) {
-    const hasLongWick = candle.upperWick >= 1.0;
+    const hasLongWick = candle.upperWick >= 1.2;
     return {
       exitPrice: candle.close,
-      reason: `🔥 Nổ vol Long Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ' + Rút râu trên ' + candle.upperWick + 'đ → Cân nhắc ĐẢO SHORT' : ' → Chốt lời'}`,
+      reason: `🔥 Nổ vol Long Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút râu ${candle.upperWick}đ` : ' → Chốt lời'}`,
       shouldReverse: hasLongWick,
     };
   }
 
-  // 7. Nhóm 7 trụ điều tiết đảo chiều xả mạnh bất ngờ
-  if (pillarAnalysis && pillarAnalysis.bearishCount >= 5) {
+  // 6. Đảo chiều cấu trúc mạnh: 5/7 trụ đồng loạt xả ĐỎ + cây đối ứng ĐỎ nổ vol lớn
+  if (pillarAnalysis && pillarAnalysis.bearishCount >= 5 && !candle.isGreen && candle.volume >= vt.exitOppositeMin) {
     return {
       exitPrice: candle.close,
-      reason: `🏛️ Đóng bảo toàn: 5/7 trụ điều tiết chuyển ĐỎ xả hàng (${pillarAnalysis.consensusLabel})`,
+      reason: `🏛️ 5/7 trụ xả ĐỎ kèm nến bán ${candle.volume.toLocaleString()} HĐ`,
       shouldReverse: false,
     };
   }
 
-  // 8. Bull trap rút râu trên dài (cùng chiều)
-  if (candle.isGreen && candle.upperWick >= WICK_TRAP_MIN && candle.upperWick >= candle.body) {
+  // 7. Cây đối ứng ĐỎ nổ vol cực mạnh vượt ngưỡng exitOppositeMax (gãy nền cấu trúc thực sự, không exit vì nhiễu 1-2đ)
+  if (!candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close < (_state.entryPrice - 2.0) || _state.maxProfit >= 5.0)) {
+    const isBearTrap = candle.lowerWick >= WICK_TRAP_MIN && candle.lowerWick > candle.body;
     return {
       exitPrice: candle.close,
-      reason: `⚠️ Bull trap rút râu trên ${candle.upperWick}đ (Body: ${candle.body}đ) → Chốt lời, cân nhắc đảo SHORT`,
-      shouldReverse: false,
+      reason: `🔴 Gãy nền ĐỎ nổ vol ${candle.volume.toLocaleString()} HĐ`,
+      shouldReverse: !isBearTrap,
     };
   }
 
-  // 9. 2-3 cây đỏ liên tiếp cộng lại >= 90% vol entry (chỉ khi chưa breakeven)
-  if (!_state.breakevenActive && idx - _state.entryIdx >= 2 && idx - _state.entryIdx <= 3) {
-    let redVolSum = 0;
-    for (let k = _state.entryIdx + 1; k <= idx; k++) {
-      if (!allCandles[k].isGreen) redVolSum += allCandles[k].volume;
-    }
-    if (redVolSum >= VOL_CONSECUTIVE_EXIT_RATIO * _state.entryVol) {
-      return {
-        exitPrice: candle.close,
-        reason: `📊 2-3 cây đỏ cộng lại ${redVolSum.toLocaleString()} HĐ (≥ 90% cây vào ${_state.entryVol.toLocaleString()})`,
-        shouldReverse: false,
-      };
-    }
-  }
-
-  // 10. Hết phiên
+  // 8. Hết phiên
   if (candle.time >= '14:28') {
     return { exitPrice: candle.close, reason: `⏰ Hết phiên giao dịch`, shouldReverse: false };
   }
 
-  return null; // Giữ lệnh
+  return null; // Giữ lệnh theo Plan SL/TP
 }
 
 // ─── EXIT CHECK: SHORT ───────────────────────────────────────
@@ -1293,9 +1279,9 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
     return { exitPrice: currentPlan.tp2, reason: `🎯 Chốt lời hoàn tất TP2 (+${currentPlan.tp2Distance}đ) — Đạt mục tiêu sóng`, shouldReverse: false };
   }
 
-  // 3. Breakeven bảo toàn vốn (nếu từng chạm TP1 hoặc lãi >= 3đ)
+  // 3. Breakeven bảo toàn vốn (chỉ khi từng chạm TP1 hoặc lãi >= 4.5đ)
   if (_state.breakevenActive && candle.close >= _state.entryPrice) {
-    return { exitPrice: _state.entryPrice, reason: `🛡️ Breakeven hòa vốn (từng lãi +${_state.maxProfit.toFixed(1)}đ)`, shouldReverse: false };
+    return { exitPrice: _state.entryPrice, reason: `🛡️ Hòa vốn sau khi đạt mốc +${_state.maxProfit.toFixed(1)}đ`, shouldReverse: false };
   }
 
   // 4. Kích hoạt Breakeven khi chạm TP1
@@ -1303,60 +1289,36 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
     _state.breakevenActive = true;
   }
 
-  // 5. Cây đối ứng XANH nổ vol đạt chuẩn dynamicThresholds → Exit và kiểm tra đảo
-  if (candle.isGreen && candle.volume >= vt.exitOppositeMin && candle.volume <= vt.exitOppositeMax) {
-    const isBullTrap = candle.upperWick >= WICK_TRAP_MIN && candle.upperWick > candle.body;
-    return {
-      exitPrice: candle.close,
-      reason: `🟢 Cây đối ứng XANH nổ vol ${candle.volume.toLocaleString()} HĐ${isBullTrap ? ' (Bull Trap — CHỈ ĐÓNG, KHÔNG ĐẢO)' : ' → ĐẢO LONG'}`,
-      shouldReverse: !isBullTrap,
-    };
-  }
-
-  // 6. Climax Short (chốt lời đáy bán tháo)
+  // 5. Climax Short cực mạnh (> climax threshold) -> chốt lời vùng cực trị
   if (!candle.isGreen && candle.volume > vt.climax) {
-    const hasLongWick = candle.lowerWick >= 1.0;
+    const hasLongWick = candle.lowerWick >= 1.2;
     return {
       exitPrice: candle.close,
-      reason: `🔥 Nổ vol Short Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ' + Rút râu dưới ' + candle.lowerWick + 'đ → Cân nhắc ĐẢO LONG' : ' → Chốt lời'}`,
+      reason: `🔥 Nổ vol Short Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút chân ${candle.lowerWick}đ` : ' → Chốt lời'}`,
       shouldReverse: hasLongWick,
     };
   }
 
-  // 7. Nhóm 7 trụ điều tiết đảo chiều kéo xanh mạnh bất ngờ
-  if (pillarAnalysis && pillarAnalysis.bullishCount >= 5) {
+  // 6. Đảo chiều cấu trúc mạnh: 5/7 trụ kéo XANH + cây đối ứng XANH nổ vol lớn
+  if (pillarAnalysis && pillarAnalysis.bullishCount >= 5 && candle.isGreen && candle.volume >= vt.exitOppositeMin) {
     return {
       exitPrice: candle.close,
-      reason: `🏛️ Đóng bảo toàn: 5/7 trụ điều tiết chuyển XANH kéo chỉ số (${pillarAnalysis.consensusLabel})`,
+      reason: `🏛️ 5/7 trụ kéo XANH kèm nến mua ${candle.volume.toLocaleString()} HĐ`,
       shouldReverse: false,
     };
   }
 
-  // 8. Nến đỏ rút râu dưới nhanh (bear trap cùng chiều)
-  if (!candle.isGreen && candle.lowerWick >= WICK_TRAP_MIN && candle.lowerWick >= candle.body) {
+  // 7. Cây đối ứng XANH nổ vol cực mạnh vượt ngưỡng exitOppositeMax (phá cấu trúc thực sự, không exit vì nhiễu)
+  if (candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close > (_state.entryPrice + 2.0) || _state.maxProfit >= 5.0)) {
+    const isBullTrap = candle.upperWick >= WICK_TRAP_MIN && candle.upperWick > candle.body;
     return {
       exitPrice: candle.close,
-      reason: `⚠️ Bear trap rút râu dưới ${candle.lowerWick}đ (Body: ${candle.body}đ) → Chốt lời, cân nhắc đảo LONG`,
-      shouldReverse: false,
+      reason: `🟢 Đảo chiều XANH nổ vol ${candle.volume.toLocaleString()} HĐ`,
+      shouldReverse: !isBullTrap,
     };
   }
 
-  // 9. 2-3 cây xanh liên tiếp cộng lại >= 90% vol entry
-  if (!_state.breakevenActive && idx - _state.entryIdx >= 2 && idx - _state.entryIdx <= 3) {
-    let greenVolSum = 0;
-    for (let k = _state.entryIdx + 1; k <= idx; k++) {
-      if (allCandles[k].isGreen) greenVolSum += allCandles[k].volume;
-    }
-    if (greenVolSum >= VOL_CONSECUTIVE_EXIT_RATIO * _state.entryVol) {
-      return {
-        exitPrice: candle.close,
-        reason: `📊 2-3 cây xanh cộng lại ${greenVolSum.toLocaleString()} HĐ (≥ 90% cây vào ${_state.entryVol.toLocaleString()})`,
-        shouldReverse: false,
-      };
-    }
-  }
-
-  // 10. Hết phiên
+  // 8. Hết phiên
   if (candle.time >= '14:28') {
     return { exitPrice: candle.close, reason: `⏰ Hết phiên giao dịch`, shouldReverse: false };
   }
@@ -1987,7 +1949,12 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
 
     const entry = candle5m.close;
     const plan = tradeDecision.generateTradePlan(entry, dir, '5M', {
+      atr: 2.5,
       keyLevels: _state.lastMarketStructure?.levels,
+      swingHighs: _state.lastMarketStructure?.swingHighs,
+      swingLows: _state.lastMarketStructure?.swingLows,
+      fiboZones: _state.lastMarketStructure?.fiboZones,
+      slAnchor: _state.lastMarketStructure?.swingPattern?.slAnchor ?? null,
       liquidityMode: _state.lastLiquidityInfo?.mode,
     });
 

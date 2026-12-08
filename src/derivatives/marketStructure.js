@@ -251,6 +251,31 @@ function buildPriceMap(input, rawVN30 = null) {
     levels.push({ price: volumeProfile.val, type: 'VAL', label: 'Hỗ trợ dưới vùng giá trị (VAL)', strength: 'MEDIUM' });
   }
 
+  // ─── Fibonacci Retracement / Zones trong phiên ────
+  let fiboZones = null;
+  if (todayRange.high && todayRange.low && (todayRange.high - todayRange.low) >= 4.0) {
+    const lo = todayRange.low;
+    const hi = todayRange.high;
+    const diff = hi - lo;
+    fiboZones = {
+      low: parseFloat(lo.toFixed(1)),
+      high: parseFloat(hi.toFixed(1)),
+      f236: parseFloat((hi - diff * 0.236).toFixed(1)),
+      f382: parseFloat((hi - diff * 0.382).toFixed(1)),
+      f500: parseFloat((hi - diff * 0.5).toFixed(1)),
+      f618: parseFloat((hi - diff * 0.618).toFixed(1)),
+      f786: parseFloat((hi - diff * 0.786).toFixed(1)),
+    };
+    const cp = intradayF1M?.c?.[intradayF1M.c.length - 1] || fiboZones.f500;
+    const addFibo = (price, label) => {
+      const fType = price < cp - 0.5 ? 'FIBO_SUPPORT' : price > cp + 0.5 ? 'FIBO_RESISTANCE' : 'FIBO';
+      levels.push({ price, type: fType, label, strength: 'MEDIUM' });
+    };
+    addFibo(fiboZones.f382, 'Fibo 38.2%');
+    addFibo(fiboZones.f500, 'Fibo 50.0%');
+    addFibo(fiboZones.f618, 'Fibo 61.8%');
+  }
+
   // ─── Swing Points ─────────────────────────────────
   const swings = findSwingPoints(intradayF1M, 4);
   for (const sh of swings.swingHighs.slice(-3)) {
@@ -280,20 +305,45 @@ function buildPriceMap(input, rawVN30 = null) {
 
   const currentPrice = intradayF1M && intradayF1M.c ? intradayF1M.c[intradayF1M.c.length - 1] : null;
 
-  // ─── CẤU TRÚC SÓNG & ĐỘ DỐC (LH/LL vs HH/HL) ─────
+  // ─── CẤU TRÚC SÓNG & MẪU HÌNH ĐỈNH/ĐÁY (LH/LL, HH/HL, 2 ĐỈNH/2 ĐÁY) ─────
   let waveStructure = 'NEUTRAL';
+  let swingPattern = null;
   if (swings.swingHighs.length >= 2 && swings.swingLows.length >= 2) {
     const last2Highs = swings.swingHighs.slice(-2);
     const last2Lows = swings.swingLows.slice(-2);
 
-    const isLowerHighs = last2Highs[1].price < last2Highs[0].price;
-    const isLowerLows = last2Lows[1].price < last2Lows[0].price;
+    const isLowerHighs = last2Highs[1].price < last2Highs[0].price - 0.3;
+    const isLowerLows = last2Lows[1].price < last2Lows[0].price - 0.3;
+    const isHigherHighs = last2Highs[1].price > last2Highs[0].price + 0.3;
+    const isHigherLows = last2Lows[1].price > last2Lows[0].price + 0.3;
+    const isDoubleTop = Math.abs(last2Highs[1].price - last2Highs[0].price) <= 2.0 && currentPrice && currentPrice < last2Highs[1].price - 0.8;
+    const isDoubleBottom = Math.abs(last2Lows[1].price - last2Lows[0].price) <= 2.0 && currentPrice && currentPrice > last2Lows[1].price + 0.8;
 
-    const isHigherHighs = last2Highs[1].price > last2Highs[0].price;
-    const isHigherLows = last2Lows[1].price > last2Lows[0].price;
-
-    if (isLowerHighs && isLowerLows) waveStructure = 'LOWER_HIGHS_LOWER_LOWS'; // Downtrend
-    else if (isHigherHighs && isHigherLows) waveStructure = 'HIGHER_HIGHS_HIGHER_LOWS'; // Uptrend
+    if (isLowerHighs && isLowerLows) {
+      waveStructure = 'LOWER_HIGHS_LOWER_LOWS';
+      swingPattern = { type: 'LOWER_HIGH_LOWER_LOW', direction: 'SHORT', label: 'Đỉnh sau thấp hơn & Đáy sau thấp hơn (LH/LL)', slAnchor: last2Highs[1].price };
+    } else if (isHigherHighs && isHigherLows) {
+      waveStructure = 'HIGHER_HIGHS_HIGHER_LOWS';
+      swingPattern = { type: 'HIGHER_HIGH_HIGHER_LOW', direction: 'LONG', label: 'Đỉnh sau cao hơn & Đáy sau cao hơn (HH/HL)', slAnchor: last2Lows[1].price };
+    } else if (isDoubleTop) {
+      swingPattern = { type: 'DOUBLE_TOP', direction: 'SHORT', label: `2 Đỉnh (${last2Highs[0].price}/${last2Highs[1].price})`, slAnchor: Math.max(last2Highs[0].price, last2Highs[1].price) };
+    } else if (isDoubleBottom) {
+      swingPattern = { type: 'DOUBLE_BOTTOM', direction: 'LONG', label: `2 Đáy (${last2Lows[0].price}/${last2Lows[1].price})`, slAnchor: Math.min(last2Lows[0].price, last2Lows[1].price) };
+    } else if (isLowerHighs) {
+      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${last2Highs[1].price} < ${last2Highs[0].price})`, slAnchor: last2Highs[1].price };
+    } else if (isHigherLows) {
+      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${last2Lows[1].price} > ${last2Lows[0].price})`, slAnchor: last2Lows[1].price };
+    }
+  } else if (swings.swingHighs.length >= 2) {
+    const h = swings.swingHighs.slice(-2);
+    if (h[1].price < h[0].price - 0.5) {
+      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${h[1].price} < ${h[0].price})`, slAnchor: h[1].price };
+    }
+  } else if (swings.swingLows.length >= 2) {
+    const l = swings.swingLows.slice(-2);
+    if (l[1].price > l[0].price + 0.5) {
+      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${l[1].price} > ${l[0].price})`, slAnchor: l[1].price };
+    }
   }
 
   // ─── XÁC ĐỊNH TREND RÕ RÀNG ──────────────────────
@@ -338,10 +388,10 @@ function buildPriceMap(input, rawVN30 = null) {
   let nearestResistance = null;
 
   if (currentPrice) {
-    // 1. Tập hợp tất cả mức Hỗ trợ (Levels <= currentPrice + 0.5 hoặc Day Low)
+    // 1. Tập hợp tất cả mức Hỗ trợ (Levels <= currentPrice + 0.8 hoặc Day Low)
     const supports = deduped
-      .filter(l => (l.type === 'SUPPORT' || l.type === 'VAL') && l.price <= currentPrice + 0.5)
-      .sort((a, b) => b.price - a.price); // Giá cao nhất gần currentPrice nhất lên đầu
+      .filter(l => (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price <= currentPrice + 0.8)
+      .sort((a, b) => b.price - a.price);
 
     if (todayRange.low && !supports.find(s => Math.abs(s.price - todayRange.low) < 1.0)) {
       supports.push({ price: parseFloat(todayRange.low.toFixed(1)), type: 'SUPPORT', label: 'Đáy trong ngày (Day Low)', strength: 'HIGH' });
@@ -349,10 +399,10 @@ function buildPriceMap(input, rawVN30 = null) {
     }
     nearestSupport = supports.length > 0 ? supports[0] : null;
 
-    // 2. Tập hợp tất cả mức Kháng cự (Levels >= currentPrice - 0.5 hoặc Day High)
+    // 2. Tập hợp tất cả mức Kháng cự (Levels >= currentPrice - 0.8 hoặc Day High)
     const resistances = deduped
-      .filter(l => (l.type === 'RESISTANCE' || l.type === 'VAH') && l.price >= currentPrice - 0.5)
-      .sort((a, b) => a.price - b.price); // Giá thấp nhất gần currentPrice nhất lên đầu
+      .filter(l => (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price >= currentPrice - 0.8)
+      .sort((a, b) => a.price - b.price);
 
     if (todayRange.high && !resistances.find(r => Math.abs(r.price - todayRange.high) < 1.0)) {
       resistances.push({ price: parseFloat(todayRange.high.toFixed(1)), type: 'RESISTANCE', label: 'Đỉnh trong ngày (Day High)', strength: 'HIGH' });
@@ -363,9 +413,9 @@ function buildPriceMap(input, rawVN30 = null) {
     const distToSupport = nearestSupport ? Math.abs(currentPrice - nearestSupport.price) : 999;
     const distToResistance = nearestResistance ? Math.abs(currentPrice - nearestResistance.price) : 999;
 
-    if (distToSupport <= 1.8) {
+    if (distToSupport <= 2.5) {
       currentZone = 'AT_SUPPORT';
-    } else if (distToResistance <= 1.8) {
+    } else if (distToResistance <= 2.5) {
       currentZone = 'AT_RESISTANCE';
     } else {
       currentZone = 'BETWEEN';
@@ -374,6 +424,7 @@ function buildPriceMap(input, rawVN30 = null) {
 
   return {
     levels: deduped,
+    fiboZones,
     currentZone,
     nearestSupport,
     nearestResistance,
@@ -390,6 +441,7 @@ function buildPriceMap(input, rawVN30 = null) {
     swingHighs: swings.swingHighs.map(s => s.price),
     swingLows: swings.swingLows.map(s => s.price),
     waveStructure,
+    swingPattern,
     trendBias,
     trendStrength,
     structuralBreak,

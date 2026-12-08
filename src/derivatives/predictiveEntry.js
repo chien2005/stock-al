@@ -38,12 +38,13 @@ const PREDICTIVE_THRESHOLDS = {
   antiClimaxVolRatio: 2.5,       // Vol > 2.5x MA20 = CẤM vào mới
   
   // Key Liquidity Pool proximity
-  keyLevelProximity: 2.5,        // Giá phải nằm trong 2.5đ của key level
-  
-  // SL/TP
-  defaultSLPoints: 1.2,          // SL mặc định 1.2đ
-  maxSLPoints: 1.8,              // SL tối đa 1.8đ (cam kết PLAN)
-  tpMinRatio: 2.0,               // R:R tối thiểu 1:2
+  keyLevelProximity: 3.5,        // Giá nằm trong vùng 3.5đ quanh key level / Fibo
+
+  // SL/TP theo vùng cấu trúc (thoáng hơn, không bó 1-1.8đ dễ bị quét râu)
+  defaultSLPoints: 3.0,
+  minSLPoints: 2.5,
+  maxSLPoints: 5.5,
+  tpMinRatio: 1.8,               // R:R tối thiểu 1:1.8
 };
 
 /**
@@ -158,9 +159,9 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
   const closePosition = (candle.close - candle.low) / totalRange;
   if (closePosition < 0.4) return null; // Close phải nằm trên 40% range
   
-  // Check proximity to key support levels
+  // Check proximity to key support levels (including Fibo & VAL)
   const nearbySupport = keyLevels.filter(l => 
-    (l.type === 'SUPPORT' || l.type === 'PDL' || l.type === 'SESSION_LOW' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') &&
+    (l.type === 'SUPPORT' || l.type === 'PDL' || l.type === 'SESSION_LOW' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT' || l.type === 'FIBO') &&
     l.price && Math.abs(candle.low - l.price) <= PREDICTIVE_THRESHOLDS.keyLevelProximity
   );
   
@@ -183,13 +184,13 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
   const redCandles = preceding.filter(c => !c.isGreen).length;
   if (redCandles < 2) return null; // Cần ít nhất 2 nến đỏ trước đó
   
-  // SL ngay dưới râu, nhưng nếu râu dài thì kẹp chặt SL tối đa 1.8đ (Kỷ luật thép Plan v4.0)
-  let rawSlDistance = candle.close - (candle.low - 0.3);
-  let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(1.0, parseFloat(rawSlDistance.toFixed(1))));
+  // SL đặt thoáng dưới râu/vùng hỗ trợ (2.5đ - 5.5đ tránh bị quét oan)
+  let rawSlDistance = candle.close - (candle.low - 1.0);
+  let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawSlDistance.toFixed(1))));
   const sl = parseFloat((candle.close - slDistance).toFixed(1));
   
-  const tp1 = parseFloat((candle.close + slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio).toFixed(1));
-  const tp2 = parseFloat((candle.close + slDistance * 3.5).toFixed(1));
+  const tp1 = parseFloat((candle.close + Math.max(5.0, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
+  const tp2 = parseFloat((candle.close + Math.max(9.0, slDistance * 3.0)).toFixed(1));
   
   const baseConfidence = 55;
   const wickBonus = Math.min(15, (candle.lowerWick - PREDICTIVE_THRESHOLDS.springWickMin) * 10);
@@ -225,9 +226,9 @@ function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20) {
   const closePosition = (candle.close - candle.low) / totalRange;
   if (closePosition > 0.6) return null; // Close phải nằm dưới 60% range
   
-  // Check proximity to key resistance levels
+  // Check proximity to key resistance levels (including Fibo & VAH)
   const nearbyResistance = keyLevels.filter(l =>
-    (l.type === 'RESISTANCE' || l.type === 'PDH' || l.type === 'SESSION_HIGH' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') &&
+    (l.type === 'RESISTANCE' || l.type === 'PDH' || l.type === 'SESSION_HIGH' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE' || l.type === 'FIBO') &&
     l.price && Math.abs(candle.high - l.price) <= PREDICTIVE_THRESHOLDS.keyLevelProximity
   );
   
@@ -250,13 +251,13 @@ function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20) {
   const greenCandles = preceding.filter(c => c.isGreen).length;
   if (greenCandles < 2) return null;
   
-  // SL ngay trên râu, nhưng nếu râu dài thì kẹp chặt SL tối đa 1.8đ (Kỷ luật thép Plan v4.0)
-  let rawSlDistance = (candle.high + 0.3) - candle.close;
-  let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(1.0, parseFloat(rawSlDistance.toFixed(1))));
+  // SL đặt thoáng trên râu/vùng cản (2.5đ - 5.5đ tránh quét râu)
+  let rawSlDistance = (candle.high + 1.0) - candle.close;
+  let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawSlDistance.toFixed(1))));
   const sl = parseFloat((candle.close + slDistance).toFixed(1));
   
-  const tp1 = parseFloat((candle.close - slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio).toFixed(1));
-  const tp2 = parseFloat((candle.close - slDistance * 3.5).toFixed(1));
+  const tp1 = parseFloat((candle.close - Math.max(5.0, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
+  const tp2 = parseFloat((candle.close - Math.max(9.0, slDistance * 3.0)).toFixed(1));
   
   const baseConfidence = 55;
   const wickBonus = Math.min(15, (candle.upperWick - PREDICTIVE_THRESHOLDS.upthrustWickMin) * 10);

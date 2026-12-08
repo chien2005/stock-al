@@ -50,29 +50,30 @@ async function runProductionTests() {
     assert(client.bankMarginPortfolioId === 34, `Đồng bộ gói ký quỹ 18.48% thành công (Package ID: ${client.bankMarginPortfolioId})`);
   }
 
-  // 3. Kiểm tra ProfitLockGuard (Kỷ luật thép +1.0đ -> +0.6đ)
+  // 3. Kiểm tra ProfitLockGuard (Đánh theo vùng/plan: không chốt non 1-3đ, +4.5đ dời hòa +0.8đ, +6.5đ khóa +3.0đ)
   console.log('\n--- 3. PROFIT LOCK GUARD ---');
   const mockPosition = {
     id: 'TEST-001',
     side: 'LONG',
     entryPrice: 1780.0,
-    initialSL: 1778.5, // SL 1.5đ
-    currentSL: 1778.5,
+    initialSL: 1776.0, // SL theo vùng 4.0đ
+    currentSL: 1776.0,
     maxProfitReached: 0,
     openTime: new Date()
   };
   const guard = new ProfitLockGuard(mockPosition);
-  
-  // Test giá lên +1.0đ (1781.0) -> SL phải khóa tại 1780.6 (+0.6đ)
-  const lock1 = guard.evaluatePriceTick(1781.0);
-  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1780.6, 'Khóa lợi nhuận bậc 1: Lãi +1.0đ -> Dời SL chặn +0.6đ');
 
-  // Áp dụng newSL
-  if (lock1.newSL) guard.pos.currentSL = lock1.newSL;
+  // Giá lên +2.0đ (1782.0) -> Phải HOLD giữ lệnh cho sóng chạy, KHÔNG khóa non
+  const holdMid = guard.evaluatePriceTick(1782.0);
+  assert(holdMid.action === 'HOLD', 'Không chốt/khóa non ở mức +2.0đ (để sóng chạy theo plan)');
 
-  // Test giá lên +2.0đ (1782.0) -> SL phải nâng lên 1781.4 (+1.4đ)
-  const lock2 = guard.evaluatePriceTick(1782.0);
-  assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1781.4, 'Khóa lợi nhuận bậc 2: Lãi +2.0đ -> Dời SL chặn +1.4đ');
+  // Test giá lên +4.5đ (1784.5) -> Dời hòa vốn +0.8đ (1780.8)
+  const lock1 = guard.evaluatePriceTick(1784.5);
+  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1780.8, 'Khóa hòa vốn khi đạt +4.5đ -> Dời SL +0.8đ');
+
+  // Test giá lên +6.5đ (1786.5) -> SL phải nâng lên 1783.0 (+3.0đ)
+  const lock2 = guard.evaluatePriceTick(1786.5);
+  assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1783.0, 'Khóa lợi nhuận vùng +6.5đ -> Dời SL chặn +3.0đ');
 
   // 4. Kiểm tra AutonomousDayManager (Cầu dao ngắt sau 2 lệnh thua)
   console.log('\n--- 4. AUTONOMOUS DAY MANAGER ---');
@@ -118,16 +119,17 @@ async function runProductionTests() {
   });
 
   assert(predRes && predRes.signal && predRes.signal.type === 'SPRING', 'Nhận diện SPRING thành công dù Vol > 2.5x MA20 (không bị Anti-Climax chặn sai)');
-  assert(predRes.signal.slDistance <= 1.8, `Stoploss Spring tuân thủ kỷ luật thép Plan v4.0 (SL Distance: ${predRes?.signal?.slDistance}đ <= 1.8đ)`);
+  assert(predRes.signal.slDistance >= 2.5 && predRes.signal.slDistance <= 5.5, `Stoploss Spring đặt thoáng theo vùng (SL Distance: ${predRes?.signal?.slDistance}đ)`);
 
-  // 6. Kiểm tra Cắt lỗ chặt Plan v4.0 trong Trade Decision
+  // 6. Kiểm tra Trade Plan theo vùng S/R & Fibo
   console.log('\n--- 6. TRADE DECISION PLAN GENERATOR ---');
   const plan = tradeDecision.generateTradePlan(1785.0, 'LONG', '1M', {
-    atr: 2.0,
+    atr: 2.5,
     setupType: 'SPRING',
-    slDistance: 1.5
+    swingLows: [1782.0],
+    fiboZones: { low: 1780.0, f618: 1783.5, f500: 1787.0, f382: 1791.0, high: 1796.0 },
   });
-  assert(plan.slDistance <= 1.8, `Kế hoạch lệnh khống chế SL tối đa 1.8đ (SL: ${plan.sl}, Khoảng cách: ${plan.slDistance}đ)`);
+  assert(plan.slDistance >= 2.5 && plan.slDistance <= 6.0 && plan.tp1Distance >= 4.5 && plan.tp2Distance >= 8.5, `Kế hoạch theo vùng thoáng chuẩn R:R (SL: ${plan.sl} [-${plan.slDistance}đ], TP1: +${plan.tp1Distance}đ, TP2: +${plan.tp2Distance}đ)`);
 
   console.log('\n═══════════════════════════════════════════════════════════════');
   console.log(`🏁 KẾT QUẢ TEST: ${passed} PASSED | ${failed} FAILED`);
