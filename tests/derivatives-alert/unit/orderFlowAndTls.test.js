@@ -196,3 +196,44 @@ test('orderFlowTracker prefers VPS g7 total orderbook depth and formats compact 
   assert.equal(flow.topLongPrices.length, 3);
   assert.equal(flow.topShortPrices.length, 3);
 });
+
+test('orderFlowTracker falls back to intraday candles + VPS lot when SSI fails and omits Senior AI fluff in formatters', async (t) => {
+  const axios = require('axios');
+  const dataFetcher = require('../../../src/derivatives/dataFetcher');
+  const proNotifier = require('../../../src/derivatives/proNotifier');
+
+  orderFlowTracker.resetOrderFlowState('8/12/2026');
+  t.mock.method(axios, 'get', async () => { throw new Error('SSI timeout'); });
+  t.mock.method(dataFetcher, 'fetchIntraday1m', async () => ({
+    t: [1765160000, 1765160060],
+    o: [1748.0, 1749.0],
+    h: [1749.5, 1750.5],
+    l: [1747.8, 1748.8],
+    c: [1749.2, 1750.0],
+    v: [1200, 1500],
+  }));
+
+  const block = await orderFlowTracker.getCompactFlowBlock({
+    forceRefresh: true,
+    symbol: '41I1GC000',
+    futuresPrice: {
+      symbol: '41I1GC000',
+      lot: 238328,
+      orderbook: orderFlowTracker.extractVPSOrderbook({
+        g1: '1749.5|12|i',
+        g4: '1750.0|18|i',
+        g7: '3059|10808|e',
+      }),
+    },
+  });
+
+  assert.match(block, /SSI\/Ước Khớp \(238\.33k HĐ\)/);
+  assert.match(block, /VPS Chờ kê \(Tổng sổ lệnh\):.*3\.06k Long.*10\.81k Short/);
+  assert.match(block, /Khớp VPS: <b>238\.33k HĐ<\/b>/);
+
+  const fomoMsg = proNotifier.formatFomoWarning({
+    candle: { time: '10:15', close: 1750.0, open: 1748.0, high: 1750.5, low: 1747.9, isGreen: true, volume: 3200 },
+  });
+  assert.doesNotMatch(fomoMsg, /Senior Trader|TẠI SAO CẤM ĐU LỆNH/i);
+  assert.match(fomoMsg, /3[,.]200 HĐ/);
+});

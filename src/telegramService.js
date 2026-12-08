@@ -110,12 +110,14 @@ async function sendDerivativesMessage(message, options = {}) {
       finalMsg.includes('Khớp SSI &amp; Kê VPS') ||
       finalMsg.includes('Khớp SSI & Kê VPS')
     );
+    const isStartupBanner = typeof finalMsg === 'string' && finalMsg.includes('Derivatives Engine đã kết nối');
     if (
       process.env.NODE_ENV !== 'test' &&
       !options.skipOrderFlow &&
       !alreadyHasFlow &&
+      !isStartupBanner &&
       typeof finalMsg === 'string' &&
-      finalMsg.length >= 90
+      finalMsg.length >= 35
     ) {
       try {
         const orderFlowTracker = require('./derivatives/orderFlowTracker');

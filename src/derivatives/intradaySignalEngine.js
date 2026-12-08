@@ -337,137 +337,76 @@ function formatRadarNotification(params) {
 
   const basisVal = basis ? basis.basis : (f1mPrice && vn30Price ? +(f1mPrice - vn30Price).toFixed(1) : 0);
   const basisStr = `${basisVal >= 0 ? '+' : ''}${basisVal}đ`;
-
-  // 1. BANNER THẾ VÀ CẤU TRÚC THỊ TRƯỜNG ĐẶT NGAY ĐẦU DÒNG ĐỂ QUAN SÁT NHANH (0.5s)
   const marketBiasBanner = fibonacciLiquidityEngine.generateMarketBiasBanner(structureInfo, m15Analysis, sidewayInfo, vsaAction);
-  const practicalAdvice = fibonacciLiquidityEngine.generatePracticalTradingAdvice(structureInfo, fibo, sdTargets, sidewayInfo, vsaAction, f1mPrice);
 
-  let msg = `${marketBiasBanner}\n`;
-  msg += `⚡ <b>RADAR CUNG CẦU & BẢN ĐỒ FIBONACCI — VN30F1M</b>\n`;
-  msg += `🕐 <i>${dataFetcher.vnNow()}</i> | Noti #${signalCount || 1}\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+  let msg = `${marketBiasBanner} | #${signalCount || 1} (${dataFetcher.vnNow()})\n`;
+  msg += `📍 <b>F1M: ${f1mPrice?.toFixed(1) || 'N/A'}</b> | VN30: <b>${vn30Price?.toFixed(1) || 'N/A'}</b> | Basis: <b>${basisStr}</b>\n`;
 
-  // 2. GIÁ HIỆN TẠI & BASIS
-  msg += `📍 <b>F1M: ${f1mPrice?.toFixed(1) || 'N/A'}</b> | VN30: <b>${vn30Price?.toFixed(1) || 'N/A'}</b> | Basis: <b>${basisStr}</b>\n\n`;
-
-  // 3. CẢNH BÁO BIẾN ĐỘNG THEO VOL & BẪY LÁI (Bỏ dòng tiêu đề theo yêu cầu user)
   if (triggerContext && triggerContext.label) {
-    msg += `  ⚡ <b>CẢNH BÁO BIẾN ĐỘNG:</b> ${triggerContext.label}\n`;
+    msg += `⚡ ${triggerContext.label}\n`;
   }
-  if (vsaAction && vsaAction.headline) {
-    msg += `  ${vsaAction.headline}\n`;
+  if (vsaAction?.headline) {
+    msg += `• VSA: ${vsaAction.headline}\n`;
   }
-  if (vsaAction && vsaAction.detail) {
-    msg += `  ${vsaAction.detail}\n`;
-  }
-  if (practicalAdvice) {
-    msg += `  ${practicalAdvice}\n`;
-  }
-  if (sidewayInfo && sidewayInfo.isSidewayChop && sidewayInfo.warning) {
-    msg += `\n${sidewayInfo.warning}\n`;
-  }
-  msg += `\n`;
 
-  // 4. CẤU TRÚC THỊ TRƯỜNG & ĐA KHUNG (15M - 5M - 1M)
-  msg += `📊 <b>CẤU TRÚC THỊ TRƯỜNG & ĐA KHUNG:</b>\n`;
+  // ĐA KHUNG
   const m15Emoji = m15Analysis.signal === 'BULLISH' ? '🟢' : m15Analysis.signal === 'BEARISH' ? '🔴' : '🟡';
   const m5Emoji = m5Analysis.signal === 'BULLISH' ? '🟢' : m5Analysis.signal === 'BEARISH' ? '🔴' : '🟡';
   const m1Emoji = m1Analysis.signal === 'BULLISH' ? '🟢' : m1Analysis.signal === 'BEARISH' ? '🔴' : '🟡';
-
-  msg += `  ${m15Emoji} 15p: ${m15Analysis.description}\n`;
-  msg += `  ${m5Emoji} 5p: ${m5Analysis.description}\n`;
-  msg += `  ${m1Emoji} 1p: ${m1Analysis.description}\n`;
+  msg += `📊 <b>Khung:</b> ${m15Emoji} 15p: ${m15Analysis.signal} | ${m5Emoji} 5p: ${m5Analysis.signal} | ${m1Emoji} 1p: ${m1Analysis.signal}`;
   if (structureInfo.structureTag) {
-    msg += `  📈 <b>Cấu trúc Swing:</b> ${structureInfo.structureTag}\n`;
+    msg += ` | Swing: <b>${structureInfo.structureTag}</b>`;
   }
   msg += `\n`;
 
-  // 5. SMART MONEY & DÒNG TIỀN
+  // SMART MONEY & THANH KHOẢN
   if (smartMoneyInfo) {
     const smSign = smartMoneyInfo.smartMoneyNet >= 0 ? `+${smartMoneyInfo.smartMoneyNet.toLocaleString('vi-VN')}` : smartMoneyInfo.smartMoneyNet.toLocaleString('vi-VN');
     const nnSign = smartMoneyInfo.foreignNet >= 0 ? `+${smartMoneyInfo.foreignNet.toLocaleString('vi-VN')}` : smartMoneyInfo.foreignNet.toLocaleString('vi-VN');
     const tdSign = smartMoneyInfo.effectiveTD >= 0 ? `+${smartMoneyInfo.effectiveTD.toLocaleString('vi-VN')}` : smartMoneyInfo.effectiveTD.toLocaleString('vi-VN');
-
-    msg += `🐋 <b>SMART MONEY & DÒNG TIỀN:</b>\n`;
-    msg += `  • 🌐 Khối Ngoại: <b>${smartMoneyInfo.foreignNet >= 0 ? '🟢 Mua' : '🔴 Bán'} ${nnSign} HĐ</b> (${smartMoneyInfo.foreignPct}%)\n`;
-    msg += `  • 🏛️ Tự Doanh: <b>${smartMoneyInfo.effectiveTD >= 0 ? '🟢 Long' : '🔴 Short'} ${tdSign} HĐ</b>${smartMoneyInfo.tdIsEstimated ? ' <i>(ước)</i>' : ''} (${smartMoneyInfo.tdPct}%)\n`;
-    msg += `  • 🔥 Hợp lực: <b>${smSign} HĐ</b> (${smartMoneyInfo.smartMoneyPct}%) | Đám đông: <b>${smartMoneyInfo.crowdNet >= 0 ? '+' : ''}${smartMoneyInfo.crowdNet.toLocaleString('vi-VN')} HĐ</b>\n`;
+    msg += `🐋 <b>Smart Money:</b> NN <b>${nnSign} HĐ</b> (${smartMoneyInfo.foreignPct}%) | TD <b>${tdSign} HĐ</b>${smartMoneyInfo.tdIsEstimated ? ' <i>(ước)</i>' : ''} | Hợp lực <b>${smSign} HĐ</b> | Đám đông <b>${smartMoneyInfo.crowdNet >= 0 ? '+' : ''}${smartMoneyInfo.crowdNet.toLocaleString('vi-VN')} HĐ</b>\n`;
   }
-
   if (liquidityInfo && liquidityInfo.totalVal !== undefined) {
-    msg += `  • 💧 Khớp: <b>${liquidityInfo.totalVal.toLocaleString('vi-VN')} tỷ</b> (Tốc độ: <b>${liquidityInfo.speed} tỷ/phút</b>) ➔ <i>${liquidityInfo.modeLabel}</i>\n`;
+    msg += `💧 <b>TT:</b> <b>${liquidityInfo.totalVal.toLocaleString('vi-VN')} tỷ</b> (${liquidityInfo.speed} tỷ/p | <b>${liquidityInfo.mode}</b>)\n`;
   }
-  msg += `\n`;
 
-  // 5b. CHỈ SỐ KHỚP LỆNH (SSI) & SỔ LỆNH KÊ CHỜ (VPS)
+  // KHỚP LỆNH (SSI) & KÊ CHỜ (VPS)
   if (ssiFlowInfo || vpsOrderbookInfo) {
     msg += `📊 <b>KHỚP LỆNH (SSI) & KÊ CHỜ (VPS):</b>\n`;
     if (ssiFlowInfo) {
       const fmtC = orderFlowTracker.formatContracts;
       const fmtD = orderFlowTracker.formatDeltaContracts;
-      msg += `  • 🟢/🔴 <b>SSI Khớp ngày (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${fmtC(ssiFlowInfo.longVol)} Long (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${fmtC(ssiFlowInfo.shortVol)} Short (${ssiFlowInfo.shortPct}%)</b>\n`;
+      const srcLabel = ssiFlowInfo.source === 'INTRADAY_TICK_FLOW' ? 'SSI/Ước Khớp' : 'SSI Khớp ngày';
+      msg += `  • <b>${srcLabel} (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${fmtC(ssiFlowInfo.longVol)} L (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${fmtC(ssiFlowInfo.shortVol)} S (${ssiFlowInfo.shortPct}%)</b>`;
       if (ssiFlowInfo.hasDelta) {
-        msg += `    └ ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
+        msg += ` | Δ Long ${fmtD(ssiFlowInfo.deltaLong)} / Short ${fmtD(ssiFlowInfo.deltaShort)}`;
       }
+      msg += `\n`;
       if (ssiFlowInfo.topLongPrices?.length || ssiFlowInfo.topShortPrices?.length) {
         const fmtP = orderFlowTracker.formatTopPriceLevels;
-        const estTag = ssiFlowInfo.isEstimatedPrices ? ' <i>(ước)</i>' : '';
-        msg += `    └ 🎯 <i>Top 3 giá khớp nhiều${estTag}:</i>\n`;
-        msg += `      • 🟢 Long: <b>${fmtP(ssiFlowInfo.topLongPrices)}</b>\n`;
-        msg += `      • 🔴 Short: <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
-      }
-      if (ssiFlowInfo.hypothesis) {
-        msg += `    └ 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
+        msg += `    └ Top 3 khớp: 🟢 <b>${fmtP(ssiFlowInfo.topLongPrices)}</b> | 🔴 <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
       }
     }
     if (vpsOrderbookInfo) {
       const fmtC = orderFlowTracker.formatContracts;
       const fmtD = orderFlowTracker.formatDeltaContracts;
-      msg += `  • 📥 <b>VPS Kê chờ khớp (Tổng sổ lệnh):</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>\n`;
+      msg += `  • <b>VPS Kê chờ khớp (Tổng sổ lệnh):</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} L (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} S (${vpsOrderbookInfo.askPct}%)</b>`;
       if (vpsOrderbookInfo.hasDelta) {
-        msg += `    └ ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+        msg += ` | Δ Long ${fmtD(vpsOrderbookInfo.deltaBid)} / Short ${fmtD(vpsOrderbookInfo.deltaAsk)}`;
       }
-      if (vpsOrderbookInfo.deltaComment) {
-        msg += `    └ 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;
-      }
+      msg += `\n`;
     }
-    msg += `\n`;
   }
 
-  // 6. BẢN ĐỒ CUNG CẦU & CÁC MỐC FIBO SẮP QUÉT TỚI
-  msg += `🎯 <b>BẢN ĐỒ FIBONACCI & MỤC TIÊU SẮP QUÉT TỚI:</b>\n`;
+  // FIBO TARGETS
   if (fibo && fibo.isAvailable !== false) {
-    msg += `  • <i>Biên sóng phiên: <b>${fibo.swingLow} ➔ ${fibo.swingHigh}</b> (Biên ${fibo.range}đ)</i>\n`;
-
-    // Vùng Cung trên
-    if (sdTargets.nextSupplyTarget) {
-      const t = sdTargets.nextSupplyTarget;
-      msg += `  🔴 <b>VÙNG CUNG TRÊN GẦN NHẤT:</b> <b>${t.price}</b> (${t.levelName}) — <i>cách ${t.dist}đ</i>\n`;
-      msg += `     👉 <i>Mục đích: ${t.role}</i>\n`;
-    }
-    if (sdTargets.huntSupplyTarget && sdTargets.huntSupplyTarget.price !== sdTargets.nextSupplyTarget?.price) {
-      const ht = sdTargets.huntSupplyTarget;
-      msg += `  🚀 <b>VÙNG QUÉT SHORT SQUEEZE:</b> <b>${ht.price}</b> (${ht.levelName}) — <i>cách ${ht.dist}đ (Kéo rướn quét SL Short)</i>\n`;
-    }
-
-    // Điểm cân bằng
-    msg += `  ⚖️ <b>RANH GIỚI CÂN BẰNG FIBO 50%:</b> <b>${fibo.f500}</b> <i>(Ranh giới Bull / Bear)</i>\n`;
-
-    // Vùng Cầu dưới
-    if (sdTargets.nextDemandTarget) {
-      const d = sdTargets.nextDemandTarget;
-      msg += `  🟢 <b>VÙNG CẦU DƯỚI GẦN NHẤT:</b> <b>${d.price}</b> (${d.levelName}) — <i>cách ${d.dist}đ</i>\n`;
-      msg += `     👉 <i>Mục đích: ${d.role}</i>\n`;
-    }
-    if (sdTargets.huntDemandTarget && sdTargets.huntDemandTarget.price !== sdTargets.nextDemandTarget?.price) {
-      const hd = sdTargets.huntDemandTarget;
-      msg += `  💀 <b>VÙNG QUÉT LONG LIQUIDATION:</b> <b>${hd.price}</b> (${hd.levelName}) — <i>cách ${hd.dist}đ (Nhúng xuyên quét SL Long)</i>\n`;
-    }
-  } else {
-    msg += `  • <i>Đầu phiên: Đang tích lũy đủ cấu trúc sóng hôm nay để dựng mốc Fibonacci động.</i>\n`;
+    const fParts = [`Biên ${fibo.swingLow}–${fibo.swingHigh} (${fibo.range}đ)`, `F50%: <b>${fibo.f500}</b>`];
+    if (sdTargets.nextSupplyTarget) fParts.push(`Cung: <b>${sdTargets.nextSupplyTarget.price}</b> (${sdTargets.nextSupplyTarget.dist}đ)`);
+    if (sdTargets.nextDemandTarget) fParts.push(`Cầu: <b>${sdTargets.nextDemandTarget.price}</b> (${sdTargets.nextDemandTarget.dist}đ)`);
+    msg += `🎯 <b>Fibo:</b> ${fParts.join(' | ')}`;
   }
 
-  return msg;
+  return msg.trim();
 }
 
 // ─── MASTER INTRADAY CYCLE ────────────────────────────────────
@@ -553,13 +492,28 @@ async function runIntradaySignal(triggerContext = null) {
     const hh = String(vnTime.getHours()).padStart(2, '0');
     const mm = String(vnTime.getMinutes()).padStart(2, '0');
     const timeLabel = `${hh}:${mm}`;
-    const rawSsiFlow = await orderFlowTracker.fetchSSIMatchedFlow(futuresPrice?.symbol || 'VN30F1M').catch(() => null);
+    let orderbook = futuresPrice?.orderbook || null;
+    if ((!orderbook || !orderbook.hasTotalDepth) && rawSsiFlow && (rawSsiFlow.totalBidQty > 0 || rawSsiFlow.totalAskQty > 0)) {
+      const bidVol = rawSsiFlow.totalBidQty;
+      const askVol = rawSsiFlow.totalAskQty;
+      const totalPending = bidVol + askVol;
+      orderbook = {
+        ...(orderbook || {}),
+        bidVol,
+        askVol,
+        totalPending,
+        bidPct: totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0,
+        askPct: totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0,
+        hasTotalDepth: true,
+      };
+    }
+
     const effectiveFlow = rawSsiFlow || orderFlowTracker.estimateMatchedFlowFromCandles(
       m1Data,
       futuresPrice?.lot || oiData?.f1mVolume || 0
     );
     const ssiFlowInfo = orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr);
-    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(futuresPrice?.orderbook, timeLabel, todayStr);
+    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(orderbook, timeLabel, todayStr);
 
     // 5. Format & Gửi Telegram
     const msg = formatRadarNotification({

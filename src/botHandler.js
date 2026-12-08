@@ -468,48 +468,57 @@ async function handleF1SsiVpsCommand(msg) {
       m1Data,
       futuresPrice?.lot || oiData?.f1mVolume || 0
     );
+    let orderbook = futuresPrice?.orderbook || null;
+    if ((!orderbook || !orderbook.hasTotalDepth) && rawSsiFlow && (rawSsiFlow.totalBidQty > 0 || rawSsiFlow.totalAskQty > 0)) {
+      const bidVol = rawSsiFlow.totalBidQty;
+      const askVol = rawSsiFlow.totalAskQty;
+      const totalPending = bidVol + askVol;
+      orderbook = {
+        ...(orderbook || {}),
+        bidVol,
+        askVol,
+        totalPending,
+        bidPct: totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0,
+        askPct: totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0,
+        hasTotalDepth: true,
+      };
+    }
     const ssiFlowInfo = orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr);
-    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(futuresPrice?.orderbook, timeLabel, todayStr);
+    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(orderbook, timeLabel, todayStr);
 
     const fmtC = orderFlowTracker.formatContracts;
     const fmtD = orderFlowTracker.formatDeltaContracts;
 
-    let text = `📊 <b>VN30F1M — KHỚP LỆNH (SSI) & KÊ CHỜ (VPS)</b> (${timeLabel})\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `📍 Giá F1M: <b>${futuresPrice?.price?.toFixed(1) || 'N/A'}</b>\n\n`;
+    let text = `📊 <b>VN30F1M — SSI KHỚP & VPS KÊ (${timeLabel})</b> | Giá: <b>${futuresPrice?.price?.toFixed(1) || 'N/A'}</b>\n`;
 
     if (ssiFlowInfo) {
-      text += `🟢/🔴 <b>SSI Khớp ngày (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b>\n` +
-        `  • Long: <b>${fmtC(ssiFlowInfo.longVol)} (${ssiFlowInfo.longPct}%)</b> | Short: <b>${fmtC(ssiFlowInfo.shortVol)} (${ssiFlowInfo.shortPct}%)</b>\n`;
+      const srcTag = ssiFlowInfo.source === 'INTRADAY_TICK_FLOW' ? 'SSI/Ước Khớp' : 'SSI Khớp';
+      text += `• 🔥 <b>${srcTag} (${fmtC(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${fmtC(ssiFlowInfo.longVol)} L (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${fmtC(ssiFlowInfo.shortVol)} S (${ssiFlowInfo.shortPct}%)</b>`;
       if (ssiFlowInfo.hasDelta) {
-        text += `  • ⏱ <i>Biến thiên (${ssiFlowInfo.prevTimeLabel} → ${ssiFlowInfo.timeLabel}):</i> <b>Δ Long ${fmtD(ssiFlowInfo.deltaLong)}</b> | <b>Δ Short ${fmtD(ssiFlowInfo.deltaShort)}</b>\n`;
-      }
-      if (ssiFlowInfo.topLongPrices?.length || ssiFlowInfo.topShortPrices?.length) {
-        const fmtP = orderFlowTracker.formatTopPriceLevels;
-        const estTag = ssiFlowInfo.isEstimatedPrices ? ' <i>(ước)</i>' : '';
-        text += `  • 🎯 <i>Top 3 giá khớp nhiều${estTag}:</i>\n`;
-        text += `    - 🟢 Long: <b>${fmtP(ssiFlowInfo.topLongPrices)}</b>\n`;
-        text += `    - 🔴 Short: <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
-      }
-      if (ssiFlowInfo.hypothesis) {
-        text += `  • 🧠 <i>${ssiFlowInfo.hypothesis}</i>\n`;
+        text += ` | Δ ${fmtD(ssiFlowInfo.deltaLong)} L / ${fmtD(ssiFlowInfo.deltaShort)} S`;
       }
       text += `\n`;
+      if (ssiFlowInfo.topLongPrices?.length || ssiFlowInfo.topShortPrices?.length) {
+        const fmtP = orderFlowTracker.formatTopPriceLevels;
+        text += `  └ Top 3 khớp: 🟢 <b>${fmtP(ssiFlowInfo.topLongPrices)}</b> | 🔴 <b>${fmtP(ssiFlowInfo.topShortPrices)}</b>\n`;
+      }
+    } else if (futuresPrice?.lot > 0) {
+      text += `• 🔥 <b>KL đã khớp (VPS):</b> <b>${fmtC(futuresPrice.lot)} HĐ</b>\n`;
     } else {
-      text += `• <i>Chưa có dữ liệu khớp lệnh SSI trong phiên.</i>\n\n`;
+      text += `• 🔥 Chưa có KL khớp SSI/VPS.\n`;
     }
 
     if (vpsOrderbookInfo) {
-      text += `📥 <b>VPS Kê chờ khớp (Tổng sổ lệnh):</b>\n` +
-        `  • Kê Long: <b>${fmtC(vpsOrderbookInfo.bidVol)} (${vpsOrderbookInfo.bidPct}%)</b> | Kê Short: <b>${fmtC(vpsOrderbookInfo.askVol)} (${vpsOrderbookInfo.askPct}%)</b>\n`;
+      text += `• 📥 <b>VPS Chờ kê (Tổng sổ lệnh):</b> 🟢 <b>${fmtC(vpsOrderbookInfo.bidVol)} L (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${fmtC(vpsOrderbookInfo.askVol)} S (${vpsOrderbookInfo.askPct}%)</b>`;
       if (vpsOrderbookInfo.hasDelta) {
-        text += `  • ⏱ <i>Biến thiên (${vpsOrderbookInfo.prevTimeLabel} → ${vpsOrderbookInfo.timeLabel}):</i> <b>Long ${fmtC(vpsOrderbookInfo.prevBidVol)}→${fmtC(vpsOrderbookInfo.bidVol)} (${fmtD(vpsOrderbookInfo.deltaBid)})</b> | <b>Short ${fmtC(vpsOrderbookInfo.prevAskVol)}→${fmtC(vpsOrderbookInfo.askVol)} (${fmtD(vpsOrderbookInfo.deltaAsk)})</b>\n`;
+        text += ` | Δ ${fmtD(vpsOrderbookInfo.deltaBid)} L / ${fmtD(vpsOrderbookInfo.deltaAsk)} S`;
       }
-      if (vpsOrderbookInfo.deltaComment) {
-        text += `  • 🔍 <i>${vpsOrderbookInfo.deltaComment}</i>\n`;
+      if (futuresPrice?.lot > 0) {
+        text += ` | Khớp VPS: <b>${fmtC(futuresPrice.lot)} HĐ</b>`;
       }
+      text += `\n`;
     } else {
-      text += `• <i>Chưa có dữ liệu sổ lệnh kê chờ VPS.</i>\n`;
+      text += `• 📥 Chưa có dữ liệu kê chờ VPS.\n`;
     }
 
     await bot.sendMessage(chatId, text, { parse_mode: 'HTML' });

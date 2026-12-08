@@ -923,47 +923,7 @@ function buildOIEveningNotificationSync(session = 'evening', analysisOverride = 
   }
   msg += `\n`;
 
-  // 4. GIẢI MÃ DÒNG TIỀN & Ý ĐỒ CÁ MẬP
-  msg += `🧠 <b>4. GIẢI MÃ DÒNG TIỀN & Ý ĐỒ CÁ MẬP${isExp ? ' (NGÀY ĐÁO HẠN)' : isPreExp ? ' (T-1 TRƯỚC ĐÁO HẠN)' : ''}:</b>\n`;
-  if (isExp) {
-    msg += `• <b>Hành vi Khối ngoại:</b> Khối ngoại Mua/Bán trên F1 hôm nay chủ yếu là hành động đóng/cover vị thế cũ trước giờ tất toán. Trên HĐ mới F2, Khối ngoại đang nắm giữ vị thế lũy kế <b>${foreign.cumNN >= 0 ? 'LONG' : 'SHORT'} ${fmtSign(foreign.cumNN)} HĐ</b>, khẳng định Smart Money tiếp tục duy trì chiến lược <b>${foreign.cumNN >= 0 ? 'LONG' : 'SHORT'}</b> cho chu kỳ tháng tới.\n`;
-    msg += `• <b>Tâm lý Đám đông:</b> Cá nhân nhỏ lẻ đang ${crowd.cumCrowd >= 0 ? 'ôm Long' : 'ôm Short'} ${fmtSign(crowd.cumCrowd)} HĐ đối ứng với khối ngoại.\n`;
-    msg += `• <b>Lưu ý giao dịch:</b> Phiên tới giao dịch trên hợp đồng F1M mới (F2M chuyển sang), dòng tiền sẽ tập trung 100% vào hợp đồng này.\n\n`;
-  } else if (isPreExp) {
-    const f2CumNN = latest.f2CumulativeNN !== undefined ? latest.f2CumulativeNN : (market.f2CumulativeNN !== undefined ? market.f2CumulativeNN : (latest.f2Net || 0));
-    msg += `• <b>Hành vi Khối ngoại:</b> Đang nắm giữ vị thế F1 (${fmtSign(foreign.cumNN)} HĐ), đồng thời đã gom <b>${fmtSign(f2CumNN)} HĐ</b> trên hợp đồng mới F2. Dòng tiền lớn đã chủ động luân chuyển dần sang kỳ hạn mới trước ngày đáo hạn ngày mai.\n`;
-    msg += `• <b>Tâm lý Đám đông:</b> Cá nhân nhỏ lẻ đang ${crowd.cumCrowd >= 0 ? 'ôm Long' : 'ôm Short'} ${fmtSign(crowd.cumCrowd)} HĐ trên F1.\n`;
-    msg += `• <b>Chiến thuật phiên mai:</b> Phiên ATC ngày mai là đáo hạn F1M, cần chủ động đóng vị thế F1 trước 14h29p50 hoặc chỉ mở mới F2M để ôm qua đêm.\n\n`;
-  } else {
-    if (foreign.sessionNet > 0 && foreign.cumNN < 0) {
-      msg += `• <b>Hành vi Khối ngoại:</b> Khối ngoại Mua ròng trong phiên (+${fmt(foreign.sessionAbs)} HĐ), chủ động Cover đóng bớt vị thế Short (thu hẹp từ ${fmtSign(foreign.prevCumNN)} HĐ về ${fmtSign(foreign.cumNN)} HĐ) khi thị trường bật tăng mạnh.\n`;
-    } else if (foreign.sessionNet < 0) {
-      msg += `• <b>Hành vi Khối ngoại:</b> Khối ngoại Bán ròng trong phiên (-${fmt(foreign.sessionAbs)} HĐ), tiếp tục găm hàng gia tăng vị thế Short lũy kế (${fmtSign(foreign.cumNN)} HĐ) nhằm gây sức ép điều chỉnh lên chỉ số.\n`;
-    } else {
-      msg += `• <b>Hành vi Khối ngoại:</b> Giao dịch cân bằng, duy trì vị thế Short lũy kế ở mức ${fmtSign(foreign.cumNN)} HĐ.\n`;
-    }
-    msg += `• <b>Tâm lý Đám đông:</b> ${crowd.sentiment}\n`;
-    const oiExpl = market.oiChange > 0
-      ? `Tổng OI toàn sàn tăng <b>${fmtSign(market.oiChange)} HĐ</b> (đạt ${fmt(market.totalOI)} HĐ) xác nhận dòng tiền lớn tiếp tục giữ vị thế neo qua đêm, thanh khoản dồi dào.`
-      : market.oiChange < 0
-        ? `Tổng OI toàn sàn giảm <b>${fmt(Math.abs(market.oiChange))} HĐ</b> cho thấy dòng tiền chủ động chốt lời bớt vị thế trước khi đóng cửa.`
-        : `Tổng OI đi ngang quanh mức ${fmt(market.totalOI)} HĐ.`;
-    msg += `• <b>Tín hiệu OI:</b> ${oiExpl}\n\n`;
-  }
-
-  // 5. TÌNH THẾ & KỊCH BẢN PHIÊN KẾ TIẾP
-  msg += `🎯 <b>5. TÌNH THẾ & KỊCH BẢN PHIÊN KẾ TIẾP:</b>\n`;
-  msg += `• <b>Định hướng chủ đạo:</b> <b>${prediction.biasDirection}</b> (Tin cậy: <b>${prediction.confidenceScore}%</b>)\n`;
-  msg += `• <b>Tình thế thị trường:</b> ${prediction.outlook}\n`;
-  msg += `• <b>Chiến thuật hành động:</b> ${prediction.tactics}\n`;
-
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n`;
-  if (isAfternoon) {
-    msg += `💡 <i>Báo cáo vị thế sơ bộ lúc 14h47 (Tự doanh & VSDC sẽ được chốt chính thức lúc 19h35) | VN Stock Bot v5.0</i>`;
-  } else {
-    msg += `💡 <i>Báo cáo vị thế OI 3 phe chính thức lúc 19h35 hàng ngày | VN Stock Bot v5.0</i>`;
-  }
-
+  msg += `🎯 <b>5. XU HƯỚNG:</b> <b>${prediction.biasDirection}</b> (${prediction.confidenceScore}%) — ${prediction.tactics}`;
   return msg;
 }
 
@@ -1297,31 +1257,11 @@ async function buildMarginCutoffNotificationAsync(simulatedData = null) {
     verdictIcon = '⏸️';
   }
 
-  let msg = `⚡ <b>BÁO CÁO XUNG LỰC SAU CẮT MARGIN (14h25) — VN30F1M</b>\n`;
-  msg += `🕐 <i>14:25 Ngày ${todayStr} | Kết thúc đợt ép margin 14h00-14h20, 5p trước ATC</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-  // 1. TÌNH HÌNH GIÁ VÀ XUNG LỰC 5-10P CUỐI
-  msg += `📍 <b>1. XUNG LỰC THỊ TRƯỜNG SAU ĐỢT CẮT MARGIN:</b>\n`;
-  msg += `• <b>F1M:</b> <b>${fmtDec(f1mPrice)}</b> (${fmtSignDec(f1mChange)}đ) | <b>Basis:</b> <b>${fmtSignDec(basis, 2)}đ</b>\n`;
-  msg += `• <b>VN30:</b> <b>${fmtDec(vn30Val, 2)}</b>\n`;
-  msg += `• <b>Biến động 5-10p cuối (14h15 - 14h25):</b> ${impulseDiff >= 0 ? `🟢 Tăng +${fmtDec(impulseDiff)}đ` : `🔴 Giảm ${fmtDec(impulseDiff)}đ`}\n`;
-  msg += `• <b>Trạng thái nến 5p gần nhất:</b> <i>${lastCandleType}</i>\n\n`;
-
-  // 2. PHÂN TÍCH SMART MONEY REALTIME
-  msg += `🐋 <b>2. HÀNH VI SMART MONEY (KHỐI NGOẠI & TỰ DOANH):</b>\n`;
-  msg += `• 🌐 <b>Khối ngoại (NN):</b> <b>${foreignNet >= 0 ? '🟢 MUA RÒNG' : '🔴 BÁN RÒNG'} ${fmtSign(foreignNet)} HĐ</b> (Tỷ trọng: <b>${foreignPct}%</b>)\n`;
-  msg += `• 🏛️ <b>Tự doanh (TD):</b> <b>${effectiveTD >= 0 ? '🟢 CẦM LONG' : '🔴 CẦM SHORT'} ${fmtSign(effectiveTD)} HĐ</b>${tdEst.isEstimated ? ' <i>(ước tính)</i>' : ''} (Tỷ trọng: <b>${tdPct}%</b>)\n`;
-  msg += `• 🔥 <b>HỢP LỰC SMART MONEY:</b> <b>${smartMoneyNet >= 0 ? `🟢 TỔNG LONG ${fmtSign(smartMoneyNet)}` : `🔴 TỔNG SHORT ${fmtSign(smartMoneyNet)}`} HĐ</b> (Tỷ trọng: <b>${smartMoneyPct}%</b>)\n`;
-  msg += `• 👥 <b>Đám đông đối ứng:</b> <b>${crowdNet >= 0 ? `🟢 ÔM LONG ${fmtSign(crowdNet)}` : `🔴 ÔM SHORT ${fmtSign(crowdNet)}`} HĐ</b>\n`;
-  msg += `• 🔎 <b>Đọc vị ý đồ 5-10p cuối:</b> ${stealthAction}\n\n`;
-
-  // 3. ĐỊNH HƯỚNG MỞ LỆNH ATC
-  msg += `🎯 <b>3. ĐỊNH HƯỚNG MỞ LỆNH PHIÊN ATC (14h30 - 14h45):</b>\n`;
-  msg += `${verdictIcon} <b>ĐÁNH GIÁ SƠ BỘ: ${preliminaryVerdict}</b>\n`;
-  msg += `👉 <i>Hãy sẵn sàng tài khoản và theo dõi phán quyết chốt hạ tại Noti 14h29 ngay trước thềm ATC!</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `💡 <i>Cảnh báo tự động lúc 14h25 đo xung lực sau cắt margin | VN Stock Bot</i>`;
+  let msg = `⚡ <b>14h25 — XUNG LỰC SAU MARGIN</b> (${todayStr})\n`;
+  msg += `• <b>F1M:</b> <b>${fmtDec(f1mPrice)}</b> (${fmtSignDec(f1mChange)}đ) | <b>VN30:</b> <b>${fmtDec(vn30Val, 2)}</b> | <b>Basis:</b> <b>${fmtSignDec(basis, 2)}đ</b>\n`;
+  msg += `• <b>5–10p cuối:</b> ${impulseDiff >= 0 ? `🟢 +${fmtDec(impulseDiff)}đ` : `🔴 ${fmtDec(impulseDiff)}đ`} | Nến: ${lastCandleType}\n`;
+  msg += `• <b>NN:</b> <b>${fmtSign(foreignNet)} HĐ</b> (${foreignPct}%) | <b>TD:</b> <b>${fmtSign(effectiveTD)} HĐ</b> (${tdPct}%) | <b>Hợp lực:</b> <b>${fmtSign(smartMoneyNet)} HĐ</b> | <b>Đám đông:</b> <b>${fmtSign(crowdNet)} HĐ</b>\n`;
+  msg += `• <b>Định hướng 14h29:</b> ${verdictIcon} <b>${preliminaryVerdict}</b>`;
 
   return msg;
 }
@@ -1597,25 +1537,11 @@ async function buildPreATCNotificationAsync(simulatedData = null) {
     msg += `\n`;
   }
 
-  // 3. ĐÁNH GIÁ THANH KHOẢN & TAY TO
-  msg += `⚠️ <b>3. ĐÁNH GIÁ THANH KHOẢN & HÀNH VI CÁ MẬP:</b>\n`;
-  if (isLiquidityDry || isOIDropping) {
-    msg += `• <b>Cảnh báo cạn kiệt:</b> Thanh khoản thị trường ở mức thấp (${fmt(totalVolume)} HĐ). Tiền lớn có dấu hiệu tháo lui hoặc không mặn mà đẩy giá.\n`;
-  } else {
-    msg += `• <b>Thanh khoản sôi động:</b> Volume đạt ${fmt(totalVolume)} HĐ, dòng tiền lớn vẫn duy trì áp lực trên thị trường.\n`;
-  }
-  msg += `• <b>Ý đồ tay to:</b> ${foreignNet > 1000 ? 'Khối ngoại đang dồn lực ép Short trước thềm ATC.' : foreignNet < -1000 ? 'Khối ngoại đang xả mạnh ép nhỏ lẻ cắt lỗ Long.' : 'Dòng tiền phân tán, hai phe đang cân bằng vị thế.'}\n\n`;
-
-  // 4. PHÁN QUYẾT CỐT LÕI
-  msg += `🎯 <b>4. PHÁN QUYẾT: CÓ NÊN MỞ VỊ THẾ VÀO ATC?</b>\n`;
-  msg += `${verdictIcon} <b>KẾT LUẬN: ${verdictTitle}</b>\n`;
-  msg += `<b>${actionAdvice}</b>\n\n`;
-  msg += `📋 <b>Lý giải chi tiết:</b>\n${verdictReason}\n\n`;
+  msg += `🎯 <b>KẾT LUẬN:</b> ${verdictIcon} <b>${verdictTitle}</b>\n`;
+  msg += `<b>${actionAdvice}</b>\n`;
   if (tradePlan) {
-    msg += `${tradePlan}\n`;
+    msg += `${tradePlan}`;
   }
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `💡 <i>Cảnh báo tự động lúc 14h29 trước thềm ATC | VN Stock Bot v4.3</i>`;
 
   return msg;
 }
@@ -1815,14 +1741,9 @@ async function buildPostATCNotificationAsync(simulatedData = null) {
   msg += `• 👥 <b>Đám đông đối ứng:</b> <b>${crowdNet > 0 ? `🟢 ÔM LONG ${fmtSign(crowdNet)}` : crowdNet < 0 ? `🔴 ÔM SHORT ${fmtSign(crowdNet)}` : '⚖️ CÂN BẰNG 0'} HĐ</b>\n`;
   msg += `• 📊 <b>Tổng OI sàn qua đêm:</b> <b>${fmt(totalOI)} HĐ</b> (Biến động: <b>${fmtSign(totalOIChange)} HĐ</b>)\n\n`;
 
-  // 3. PHÁN QUYẾT CỐT LÕI
-  msg += `🎯 <b>3. PHÁN QUYẾT: CÓ NÊN GIỮ VỊ THẾ QUA ĐÊM VÀO ATO SÁNG MAI?</b>\n`;
-  msg += `${verdictIcon} <b>KẾT LUẬN: ${verdictTitle}</b>\n`;
-  msg += `<b>${actionAdvice}</b>\n\n`;
-  msg += `📋 <b>Lý giải chi tiết:</b>\n${verdictReason}\n\n`;
-  msg += `${atoStrategy}\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `💡 <i>Phân tích Vị thế Qua Đêm tự động lúc 14h44 | VN Stock Bot v4.3</i>`;
+  msg += `🎯 <b>KẾT LUẬN:</b> ${verdictIcon} <b>${verdictTitle}</b>\n`;
+  msg += `<b>${actionAdvice}</b>\n`;
+  msg += `${atoStrategy}`;
 
   return msg;
 }

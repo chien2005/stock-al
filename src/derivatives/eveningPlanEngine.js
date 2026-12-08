@@ -701,58 +701,19 @@ async function buildEveningPlanNotification() {
 
   const candidateModels = ['gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-2.5-flash'];
 
-  const prompt = `Bạn là Senior Prop Trader kỳ cựu 15 năm phái sinh VN30F. Phân tích dữ liệu KẾT PHIÊN hôm nay và đưa ra CHIẾN LƯỢC cho PHIÊN NGÀY MAI.
-${isExpiry ? `\n⚠️ ĐẶC BIỆT LƯU Ý: HÔM NAY LÀ NGÀY ĐÁO HẠN PHÁI SINH!
-- Hợp đồng cũ F1 đã đóng vị thế và tất toán tiền mặt tại giá settlement ${f1mPrice?.toFixed(1)}. Khối ngoại mua F1 chỉ là ĐÓNG SHORT cũ, KHÔNG PHẢI MUA GOM LONG!
-- Toàn bộ dữ liệu phân tích kỹ thuật, S/R, nến và dòng tiền dưới đây được trích xuất từ HỢP ĐỒNG MỚI F2 (ngày mai chính thức trở thành F1, giá ${activePrice?.toFixed(1)}).
-- Khối ngoại đang giữ vị thế lũy kế ${smartMoney?.cumNN?.toLocaleString()} HĐ (${(smartMoney?.cumNN || 0) < 0 ? 'SHORT' : 'LONG'}) trên HỢP ĐỒNG MỚI.
-- Toàn bộ kế hoạch và điểm vào lệnh phiên mai phải dựa trên HỢP ĐỒNG MỚI!\n` : isPreExpiry ? `\n⚠️ ĐẶC BIỆT LƯU Ý: NGÀY MAI LÀ NGÀY ĐÁO HẠN PHÁI SINH (THỨ 5 TUẦN 3)!
-- HĐ F1M sẽ đáo hạn chốt sổ vào phiên ATC ngày mai.
-- Nhắc nhở trader đóng sạch vị thế F1M trước 14h29p50, tuyệt đối không ôm qua ATC để tránh bẫy biến động giật ATC ngày đáo hạn.
-- Đánh giá xu hướng dòng tiền lớn đang chuyển dịch sang F2M.\n` : ''}
-DỮ LIỆU KẾT PHIÊN (${dataFetcher.vnNow()}):
+  const prompt = `Tổng hợp chiến lược VN30F phiên kế tiếp (${dataFetcher.vnNow()}).
+${isExpiry ? `\nĐÁO HẠN: F1 cũ đã tất toán ${f1mPrice?.toFixed(1)}. Dữ liệu dùng HĐ mới F2 (${activePrice?.toFixed(1)}), NN lũy kế F2: ${smartMoney?.cumNN?.toLocaleString()} HĐ.\n` : isPreExpiry ? `\nMAI ĐÁO HẠN F1M.\n` : ''}
+GIÁ: ${isExpiry ? `F2M ${activePrice?.toFixed(1) || 'N/A'} | F1M ${f1mPrice?.toFixed(1) || 'N/A'}` : `F1M ${f1mPrice?.toFixed(1) || 'N/A'}`} | VN30 ${vn30PriceVal?.toFixed(1) || 'N/A'} | Basis ${basis ? `${basis.basis >= 0 ? '+' : ''}${basis.basis}đ` : 'N/A'}
+NẾN NGÀY: ${priceAction?.candlePattern || 'N/A'} | Range ${priceAction?.range || 'N/A'}đ | ${priceAction ? `${priceAction.change >= 0 ? '+' : ''}${priceAction.change}đ` : 'N/A'} | Vol x${priceAction?.volRatio || 'N/A'}
+S/R: S: ${srLevels.supports.map(s => `${s.price}(${s.tf})`).join(', ') || 'N/A'} | R: ${srLevels.resistances.slice(0, 3).map(r => `${r.price}(${r.tf})`).join(', ') || 'N/A'}
+SMART MONEY: NN ${smartMoney?.nnNet >= 0 ? '+' : ''}${smartMoney?.nnNet?.toLocaleString() || '0'} HĐ (Lũy kế: ${smartMoney?.cumNN?.toLocaleString() || '0'}) | TD ${smartMoney?.effectiveTD >= 0 ? '+' : ''}${smartMoney?.effectiveTD?.toLocaleString() || '0'} HĐ | OI ${smartMoney?.totalOI?.toLocaleString() || 'N/A'} | Vol ${smartMoney?.f1mVol?.toLocaleString() || 'N/A'}
+XU HƯỚNG: ${prediction.trendPrediction} (${prediction.confidence}%)
 
-GIÁ:
-- ${isExpiry ? `HĐ Mới (F2M): ${activePrice?.toFixed(1) || 'N/A'} | HĐ Cũ tất toán (F1M): ${f1mPrice?.toFixed(1) || 'N/A'}` : `F1M: ${f1mPrice?.toFixed(1) || 'N/A'}`} | VN30: ${vn30PriceVal?.toFixed(1) || 'N/A'} | VNINDEX: ${vnindexVal?.toFixed(1) || 'N/A'}
-- Basis: ${basis ? `${basis.basis >= 0 ? '+' : ''}${basis.basis}đ (${basis.description})` : 'N/A'}
-
-NẾN NGÀY ${isExpiry ? '(HỢP ĐỒNG MỚI)' : ''}:
-- Pattern: ${priceAction?.candlePattern || 'N/A'}
-- Range: ${priceAction?.range || 'N/A'}đ | Body: ${priceAction?.body || 'N/A'}đ
-- Thay đổi: ${priceAction ? `${priceAction.change >= 0 ? '+' : ''}${priceAction.change}đ (${priceAction.changePct}%)` : 'N/A'}
-- Vol: ${priceAction?.volLabel || 'N/A'} (x${priceAction?.volRatio || 'N/A'})
-${priceAction?.recoverFromLow ? '- NHÚNG ĐÁY RÚT CHÂN V!' : ''}${priceAction?.failBreakout ? '- PHÁ ĐỈNH RỒI QUAY LẠI!' : ''}
-
-HỖ TRỢ / KHÁNG CỰ ĐA KHUNG (THEO GIÁ HỢP ĐỒNG MỚI):
-${srLevels.supports.map((s, i) => `  S${i + 1}: ${s.price} (${s.tf})`).join('\n') || '  Không có'}
-${srLevels.resistances.slice(0, 3).map((r, i) => `  R${i + 1}: ${r.price} (${r.tf})`).join('\n') || '  Không có'}
-${srLevels.keyLevels?.length > 0 ? `  Vùng hội tụ: ${srLevels.keyLevels.map(k => `${k.price.toFixed(1)} (${k.tfs.join('+')})`).join(', ')}` : ''}
-
-DÒNG TIỀN THÔNG MINH QUA ĐÊM (SMART MONEY = KHỐI NGOẠI + TỰ DOANH):
-- ${smartMoney?.smartMoneyDesc || 'N/A'}
-${isExpiry ? `- Vị thế lũy kế HĐ Mới: Khối ngoại: ${smartMoney?.cumNN?.toLocaleString()} HĐ | Tự doanh: ${smartMoney?.cumTD?.toLocaleString()} HĐ | Đám đông đối ứng: ${smartMoney?.cumCrowd?.toLocaleString()} HĐ` : `- Hợp lực Smart Money (NN + TD): ${smartMoney?.smartMoneyNet >= 0 ? '+' : ''}${smartMoney?.smartMoneyNet?.toLocaleString() || '0'} HĐ (Tỷ trọng: ${smartMoney?.smartMoneyPct || '0'}%) | Trạng thái: ${smartMoney?.synergyLabel || 'N/A'}
-- Khối ngoại (NN): Mua ${smartMoney?.nnBuy?.toLocaleString() || '0'} | Bán ${smartMoney?.nnSell?.toLocaleString() || '0'} | Net: ${smartMoney?.nnNet >= 0 ? '+' : ''}${smartMoney?.nnNet?.toLocaleString() || '0'} HĐ (Tỷ trọng: ${smartMoney?.foreignPct || '0'}%)
-- Tự doanh (TD): Net ${smartMoney?.effectiveTD >= 0 ? '+' : ''}${smartMoney?.effectiveTD?.toLocaleString() || '0'} HĐ ${smartMoney?.isTDEstimated ? '(ước tính)' : ''} (Tỷ trọng: ${smartMoney?.tdPct || '0'}%)
-- Đám đông (Cá nhân) đối ứng: ${smartMoney?.crowdNet >= 0 ? '+' : ''}${smartMoney?.crowdNet?.toLocaleString() || '0'} HĐ`}
-- Tổng OI: ${smartMoney?.totalOI?.toLocaleString() || 'N/A'} HĐ (${smartMoney?.oiDesc || 'N/A'}) | Vol: ${smartMoney?.f1mVol?.toLocaleString() || 'N/A'} HĐ
-
-PREDICTION ENGINE: ${prediction.trendPrediction} (Score: ${prediction.score}, Tin cậy: ${prediction.confidence}%)
-Factors: ${prediction.factors.join('; ')}
-
-YÊU CẦU PHÂN TÍCH NHƯ SENIOR TRADER:
-1. ĐỌC HÀNH VI GIÁ từ khung lớn (tuần, ngày) → xác định bối cảnh xu hướng chính ${isExpiry ? 'của Hợp đồng mới' : ''}
-2. XÁC ĐỊNH S/R QUAN TRỌNG NHẤT cho ngày mai — giá nào phải canh, giá nào phải cắt lỗ
-3. PHÂN TÍCH DÒNG TIỀN THÔNG MINH: NN, Tự doanh đang ôm gì qua đêm? Đám đông đang ở chiều nào? ${isExpiry ? '(Nhớ rằng NN đang ôm Short lũy kế hợp đồng mới)' : ''}
-4. DỰ BÁO PHIÊN TIẾP THEO: GAP UP / GAP DOWN / THAM CHIẾU? Khả năng trend nào cao nhất?
-5. CHIẾN LƯỢC MỞ VỊ THẾ NGÀY MAI (HỢP ĐỒNG MỚI):
-   - ATO có nên mở vị thế không? LONG hay SHORT?
-   - Nếu gap up → chiến lược gì?
-   - Nếu gap down → chiến lược gì?
-   - Nếu tham chiếu → chờ gì?
-   - Entry / SL / TP cụ thể
-6. KỊCH BẢN NGUY HIỂM: Khi nào phải đứng ngoài hoặc cắt lỗ ngay lập tức?
-
-ĐỊNH DẠNG HTML Telegram (<b>, <i>, bullet points). Viết ngắn gọn, dứt khoát, không ba phải. TỐI ĐA 1500 ký tự.`;
+YÊU CẦU (ngắn gọn tối đa, chỉ nêu số liệu, mốc giá và kịch bản hành động, KHÔNG viết văn giải thích dài dòng):
+1. S/R then chốt ngày mai
+2. Dự báo mở cửa & Xu hướng chính
+3. Kế hoạch Entry / SL / TP (Long hoặc Short)
+HTML Telegram (<b>, <i>, bullet), tối đa 800 ký tự.`;
 
   const { GoogleGenerativeAI } = require('@google/generative-ai');
 
@@ -786,47 +747,30 @@ YÊU CẦU PHÂN TÍCH NHƯ SENIOR TRADER:
     }
   }
 
-  // Fallback nếu AI không khả dụng: Rule-based Senior Trader Synthesis
+  // Fallback rule-based
   if (!aiAnalysis) {
     const s1 = srLevels.supports[0]?.price || (f1mPrice ? f1mPrice - 10 : 0);
     const r1 = srLevels.resistances[0]?.price || (f1mPrice ? f1mPrice + 10 : 0);
     const isBull = prediction.score > 0;
     const isBear = prediction.score < 0;
 
-    aiAnalysis = `<b>1. BỐI CẢNH & HÀNH VI GIÁ KHUNG LỚN:</b>\n` +
-      `• Xu hướng chủ đạo: <b>${prediction.trendPrediction}</b> (Độ tin cậy: ${prediction.confidence}%).\n` +
-      `• Nến ngày hôm nay thể hiện <i>${priceAction?.candlePattern || 'giằng co'}</i> với biên độ ${priceAction?.range || 0}đ.\n\n` +
-      `<b>2. VÙNG THEN CHỐT NGÀY MAI:</b>\n` +
-      `• Hỗ trợ trọng yếu S1: <b>${s1}</b> | Kháng cự trọng yếu R1: <b>${r1}</b>.\n` +
-      `• Vùng hội tụ đa khung: ${srLevels.keyLevels?.length > 0 ? srLevels.keyLevels.map(k => k.price.toFixed(1)).join(', ') : 'Theo dõi phản ứng tại S1/R1'}.\n\n` +
-      `<b>3. DÒNG TIỀN QUA ĐÊM (SMART MONEY = NN + TỰ DOANH):</b>\n` +
-      `• Hợp lực Smart Money: <b>${smartMoney?.smartMoneyNet >= 0 ? '+' : ''}${smartMoney?.smartMoneyNet?.toLocaleString() || 0} HĐ</b> (Tỷ trọng: <b>${smartMoney?.smartMoneyPct || 0}%</b>).\n` +
-      `  └ Khối ngoại (NN): <b>${smartMoney?.nnNet >= 0 ? '+' : ''}${smartMoney?.nnNet?.toLocaleString() || 0} HĐ</b> (Tỷ trọng: <b>${smartMoney?.foreignPct || 0}%</b>)\n` +
-      `  └ Tự doanh (TD): <b>${smartMoney?.effectiveTD >= 0 ? '+' : ''}${smartMoney?.effectiveTD?.toLocaleString() || 0} HĐ</b> ${smartMoney?.isTDEstimated ? '<i>(ước tính)</i>' : ''} (Tỷ trọng: <b>${smartMoney?.tdPct || 0}%</b>)\n` +
-      `• Trạng thái dòng tiền lớn: <b>${smartMoney?.synergyLabel || 'Cân bằng'}</b>.\n\n` +
-      `<b>4. CHIẾN LƯỢC MỞ VỊ THẾ PHIÊN MAI:</b>\n` +
-      `• <b>Dự báo mở phiên:</b> ${prediction.gapPrediction}\n` +
+    aiAnalysis = `• <b>Xu hướng:</b> ${prediction.trendPrediction} (${prediction.confidence}%) | ${prediction.gapPrediction}\n` +
+      `• <b>Mốc chính:</b> S1 <b>${s1}</b> | R1 <b>${r1}</b>\n` +
+      `• <b>Dòng tiền:</b> NN <b>${smartMoney?.nnNet >= 0 ? '+' : ''}${smartMoney?.nnNet?.toLocaleString() || 0} HĐ</b> | TD <b>${smartMoney?.effectiveTD >= 0 ? '+' : ''}${smartMoney?.effectiveTD?.toLocaleString() || 0} HĐ</b> | Hợp lực <b>${smartMoney?.smartMoneyNet >= 0 ? '+' : ''}${smartMoney?.smartMoneyNet?.toLocaleString() || 0} HĐ</b>\n` +
       (isBull
-        ? `• <b>Kịch bản ưu tiên (LONG):</b> Canh nhịp chỉnh test lại vùng hỗ trợ <b>${s1}</b> hoặc khi vượt dứt khoát <b>${r1}</b> với vol lớn. Entry: ${s1} - ${s1 + 2}đ. Cắt lỗ (SL): ${s1 - 3.5}đ. Chốt lời (TP): ${r1} (+8~12đ).\n`
+        ? `• <b>Kịch bản LONG:</b> Quanh <b>${s1}–${s1 + 2}</b> hoặc vượt <b>${r1}</b> | SL: <b>${s1 - 3.5}</b> | TP: <b>${r1}</b>`
         : isBear
-        ? `• <b>Kịch bản ưu tiên (SHORT):</b> Canh hồi lên vùng kháng cự <b>${r1}</b> suy yếu hoặc thủng hỗ trợ <b>${s1}</b>. Entry: ${r1} - ${r1 - 2}đ. Cắt lỗ (SL): ${r1 + 3.5}đ. Chốt lời (TP): ${s1} (+8~12đ).\n`
-        : `• <b>Kịch bản Sideway:</b> Không mở vị thế ATO. Chờ giá tiệm cận biên S1 (<b>${s1}</b>) đánh Long hồi ngắn hoặc R1 (<b>${r1}</b>) đánh Short pullback. SL tối đa 3đ.\n`) +
-      `\n<b>5. KỊCH BẢN NGUY HIỂM & QUẢN TRỊ:</b>\n` +
-      `• Tuyệt đối KHÔNG đu lệnh khi ATO gap quá 6 điểm; chờ ít nhất 9h15 để nến 15m đầu tiên xác nhận hướng.`;
+        ? `• <b>Kịch bản SHORT:</b> Quanh <b>${r1}–${r1 - 2}</b> hoặc thủng <b>${s1}</b> | SL: <b>${r1 + 3.5}</b> | TP: <b>${s1}</b>`
+        : `• <b>Sideway:</b> Canh biên S1 <b>${s1}</b> – R1 <b>${r1}</b> | SL 3đ`);
   }
 
   // ─── BUILD FINAL MESSAGE ──────────────────────────
   let msg = isExpiry
-    ? `🌙 <b>CHIẾN LƯỢC HỢP ĐỒNG MỚI (F2 ➔ F1) — 19h50</b>\n`
-    : `🌙 <b>CHIẾN LƯỢC PHIÊN TIẾP THEO — 19h50</b>\n`;
-  msg += `🕐 <i>${dataFetcher.vnNow()}</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+    ? `🌙 <b>KẾ HOẠCH PHIÊN MAI (F2 ➔ F1) — 19h50</b> (${dataFetcher.vnNow()})\n`
+    : `🌙 <b>KẾ HOẠCH PHIÊN MAI — 19h50</b> (${dataFetcher.vnNow()})\n`;
+  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
   msg += dataSection;
-  msg += `\n━━━━━━━━━━━━━━━━━━━━━━\n\n`;
-  msg += `🤖 <b>PHÂN TÍCH AI SENIOR TRADER:</b>\n\n`;
-  msg += aiAnalysis;
-  msg += `\n\n━━━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🌙 Evening Plan Engine v7.0 | VN Stock Bot</i>`;
+  msg += `\n🤖 <b>TỔNG HỢP:</b>\n${aiAnalysis}`;
 
   return msg;
 }

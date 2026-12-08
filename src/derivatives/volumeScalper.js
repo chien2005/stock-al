@@ -1427,22 +1427,14 @@ async function checkSwingHighStructure(candle, allCandles) {
       if (diff <= -0.5 && now - _state.lastSwingAlertTime > SWING_COOLDOWN_MS) {
         // Đỉnh sau THẤP HƠN đỉnh trước (Lower High)
         _state.lastSwingAlertTime = now;
-        let msg = `📉 <b>[CẤU TRÚC THỊ TRƯỜNG] ĐỈNH SAU THẤP HƠN ĐỈNH TRƯỚC (Lower High)</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | F1M: <b>${candle.close.toFixed(1)}</b>\n`;
-        msg += `⛰️ Đỉnh mới: <b>${newPeak.high.toFixed(1)}</b> (${newPeak.time}) < Đỉnh cũ: <b>${_state.lastConfirmedPeak.high.toFixed(1)}</b> (${_state.lastConfirmedPeak.time}) [${diff.toFixed(1)}đ]\n\n`;
-        msg += `💡 <i>Phe Bán đang ép đỉnh thấp dần. Cân nhắc chốt LONG / Đứng ngoài / Tìm điểm SHORT!</i>\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        let msg = `📉 <b>[LOWER HIGH] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• Đỉnh mới <b>${newPeak.high.toFixed(1)}</b> (${newPeak.time}) &lt; Đỉnh cũ <b>${_state.lastConfirmedPeak.high.toFixed(1)}</b> (${_state.lastConfirmedPeak.time}) [${diff.toFixed(1)}đ]`;
         await sendDerivativesMessage(msg);
       } else if (diff >= 0.5 && _state.position === 'LONG' && now - _state.lastSwingAlertTime > SWING_COOLDOWN_MS) {
         // Đỉnh sau CAO HƠN đỉnh trước (Higher High) -> GIỮ LONG
         _state.lastSwingAlertTime = now;
-        let msg = `📈 <b>[CẤU TRÚC THỊ TRƯỜNG] ĐỈNH SAU CAO HƠN ĐỈNH TRƯỚC (Higher High)</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | F1M: <b>${candle.close.toFixed(1)}</b>\n`;
-        msg += `⛰️ Đỉnh mới: <b>${newPeak.high.toFixed(1)}</b> (${newPeak.time}) > Đỉnh cũ: <b>${_state.lastConfirmedPeak.high.toFixed(1)}</b> (${_state.lastConfirmedPeak.time}) [+${diff.toFixed(1)}đ]\n\n`;
-        msg += `💡 <i>Cấu trúc Uptrend tiếp diễn vững chắc → <b>TIẾP TỤC GIỮ VỊ THẾ LONG!</b></i>\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        let msg = `📈 <b>[HIGHER HIGH] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• Đỉnh mới <b>${newPeak.high.toFixed(1)}</b> (${newPeak.time}) &gt; Đỉnh cũ <b>${_state.lastConfirmedPeak.high.toFixed(1)}</b> (${_state.lastConfirmedPeak.time}) [+${diff.toFixed(1)}đ]`;
         await sendDerivativesMessage(msg);
       }
     }
@@ -1469,22 +1461,14 @@ async function checkSwingLowStructure(candle, allCandles) {
       if (diff <= -0.5 && _state.position === 'SHORT' && now - (_state.lastSwingLowAlertTime || 0) > SWING_COOLDOWN_MS) {
         // Đáy sau THẤP HƠN đáy trước (Lower Low) -> TIẾP TỤC GIỮ SHORT
         _state.lastSwingLowAlertTime = now;
-        let msg = `📉 <b>[CẤU TRÚC THỊ TRƯỜNG] ĐÁY SAU THẤP HƠN ĐÁY TRƯỚC (Lower Low)</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | F1M: <b>${candle.close.toFixed(1)}</b>\n`;
-        msg += `🌊 Đáy mới: <b>${newTrough.low.toFixed(1)}</b> (${newTrough.time}) < Đáy cũ: <b>${_state.lastConfirmedTrough.low.toFixed(1)}</b> (${_state.lastConfirmedTrough.time}) [${diff.toFixed(1)}đ]\n\n`;
-        msg += `💡 <i>Cấu trúc Downtrend tiếp diễn vững chắc → <b>TIẾP TỤC GIỮ VỊ THẾ SHORT!</b></i>\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        let msg = `📉 <b>[LOWER LOW] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• Đáy mới <b>${newTrough.low.toFixed(1)}</b> (${newTrough.time}) &lt; Đáy cũ <b>${_state.lastConfirmedTrough.low.toFixed(1)}</b> (${_state.lastConfirmedTrough.time}) [${diff.toFixed(1)}đ]`;
         await sendDerivativesMessage(msg);
       } else if (diff >= 0.5 && now - (_state.lastSwingLowAlertTime || 0) > SWING_COOLDOWN_MS) {
         // Đáy sau CAO HƠN đáy trước (Higher Low) -> Cảnh báo đảo chiều / Phe Mua nâng đáy
         _state.lastSwingLowAlertTime = now;
-        let msg = `📈 <b>[CẤU TRÚC THỊ TRƯỜNG] ĐÁY SAU CAO HƠN ĐÁY TRƯỚC (Higher Low)</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | F1M: <b>${candle.close.toFixed(1)}</b>\n`;
-        msg += `🌊 Đáy mới: <b>${newTrough.low.toFixed(1)}</b> (${newTrough.time}) > Đáy cũ: <b>${_state.lastConfirmedTrough.low.toFixed(1)}</b> (${_state.lastConfirmedTrough.time}) [+${diff.toFixed(1)}đ]\n\n`;
-        msg += `💡 <i>Phe Mua đang nâng đáy dần. Cân nhắc chốt SHORT / Đứng ngoài / Tìm điểm LONG!</i>\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        let msg = `📈 <b>[HIGHER LOW] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• Đáy mới <b>${newTrough.low.toFixed(1)}</b> (${newTrough.time}) &gt; Đáy cũ <b>${_state.lastConfirmedTrough.low.toFixed(1)}</b> (${_state.lastConfirmedTrough.time}) [+${diff.toFixed(1)}đ]`;
         await sendDerivativesMessage(msg);
       }
     }
@@ -1515,13 +1499,9 @@ async function checkMACrossover(allCandles, indicators, oiData) {
       const crossedAbove = prevClose <= indicators.ma50 && latestClose > indicators.ma50;
       const crossedBelow = prevClose >= indicators.ma50 && latestClose < indicators.ma50;
       if (crossedAbove || crossedBelow) {
-        const crossDir = crossedAbove ? '📈 Vượt lên' : '📉 Phá xuống';
-        let msg = `📊 <b>3 CÂY ${direction} LIÊN TIẾP — ${crossDir} MA50</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | Avg Vol: ${Math.round(avgVol).toLocaleString()} HĐ\n`;
-        msg += `💹 F1M: <b>${latestClose.toFixed(1)}</b> | MA50: ${indicators.ma50.toFixed(1)}\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `💡 <i>Cân nhắc ${crossedAbove ? 'LONG' : 'SHORT'} / Đứng ngoài / Chốt lời</i>\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        const crossDir = crossedAbove ? '📈 Cắt lên' : '📉 Cắt xuống';
+        let msg = `📊 <b>[3 NẾN ${direction} — ${crossDir} MA50]</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• F1M: <b>${latestClose.toFixed(1)}</b> | MA50: <b>${indicators.ma50.toFixed(1)}</b> | Avg Vol: <b>${Math.round(avgVol).toLocaleString()} HĐ</b>`;
         await sendDerivativesMessage(msg);
         _state.lastMA50AlertTime = now;
       }
@@ -1535,13 +1515,9 @@ async function checkMACrossover(allCandles, indicators, oiData) {
       const crossedAbove = prevClose <= indicators.ma20 && latestClose > indicators.ma20;
       const crossedBelow = prevClose >= indicators.ma20 && latestClose < indicators.ma20;
       if (crossedAbove || crossedBelow) {
-        const crossDir = crossedAbove ? '📈 Vượt lên' : '📉 Phá xuống';
-        let msg = `📊 <b>3 CÂY ${direction} LIÊN TIẾP — ${crossDir} MA20</b>\n`;
-        msg += `🕐 ${getVnTimeHHMMSS()} | Avg Vol: ${Math.round(avgVol).toLocaleString()} HĐ\n`;
-        msg += `💹 F1M: <b>${latestClose.toFixed(1)}</b> | MA20: ${indicators.ma20.toFixed(1)}\n`;
-        msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-        msg += `💡 <i>Cân nhắc ${crossedAbove ? 'LONG' : 'SHORT'} / Đứng ngoài / Chốt lời</i>\n`;
-        msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+        const crossDir = crossedAbove ? '📈 Cắt lên' : '📉 Cắt xuống';
+        let msg = `📊 <b>[3 NẾN ${direction} — ${crossDir} MA20]</b> (${getVnTimeHHMMSS()})\n`;
+        msg += `• F1M: <b>${latestClose.toFixed(1)}</b> | MA20: <b>${indicators.ma20.toFixed(1)}</b> | Avg Vol: <b>${Math.round(avgVol).toLocaleString()} HĐ</b>`;
         await sendDerivativesMessage(msg);
         _state.lastMA20AlertTime = now;
       }
@@ -1745,87 +1721,39 @@ async function sendSignalNoti(signalType, candle, trade, indicators, oiData) {
     action = `ĐÓNG ${trade.type} @ ${trade.exitPrice.toFixed(1)} (${trade.pnl >= 0 ? '+' : ''}${trade.pnl}đ)`;
   }
 
-  let msg = `${emoji} <b>[VN30F v5.1] ${action}</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
+  let msg = `${emoji} <b>[${action}]</b> | F1M: <b>${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• Nến ${candle.time}: ${candle.isGreen ? '🟢' : '🔴'} Vol <b>${candle.volume.toLocaleString()} HĐ</b> | O:${candle.open.toFixed(1)} C:${candle.close.toFixed(1)} | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n`;
 
-  // Nến trigger
-  msg += `📊 <b>Nến ${candle.time}:</b>\n`;
-  msg += `   ${candle.isGreen ? '🟢' : '🔴'} Vol: <b>${candle.volume.toLocaleString()} HĐ</b> | O:${candle.open.toFixed(1)} C:${candle.close.toFixed(1)}\n`;
-  msg += `   Body: ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n\n`;
-
-  // OI & Thanh khoản
   const oiBlock = buildOIBlock(oiData);
-  if (oiBlock) {
-    msg += `💰 <b>Thanh khoản:</b>\n   ${oiBlock}\n\n`;
-  }
+  if (oiBlock) msg += `• ${oiBlock.replace(/\n\s+/g, ' | ')}\n`;
 
-  // Indicators
-  msg += `📈 <b>Chỉ báo:</b>\n   ${buildIndicatorBlock(indicators)}\n\n`;
-
-  // Xác nhận Xung Lực Đồng Thuận MACD + RSI
-  if (indicators && indicators.macdAnalysis && indicators.rsiAnalysis) {
-    const isLongConf = indicators.macdAnalysis.isSlopeUp && indicators.rsiAnalysis.isSlopeUp;
-    const isShortConf = !indicators.macdAnalysis.isSlopeUp && !indicators.rsiAnalysis.isSlopeUp;
-    if (_state.position === 'LONG') {
-      msg += `🎯 <b>Xác nhận Xung Lực:</b> ${isLongConf ? '✅ MACD & RSI đều hướng lên dốc mạnh → Ủng hộ LONG vững chắc' : '⚠️ Xung lực có dấu hiệu phân hóa, quan sát chặt chẽ'}\n\n`;
-    } else if (_state.position === 'SHORT') {
-      msg += `🎯 <b>Xác nhận Xung Lực:</b> ${isShortConf ? '✅ MACD & RSI đều cắm đầu dốc xuống → Ủng hộ SHORT vững chắc' : '⚠️ Xung lực có dấu hiệu phân hóa, quan sát chặt chẽ'}\n\n`;
-    }
-  }
-
-  // Vị thế
-  msg += `📋 <b>Vị thế:</b> ${buildPositionBlock()}\n`;
-
-  // Lý do exit
-  if (trade && trade.reason) {
-    msg += `\n💡 <b>Lý do:</b> ${trade.reason}\n`;
-  }
-
-  // Day PnL
+  msg += `• ${buildIndicatorBlock(indicators).replace(/\n\s+/g, ' | ')}\n`;
+  msg += `• Vị thế: ${buildPositionBlock().replace(/\n\s+/g, ' | ')}`;
+  if (trade?.reason) msg += `\n• Lý do: ${trade.reason}`;
   const dayPnl = buildDayPnL();
-  if (dayPnl) {
-    msg += `\n${dayPnl}\n`;
-  }
-
-  msg += `\n━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.1 | VN Stock Bot</i>`;
+  if (dayPnl) msg += `\n${dayPnl}`;
 
   await sendDerivativesMessage(msg);
 }
 
 async function sendFomoWarning(candle, indicators, oiData) {
-  let msg = `⛔ <b>[VN30F v5.1] CẤM FOMO — Vol ${candle.volume.toLocaleString()} HĐ</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến ${candle.time}) | ${candle.isGreen ? '🟢 XANH' : '🔴 ĐỎ'} | F1M: <b>${candle.close.toFixed(1)}</b>\n`;
-  msg += `   Body: ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n\n`;
-  msg += `💡 <i>Vol > ${VOL_FOMO.toLocaleString()} HĐ → Tuyệt đối KHÔNG vào lệnh FOMO!</i>\n\n`;
-  msg += `📈 <b>Chỉ báo:</b>\n   ${buildIndicatorBlock(indicators)}\n\n`;
-  msg += `📋 Vị thế: ${buildPositionBlock()}\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.1</i>`;
+  let msg = `⛔ <b>[VOL ĐỘT BIẾN] Nến ${candle.time}</b> | F1M: <b>${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• ${candle.isGreen ? '🟢' : '🔴'} Vol: <b>${candle.volume.toLocaleString()} HĐ</b> | Body ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n`;
+  msg += `• ${buildIndicatorBlock(indicators).replace(/\n\s+/g, ' | ')}\n`;
+  msg += `• Vị thế: ${buildPositionBlock().replace(/\n\s+/g, ' | ')}`;
   await sendDerivativesMessage(msg);
 }
 
-// (Đã tạm xóa bỏ các hàm cảnh báo bẫy dụ biến động 1-2đ để tránh spam notification)
-
 async function sendBBBlockWarning(candle, indicators, oiData, blockedDir) {
   const bb = indicators ? indicators.bb : null;
-  let msg = `🚧 <b>[VN30F v5.1] BOLLINGER CHẶN ${blockedDir}</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến ${candle.time}) | Vol: ${candle.volume.toLocaleString()} HĐ | F1M: ${candle.close.toFixed(1)}\n`;
-  if (bb) msg += `   BB Upper: ${bb.upper} | BB Lower: ${bb.lower}\n\n`;
-  msg += `📈 <b>Chỉ báo:</b>\n   ${buildIndicatorBlock(indicators)}\n\n`;
-  msg += `💡 <i>Giá ${blockedDir === 'LONG' ? 'trên đỉnh BB → Cấm đuổi LONG' : 'dưới đáy BB → Cấm đuổi SHORT'}!</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.1</i>`;
+  let msg = `🚧 <b>[CHẶN ${blockedDir} — BB] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• Nến ${candle.time} | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>${bb ? ` | BB ↑${bb.upper} / ↓${bb.lower}` : ''}`;
   await sendDerivativesMessage(msg);
 }
 
 async function sendMA9_26BlockWarning(candle, indicators, oiData, blockedDir) {
-  let msg = `⚠️ <b>[VN30F v5.1] MA9/26 CHẶN ${blockedDir}</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-  msg += `📈 <b>Chỉ báo:</b>\n   ${buildIndicatorBlock(indicators)}\n\n`;
-  msg += `💡 <i>Tín hiệu ${blockedDir} ngược cấu trúc MA9 & MA26 → Cấm đuổi lệnh!</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.1</i>`;
+  let msg = `⚠️ <b>[CHẶN ${blockedDir} — MA9/26] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• ${buildIndicatorBlock(indicators).replace(/\n\s+/g, ' | ')}`;
   await sendDerivativesMessage(msg);
 }
 
@@ -1843,22 +1771,9 @@ async function sendFlashCrashWarning(currentPrice, dropPts, dropWindow, fromPric
 }
 
 async function sendTripleTopWarning(candle, tripleTop, indicators, oiData) {
-  let msg = `⚠️ <b>[VN30F v6.0] CẢNH BÁO: VƯỢT ĐỈNH 3 LẦN THẤT BẠI (TRIPLE TOP FAKEOUT)</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-
-  msg += `⛰️ <b>Vùng Kháng Cự 3 Đỉnh:</b>\n`;
-  msg += `   • Đỉnh 1: <b>${tripleTop.p1.high.toFixed(1)}</b> (${tripleTop.p1.time})\n`;
-  msg += `   • Đỉnh 2: <b>${tripleTop.p2.high.toFixed(1)}</b> (${tripleTop.p2.time})\n`;
-  msg += `   • Đỉnh 3: <b>${candle.high.toFixed(1)}</b> (${candle.time}) → Rút râu trên ↑<b>${candle.upperWick}đ</b> tụt về ${candle.close.toFixed(1)}\n\n`;
-
-  msg += `📈 <b>Chỉ báo:</b>\n   ${buildIndicatorBlock(indicators)}\n\n`;
-
-  msg += `💡 <b>Nhận định:</b> Lái kéo fakeout dụ Long đỉnh rồi xả!\n`;
-  msg += `👉 <b>ĐANG CẦM LONG:</b> Đã đóng / Chốt lời ngay lập tức!\n`;
-  msg += `👉 <b>TUYỆT ĐỐI CẤM FOMO LONG ĐỈNH!</b>\n`;
-  msg += `👉 Cân nhắc mở SHORT khi xác nhận gãy lại vùng đỉnh ${tripleTop.resistanceLevel.toFixed(1)}.\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 VN30F v6.0 | Senior Trader AI Agent</i>`;
+  let msg = `⚠️ <b>[TRIPLE TOP FAKEOUT] F1M: ${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• Đ1: <b>${tripleTop.p1.high.toFixed(1)}</b> (${tripleTop.p1.time}) | Đ2: <b>${tripleTop.p2.high.toFixed(1)}</b> (${tripleTop.p2.time}) | Đ3: <b>${candle.high.toFixed(1)}</b> (Râu ↑${candle.upperWick}đ)\n`;
+  msg += `• Mốc cản: <b>${tripleTop.resistanceLevel.toFixed(1)}</b> | ${buildIndicatorBlock(indicators)}`;
   await sendDerivativesMessage(msg);
 }
 
@@ -1884,121 +1799,32 @@ function build5mIndicatorBlock(indicators) {
 // ─── 5-MINUTE NOTIFICATION FUNCTIONS ─────────────────────────
 async function send5mBreakoutSignal(candle, dir, indicators, oiData, plan) {
   const isLong = dir === 'LONG';
-  let msg = `🚀 <b>[VN30F 5M] BÙNG NỔ XU HƯỚNG — 1 CÂY ${dir} (115-145% MA)</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến 5M ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-
-  // Khối Volume 5M
-  msg += `📊 <b>Khối Lượng 5M Bùng Nổ Chuẩn Form:</b>\n`;
-  msg += `   ${isLong ? '🟢' : '🔴'} Volume: <b>${candle.volume.toLocaleString()} HĐ</b> (<b>${(indicators.volRatioAvg * 100).toFixed(0)}% MA Vol</b>)\n`;
-  msg += `   MA20 Vol: ${Math.round(indicators.ma20Vol).toLocaleString()} | MA50 Vol: ${Math.round(indicators.ma50Vol).toLocaleString()} | Khoảng chuẩn: <b>115% - 145%</b>\n`;
-  msg += `   Body: ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n\n`;
-
-  // Cấu trúc giá & MA
-  msg += `💹 <b>Cấu Trúc Giá 5M:</b>\n`;
-  msg += `   Giá ${candle.close.toFixed(1)} <b>${isLong ? '> MA20 & MA50 (Đồng thuận Uptrend 🟢)' : '< MA20 & MA50 (Đồng thuận Downtrend 🔴)'}</b>\n`;
-  msg += `   ${build5mIndicatorBlock(indicators)}\n\n`;
-
-  // Thanh khoản & Dòng tiền
+  let msg = `🚀 <b>[5M BREAKOUT] ${dir}</b> | F1M: <b>${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• Nến 5M ${candle.time}: ${isLong ? '🟢' : '🔴'} Vol <b>${candle.volume.toLocaleString()} HĐ</b> (${(indicators.volRatioAvg * 100).toFixed(0)}% MA) | ${isLong ? '> MA20 & MA50' : '< MA20 & MA50'}\n`;
+  msg += `• Entry: <b>${plan.entry.toFixed(1)}</b> | SL: <b>${plan.sl.toFixed(1)}</b> | TP1: <b>${plan.tp1.toFixed(1)}</b> | TP2: <b>${plan.tp2.toFixed(1)}</b>`;
   const oiBlock = buildOIBlock(oiData);
-  if (oiBlock) {
-    msg += `💰 <b>Thanh khoản:</b>\n   ${oiBlock}\n\n`;
-  }
-
-  // Kế hoạch giao dịch
-  msg += `🎯 <b>CHIẾN LƯỢC GIAO DỊCH 5M:</b>\n`;
-  msg += `   👉 <b>Hành động:</b> Mở / Giữ <b>${dir} @ ${plan.entry.toFixed(1)}</b>\n`;
-  msg += `   🎯 <b>TP1 (Chốt 50%):</b> <b>${plan.tp1.toFixed(1)}</b> (+${plan.targetPnl1.toFixed(1)}đ)\n`;
-  msg += `   🎯 <b>TP2 (Gồng Sóng):</b> <b>${plan.tp2.toFixed(1)}</b> (+${plan.targetPnl2.toFixed(1)}đ)\n`;
-  msg += `   🛑 <b>Cắt lỗ (SL):</b> ${plan.sl.toFixed(1)} (-${Math.abs(plan.entry - plan.sl).toFixed(1)}đ)\n`;
-  msg += `   💡 <i>Khung 5M lọc sạch nhiễu vi mô 1M → Tự tin gồng trọn target TP1 & TP2!</i>\n`;
-
-  msg += `\n━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.2 | VN Stock Bot</i>`;
-
+  if (oiBlock) msg += `\n• ${oiBlock.replace(/\n\s+/g, ' | ')}`;
   await sendDerivativesMessage(msg);
 }
 
 async function send5mContinuationSignal(candle, prevCandle, dir, indicators, oiData, ratios) {
-  let msg = `🌊 <b>[VN30F 5M] SÓNG ĐẨY BỀN BỈ — 2 CÂY ${dir} LIÊN TIẾP (90-110% MA)</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến 5M ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-
-  msg += `📊 <b>Dòng Tiền Cá Mập Giữ Nhịp Đều Đặn:</b>\n`;
-  msg += `   • Cây 1 (${prevCandle.time}): <b>${prevCandle.volume.toLocaleString()} HĐ</b> (${(ratios.prevRatio * 100).toFixed(0)}% MA Vol)\n`;
-  msg += `   • Cây 2 (${candle.time}): <b>${candle.volume.toLocaleString()} HĐ</b> (${(ratios.volRatioAvg * 100).toFixed(0)}% MA Vol)\n`;
-  msg += `   MA20 Vol: ${Math.round(indicators.ma20Vol).toLocaleString()} | MA50 Vol: ${Math.round(indicators.ma50Vol).toLocaleString()} (Chuẩn nhịp: 90% - 110%)\n\n`;
-
-  msg += `📈 <b>Chỉ báo Kỹ Thuật 5M:</b>\n`;
-  msg += `   ${build5mIndicatorBlock(indicators)}\n\n`;
-
-  const oiBlock = buildOIBlock(oiData);
-  if (oiBlock) {
-    msg += `💰 <b>Thanh khoản:</b>\n   ${oiBlock}\n\n`;
-  }
-
-  msg += `🛡️ <b>HÀNH ĐỘNG KHUYẾN NGHỊ:</b>\n`;
-  msg += `   ✅ 2 cây cùng chiều giữ vol đều đặn → Không có áp lực xả cản trở!\n`;
-  msg += `   👉 <b>TIẾP TỤC GỒNG VỊ THẾ ${dir}</b> ăn trọn mục tiêu <b>TP1 (+4-6đ)</b> và <b>TP2 (+8-12đ)</b>!\n`;
-  if (_state.position === 'NONE') {
-    msg += `   👉 Có thể cân nhắc mở vị thế thuận sóng ${dir} theo nhịp đẩy bền bỉ.\n`;
-  }
-
-  msg += `\n━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.2 | VN Stock Bot</i>`;
-
+  let msg = `🌊 <b>[5M ĐẨY SÓNG] 2 NẾN ${dir}</b> | F1M: <b>${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• N1 (${prevCandle.time}): <b>${prevCandle.volume.toLocaleString()} HĐ</b> (${(ratios.prevRatio * 100).toFixed(0)}% MA) | N2 (${candle.time}): <b>${candle.volume.toLocaleString()} HĐ</b> (${(ratios.volRatioAvg * 100).toFixed(0)}% MA)\n`;
+  msg += `• ${build5mIndicatorBlock(indicators).replace(/\n\s+/g, ' | ')}`;
   await sendDerivativesMessage(msg);
 }
 
 async function send5mClimaxWarning(candle, dir, indicators, oiData) {
   const isGreen = candle.isGreen;
-  let msg = `🚨🚨🚨 <b>[VN30F 5M] CẢNH BÁO CAO TRÀO / CLIMAX — NỔ VOL ${candle.volume.toLocaleString()} HĐ (>190% MA)</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến 5M ${candle.time}) | ${isGreen ? '🟢 XANH' : '🔴 ĐỎ'} | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-
-  msg += `⚡ <b>KHỐI LƯỢNG CAO TRÀO ĐỘT BIẾN:</b>\n`;
-  msg += `   • Volume 5M: <b>${candle.volume.toLocaleString()} HĐ</b>\n`;
-  msg += `   • Tỷ lệ: <b>${(indicators.volRatioAvg * 100).toFixed(0)}% MA Vol</b> (Vượt ngưỡng đỏ > 190%!)\n`;
-  msg += `   • MA20 Vol: ${Math.round(indicators.ma20Vol).toLocaleString()} | MA50 Vol: ${Math.round(indicators.ma50Vol).toLocaleString()}\n`;
-  msg += `   • Thân: ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n\n`;
-
-  msg += `⚠️ <b>BẢN CHẤT DÒNG TIỀN:</b>\n`;
-  if (isGreen) {
-    msg += `   🔥 <b>ĐÂY LÀ LÚC TAY TO CHỐT LỜI TRÊN ĐỈNH + ĐÁM ĐÔNG FOMO MUA ĐUỔI CAO TRÀO!</b>\n\n`;
-  } else {
-    msg += `   ⚡ <b>ĐÂY LÀ LÚC TAY TO HẤP THỤ GOM HÀNG ĐÁY + ĐÁM ĐÔNG BÁN THÁO HOẢNG LOẠN!</b>\n\n`;
-  }
-
-  msg += `🛑 <b>QUY TẮC SỐNG CÒN (TUYỆT ĐỐI TUÂN THỦ):</b>\n`;
-  msg += `   ⛔ <b>CẤM TUYỆT ĐỐI ĐU BÁM HOẶC BỒI THÊM VỊ THẾ VÀO CÂY NÀY!</b>\n`;
-  msg += `   👉 <b>ĐANG CẦM LỆNH CÙNG CHIỀU:</b> Đã kích hoạt chốt lời bảo toàn lợi nhuận tối đa!\n`;
-  msg += `   👉 <b>ĐỨNG NGOÀI QUAN SÁT:</b> Không fomo đỉnh, không bắt dao rơi đáy!\n\n`;
-
-  msg += `📈 <b>Chỉ báo Kỹ Thuật 5M:</b>\n`;
-  msg += `   ${build5mIndicatorBlock(indicators)}\n`;
-
-  msg += `\n━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.2 | VN Stock Bot</i>`;
-
+  let msg = `🔥 <b>[5M CLIMAX] ${isGreen ? 'ĐỈNH MUA 🟢' : 'ĐÁY BÁN 🔴'} — Vol ${candle.volume.toLocaleString()} HĐ</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• F1M: <b>${candle.close.toFixed(1)}</b> | ${(indicators.volRatioAvg * 100).toFixed(0)}% MA | Thân ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ`;
   await sendDerivativesMessage(msg);
 }
 
 async function send5mOppositeExit(candle, closedPos, trade, indicators, oiData) {
   const isGreen = candle.isGreen;
-  let msg = `⚠️ <b>[VN30F 5M] ĐÓNG VỊ THẾ — CÂY ĐỐI ỨNG 5M NỔ VOL ${candle.volume.toLocaleString()} HĐ</b>\n`;
-  msg += `🕐 <b>${getVnTimeHHMMSS()}</b> (Nến 5M ${candle.time}) | F1M: <b>${candle.close.toFixed(1)}</b>\n\n`;
-
-  msg += `📊 <b>Chi Tiết Nến Đối Ứng 5M:</b>\n`;
-  msg += `   ${isGreen ? '🟢 XANH' : '🔴 ĐỎ'} Vol: <b>${candle.volume.toLocaleString()} HĐ</b> (<b>${(indicators.volRatioAvg * 100).toFixed(0)}% MA Vol</b>)\n`;
-  msg += `   Body: ${candle.body}đ | Râu ↑${candle.upperWick}đ ↓${candle.lowerWick}đ\n\n`;
-
-  msg += `📋 <b>Xử Lý Vị Thế:</b>\n`;
-  msg += `   🛑 <b>ĐÃ ĐÓNG VỊ THẾ ${closedPos} @ ${candle.close.toFixed(1)}</b> (${trade.pnl >= 0 ? '+' : ''}${trade.pnl}đ)\n`;
-  msg += `   💡 <b>Lý do:</b> Xuất hiện nến 5M đối ứng nổ vol mạnh ngược chiều → Thoát vị thế ngay để bảo toàn vốn và lãi!\n\n`;
-
-  msg += `📈 <b>Chỉ báo Kỹ Thuật 5M:</b>\n`;
-  msg += `   ${build5mIndicatorBlock(indicators)}\n`;
-
-  msg += `\n━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🔮 Volume Scalper v5.2 | VN Stock Bot</i>`;
-
+  let msg = `⚠️ <b>[5M ĐÓNG ${closedPos}]</b> (${trade.pnl >= 0 ? '+' : ''}${trade.pnl}đ) | F1M: <b>${candle.close.toFixed(1)}</b> (${getVnTimeHHMMSS()})\n`;
+  msg += `• Nến đối ứng ${candle.time}: ${isGreen ? '🟢' : '🔴'} Vol <b>${candle.volume.toLocaleString()} HĐ</b> (${(indicators.volRatioAvg * 100).toFixed(0)}% MA)`;
   await sendDerivativesMessage(msg);
 }
 

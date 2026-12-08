@@ -95,13 +95,61 @@ function extractVPSOrderbook(snapshotItem) {
 }
 
 /**
- * Fetch SSI derivative matched Long/Short (active buy/sell) + optional le-table top prices.
- * Falls back gracefully to null if endpoint is unreachable or blocked.
+ * Resolve abstract chart codes like 'VN30F1M' to exchange contract symbols (e.g. '41I1GC000').
  */
-async function fetchSSIMatchedFlow(symbol) {
-  if (!symbol) return null;
+async function _resolveFuturesContractSymbol(symbol) {
+  if (!symbol || !String(symbol).toUpperCase().startsWith('VN30F')) return symbol;
+  try {
+    const { resolveActiveContracts } = require('./data/contractResolver');
+    const contracts = await resolveActiveContracts();
+    if (contracts?.resolved) {
+      if (String(symbol).toUpperCase() === 'VN30F2M' && contracts.f2m?.symbol) return contracts.f2m.symbol;
+      if (contracts.f1m?.symbol) return contracts.f1m.symbol;
+    }
+  } catch (e) { /* fallback */ }
+  return symbol;
+}
+
+function _parseSSIStockItem(item) {
+  if (!item) return null;
+  const activeBuy = parseInt(
+    item.stockBUVol ?? item.activeBuyVol ?? item.bu ?? item.buyVolume ?? item.matchedBuyVol ?? '0',
+    10
+  ) || 0;
+  const activeSell = parseInt(
+    item.stockSDVol ?? item.activeSellVol ?? item.sd ?? item.sellVolume ?? item.matchedSellVol ?? '0',
+    10
+  ) || 0;
+  const totalMatchedQty = parseInt(
+    item.nmTotalTradedQty ?? item.stockVol ?? item.matchedVol ?? item.totalTradedQty ?? '0',
+    10
+  ) || (activeBuy + activeSell);
+  const totalBidQty = parseInt(item.totalBidQty ?? '0', 10) || 0;
+  const totalAskQty = parseInt(item.totalAskQty ?? '0', 10) || 0;
+
+  if (activeBuy > 0 || activeSell > 0 || totalMatchedQty > 0 || totalBidQty > 0 || totalAskQty > 0) {
+    return {
+      longVol: activeBuy,
+      shortVol: activeSell,
+      totalVol: activeBuy + activeSell > 0 ? activeBuy + activeSell : totalMatchedQty,
+      totalMatchedQty,
+      totalBidQty,
+      totalAskQty,
+    };
+  }
+  return null;
+}
+
+/**
+ * Fetch SSI derivative matched Long/Short (active buy/sell) + optional le-table top prices.
+ * Auto-resolves VN30F1M -> contract symbol and fails over to /stock/exchange/vnf.
+ */
+async function fetchSSIMatchedFlow(symbol = 'VN30F1M') {
+  const targetSym = await _resolveFuturesContractSymbol(symbol);
   const ssiHeaders = {
     ...HEADERS,
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
     'Origin': 'https://iboard.ssi.com.vn',
     'Referer': 'https://iboard.ssi.com.vn/',
   };
@@ -110,39 +158,37 @@ async function fetchSSIMatchedFlow(symbol) {
   let lePrices = { topLongPrices: [], topShortPrices: [], leLongVol: 0, leShortVol: 0 };
 
   const [stockRes, leRes] = await Promise.all([
-    axios.get(`https://iboard-query.ssi.com.vn/stock/${encodeURIComponent(symbol)}`, {
-      headers: ssiHeaders,
-      timeout: 2500,
-    }).catch(() => null),
-    axios.get(`https://iboard-query.ssi.com.vn/le-table/stock/${encodeURIComponent(symbol)}`, {
-      headers: ssiHeaders,
-      timeout: 2500,
-    }).catch(() => null),
+    targetSym && !String(targetSym).startsWith('VN30F')
+      ? axios.get(`https://iboard-query.ssi.com.vn/stock/${encodeURIComponent(targetSym)}`, {
+          headers: ssiHeaders,
+          timeout: 4500,
+        }).catch(() => null)
+      : Promise.resolve(null),
+    targetSym && !String(targetSym).startsWith('VN30F')
+      ? axios.get(`https://iboard-query.ssi.com.vn/le-table/stock/${encodeURIComponent(targetSym)}`, {
+          headers: ssiHeaders,
+          timeout: 3500,
+        }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const stockData = stockRes?.data?.data;
-  const item = Array.isArray(stockData) ? stockData[0] : stockData;
-  if (item) {
-    const activeBuy = parseInt(
-      item.stockBUVol ?? item.activeBuyVol ?? item.bu ?? item.buyVolume ?? item.matchedBuyVol ?? '0',
-      10
-    ) || 0;
-    const activeSell = parseInt(
-      item.stockSDVol ?? item.activeSellVol ?? item.sd ?? item.sellVolume ?? item.matchedSellVol ?? '0',
-      10
-    ) || 0;
-    const totalBidQty = parseInt(item.totalBidQty ?? '0', 10) || 0;
-    const totalAskQty = parseInt(item.totalAskQty ?? '0', 10) || 0;
+  stockSummary = _parseSSIStockItem(Array.isArray(stockData) ? stockData[0] : stockData);
 
-    if (activeBuy > 0 || activeSell > 0 || totalBidQty > 0 || totalAskQty > 0) {
-      stockSummary = {
-        longVol: activeBuy,
-        shortVol: activeSell,
-        totalVol: activeBuy + activeSell,
-        totalBidQty,
-        totalAskQty,
-      };
-    }
+  // Failover: query /stock/exchange/vnf and match contract symbol (or nearest active futures by highest volume)
+  if (!stockSummary) {
+    try {
+      const vnfRes = await axios.get('https://iboard-query.ssi.com.vn/stock/exchange/vnf', {
+        headers: ssiHeaders,
+        timeout: 4500,
+      });
+      const list = Array.isArray(vnfRes?.data?.data) ? vnfRes.data.data : [];
+      if (list.length > 0) {
+        const matched = list.find((it) => it.stockSymbol === targetSym)
+          || [...list].sort((a, b) => (Number(b.nmTotalTradedQty || 0) - Number(a.nmTotalTradedQty || 0)))[0];
+        stockSummary = _parseSSIStockItem(matched);
+      }
+    } catch (e) { /* fall through */ }
   }
 
   const leData = leRes?.data?.data;
@@ -184,6 +230,7 @@ async function fetchSSIMatchedFlow(symbol) {
       longVol: stockSummary.longVol,
       shortVol: stockSummary.shortVol,
       totalVol: stockSummary.totalVol,
+      totalMatchedQty: stockSummary.totalMatchedQty,
       totalBidQty: stockSummary.totalBidQty,
       totalAskQty: stockSummary.totalAskQty,
       topLongPrices: lePrices.topLongPrices,
@@ -198,6 +245,9 @@ async function fetchSSIMatchedFlow(symbol) {
       longVol: lePrices.leLongVol,
       shortVol: lePrices.leShortVol,
       totalVol: lePrices.leLongVol + lePrices.leShortVol,
+      totalMatchedQty: stockSummary?.totalMatchedQty || (lePrices.leLongVol + lePrices.leShortVol),
+      totalBidQty: stockSummary?.totalBidQty || 0,
+      totalAskQty: stockSummary?.totalAskQty || 0,
       topLongPrices: lePrices.topLongPrices,
       topShortPrices: lePrices.topShortPrices,
       isEstimatedPrices: false,
@@ -345,26 +395,26 @@ function analyzeSSIMatchedFlow(currentFlow, timeLabel, tradingDate = null) {
   let hypothesis = '';
   if (!hasDelta) {
     if (overallDominant === 'LONG') {
-      hypothesis = `Khớp chủ động Long đang chiếm ưu thế (${longPct}% vs ${shortPct}%).`;
+      hypothesis = `Khớp Long ưu thế (${longPct}% vs ${shortPct}%)`;
     } else if (overallDominant === 'SHORT') {
-      hypothesis = `Khớp chủ động Short đang chiếm ưu thế (${shortPct}% vs ${longPct}%).`;
+      hypothesis = `Khớp Short ưu thế (${shortPct}% vs ${longPct}%)`;
     } else {
-      hypothesis = 'Cung cầu khớp lệnh đang cân bằng đầu phiên.';
+      hypothesis = `Khớp Long/Short cân bằng (${longPct}% / ${shortPct}%)`;
     }
   } else {
     const deltaDiff = deltaLong - deltaShort;
-    const minMeaningful = Math.max(50, Math.round((deltaLong + deltaShort) * 0.1));
+    const minMeaningful = Math.max(50, Math.round((deltaLong + deltaShort) * 0.08));
 
     if (overallDominant === 'SHORT' && deltaDiff > minMeaningful) {
-      hypothesis = `⚠️ Short tổng vẫn chiếm ưu thế (${shortPct}%), nhưng nhịp vừa qua Long khớp thêm ${formatContracts(deltaLong)} > Short ${formatContracts(deltaShort)} → Dấu hiệu đang sideway hấp thụ, CHƯA Short đuổi ngay; đề phòng nhịp Long hồi hoặc kéo rướn quét SL Short!`;
+      hypothesis = `Sideway hấp thụ (+${formatContracts(deltaLong)} L vs +${formatContracts(deltaShort)} S) — CHƯA Short đuổi ngay`;
     } else if (overallDominant === 'LONG' && -deltaDiff > minMeaningful) {
-      hypothesis = `⚠️ Long tổng vẫn chiếm ưu thế (${longPct}%), nhưng nhịp vừa qua Short khớp thêm ${formatContracts(deltaShort)} > Long ${formatContracts(deltaLong)} → Lực chốt lời/bán chủ động đang tăng, đề phòng nhịp chỉnh hoặc nhúng quét SL Long!`;
-    } else if (overallDominant === 'LONG' && deltaDiff > minMeaningful) {
-      hypothesis = `🟢 Đồng thuận Long: Cả tổng ngày (${longPct}%) và xung lực mới (+${formatContracts(deltaLong)} Long vs +${formatContracts(deltaShort)} Short) đều nghiêng Long.`;
-    } else if (overallDominant === 'SHORT' && -deltaDiff > minMeaningful) {
-      hypothesis = `🔴 Đồng thuận Short: Cả tổng ngày (${shortPct}%) và xung lực mới (+${formatContracts(deltaShort)} Short vs +${formatContracts(deltaLong)} Long) đều nghiêng Short.`;
+      hypothesis = `Hấp thụ cung (+${formatContracts(deltaShort)} S vs +${formatContracts(deltaLong)} L) — Chưa Long đuổi ngay`;
+    } else if (deltaLong > deltaShort) {
+      hypothesis = `Cầu chủ động tăng (+${formatContracts(deltaLong)} L vs +${formatContracts(deltaShort)} S)`;
+    } else if (deltaShort > deltaLong) {
+      hypothesis = `Cung chủ động tăng (+${formatContracts(deltaShort)} S vs +${formatContracts(deltaLong)} L)`;
     } else {
-      hypothesis = `⚖️ Độ biến thiên Long/Short (+${formatContracts(deltaLong)} / +${formatContracts(deltaShort)}) đang giằng co cân bằng → Thị trường có xu hướng sideway tích lũy.`;
+      hypothesis = `Khớp cân bằng (+${formatContracts(deltaLong)} L / +${formatContracts(deltaShort)} S)`;
     }
   }
 
@@ -433,18 +483,18 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
 
   if (hasDelta) {
     if (deltaBid > 0 && deltaAsk < 0) {
-      deltaComment = `Kê Long tăng (${formatDeltaContracts(deltaBid)}), kê Short rút bớt (${formatDeltaContracts(deltaAsk)}) → Phe Long đang chủ động kê đỡ giá.`;
+      deltaComment = `Kê Long tăng (${formatDeltaContracts(deltaBid)}), Kê Short giảm (${formatDeltaContracts(deltaAsk)})`;
     } else if (deltaAsk > 0 && deltaBid < 0) {
-      deltaComment = `Kê Short tăng (${formatDeltaContracts(deltaAsk)}), kê Long rút bớt (${formatDeltaContracts(deltaBid)}) → Áp lực kê chặn trên đang gia tăng.`;
+      deltaComment = `Kê Short tăng (${formatDeltaContracts(deltaAsk)}), Kê Long giảm (${formatDeltaContracts(deltaBid)})`;
     } else if (deltaBid > deltaAsk) {
-      deltaComment = `Tốc độ kê thêm bên Long (${formatDeltaContracts(deltaBid)}) vượt trội bên Short (${formatDeltaContracts(deltaAsk)}) → Cầu chờ đang chiếm ưu thế.`;
+      deltaComment = `Kê Long tăng nhanh hơn Short (${formatDeltaContracts(deltaBid)} vs ${formatDeltaContracts(deltaAsk)})`;
     } else if (deltaAsk > deltaBid) {
-      deltaComment = `Tốc độ kê thêm bên Short (${formatDeltaContracts(deltaAsk)}) vượt trội bên Long (${formatDeltaContracts(deltaBid)}) → Cung chặn đang chiếm ưu thế.`;
+      deltaComment = `Kê Short tăng nhanh hơn Long (${formatDeltaContracts(deltaAsk)} vs ${formatDeltaContracts(deltaBid)})`;
     } else {
-      deltaComment = `Lượng kê chờ Long/Short biến động cân bằng (${formatDeltaContracts(deltaBid)} / ${formatDeltaContracts(deltaAsk)}).`;
+      deltaComment = `Kê Long/Short cân bằng (${formatDeltaContracts(deltaBid)} / ${formatDeltaContracts(deltaAsk)})`;
     }
   } else {
-    deltaComment = `Tổng kê chờ: ${formatContracts(bidVol)} Long (${bidPct}%) vs ${formatContracts(askVol)} Short (${askPct}%).`;
+    deltaComment = `Tổng kê: ${formatContracts(bidVol)} L (${bidPct}%) / ${formatContracts(askVol)} S (${askPct}%)`;
   }
 
   return {
@@ -468,20 +518,25 @@ function analyzeVPSOrderbook(orderbook, timeLabel, tradingDate = null) {
   };
 }
 
-function formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo) {
-  if (!ssiFlowInfo && !vpsOrderbookInfo) return '';
+function formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo, extra = {}) {
+  const vpsMatchedLot = extra?.vpsMatchedLot || 0;
+  if (!ssiFlowInfo && !vpsOrderbookInfo && vpsMatchedLot <= 0) return '';
   let block = `\n📊 <b>Khớp SSI &amp; Kê VPS:</b>`;
   if (ssiFlowInfo) {
+    const srcLabel = ssiFlowInfo.source === 'INTRADAY_TICK_FLOW' ? 'SSI/Ước Khớp' : 'SSI Khớp';
     const deltaPart = ssiFlowInfo.hasDelta
-      ? ` (Δ: ${formatDeltaContracts(ssiFlowInfo.deltaLong)} L / ${formatDeltaContracts(ssiFlowInfo.deltaShort)} S)`
+      ? ` (Δ ${formatDeltaContracts(ssiFlowInfo.deltaLong)} L / ${formatDeltaContracts(ssiFlowInfo.deltaShort)} S)`
       : '';
-    block += `\n• 🔥 <b>SSI Khớp (${formatContracts(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${formatContracts(ssiFlowInfo.longVol)} Long (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${formatContracts(ssiFlowInfo.shortVol)} Short (${ssiFlowInfo.shortPct}%)</b>${deltaPart}`;
+    block += `\n• 🔥 <b>${srcLabel} (${formatContracts(ssiFlowInfo.totalVol)} HĐ):</b> 🟢 <b>${formatContracts(ssiFlowInfo.longVol)} Long (${ssiFlowInfo.longPct}%)</b> | 🔴 <b>${formatContracts(ssiFlowInfo.shortVol)} Short (${ssiFlowInfo.shortPct}%)</b>${deltaPart}`;
+  } else if (vpsMatchedLot > 0) {
+    block += `\n• 🔥 <b>KL đã khớp (VPS):</b> <b>${formatContracts(vpsMatchedLot)} HĐ</b>`;
   }
   if (vpsOrderbookInfo) {
     const deltaPart = vpsOrderbookInfo.hasDelta
-      ? ` (Δ: ${formatDeltaContracts(vpsOrderbookInfo.deltaBid)} L / ${formatDeltaContracts(vpsOrderbookInfo.deltaAsk)} S)`
+      ? ` (Δ ${formatDeltaContracts(vpsOrderbookInfo.deltaBid)} L / ${formatDeltaContracts(vpsOrderbookInfo.deltaAsk)} S)`
       : '';
-    block += `\n• 📥 <b>VPS Chờ kê (Tổng sổ lệnh):</b> 🟢 <b>${formatContracts(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${formatContracts(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>${deltaPart}`;
+    const vpsLotTag = ssiFlowInfo && vpsMatchedLot > 0 ? ` | Khớp VPS: <b>${formatContracts(vpsMatchedLot)} HĐ</b>` : '';
+    block += `\n• 📥 <b>VPS Chờ kê (Tổng sổ lệnh):</b> 🟢 <b>${formatContracts(vpsOrderbookInfo.bidVol)} Long (${vpsOrderbookInfo.bidPct}%)</b> | 🔴 <b>${formatContracts(vpsOrderbookInfo.askVol)} Short (${vpsOrderbookInfo.askPct}%)</b>${deltaPart}${vpsLotTag}`;
   }
   return block;
 }
@@ -500,15 +555,27 @@ async function getCompactFlowBlock(options = {}) {
     const mm = String(vnTime.getMinutes()).padStart(2, '0');
     const timeLabel = `${hh}:${mm}`;
 
-    const [futuresPrice, m1Data] = await Promise.all([
-      options.futuresPrice ? Promise.resolve(options.futuresPrice) : dataFetcher.fetchRealtimeFuturesPrice().catch(() => null),
-      options.m1Data ? Promise.resolve(options.m1Data) : Promise.resolve(null),
-    ]);
+    const futuresPrice = options.futuresPrice
+      ? options.futuresPrice
+      : await dataFetcher.fetchRealtimeFuturesPrice().catch(() => null);
 
-    const symbol = options.symbol || futuresPrice?.symbol || '41I1GC000';
+    const symbol = options.symbol || futuresPrice?.symbol || 'VN30F1M';
     let rawSsiFlow = await fetchSSIMatchedFlow(symbol).catch(() => null);
-    if (!rawSsiFlow && m1Data) {
-      rawSsiFlow = estimateMatchedFlowFromCandles(m1Data, futuresPrice?.lot || 0);
+    let totalMatchedLot = futuresPrice?.lot || 0;
+
+    if (!rawSsiFlow) {
+      const m1Data = options.m1Data
+        ? options.m1Data
+        : await dataFetcher.fetchIntraday1m('VN30F1M').catch(() => null);
+      if (totalMatchedLot <= 0) {
+        const oi = await dataFetcher.fetchDerivativesOIData().catch(() => null);
+        totalMatchedLot = oi?.f1mVolume || oi?.totalVolume || 0;
+      }
+      if (m1Data) {
+        rawSsiFlow = estimateMatchedFlowFromCandles(m1Data, totalMatchedLot);
+      }
+    } else if (totalMatchedLot <= 0 && rawSsiFlow.totalMatchedQty > 0) {
+      totalMatchedLot = rawSsiFlow.totalMatchedQty;
     }
 
     let orderbook = futuresPrice?.orderbook || null;
@@ -529,7 +596,7 @@ async function getCompactFlowBlock(options = {}) {
 
     const ssiFlowInfo = analyzeSSIMatchedFlow(rawSsiFlow, timeLabel, todayStr);
     const vpsOrderbookInfo = analyzeVPSOrderbook(orderbook, timeLabel, todayStr);
-    const block = formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo);
+    const block = formatCompactFlowBlock(ssiFlowInfo, vpsOrderbookInfo, { vpsMatchedLot: totalMatchedLot });
 
     _flowCache = { ts: now, symbol, block, ssiFlowInfo, vpsOrderbookInfo };
     return block;

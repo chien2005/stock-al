@@ -52,13 +52,10 @@ class ForecastFormatter {
 
     return `🔮 <b>[DỰ BÁO SỚM V10] VN30F1M | ${timeStr} | H${Math.round((forecast.horizon?.seconds || 300) / 60)}p</b>\n` +
       `━━━━━━━━━━━━━━━━━━━━\n` +
-      `${icon} <b>VIEW CHÍNH: ${dirText} kiểm tra ${target.low}–${target.high}</b>\n\n` +
-      `📍 <b>Đường giá ưu tiên:</b> ${pathDesc}\n\n` +
-      `🔍 <b>Cơ sở bằng chứng:</b>\n` +
-      `${evidenceList}\n\n` +
-      `❌ <b>Mất hiệu lực khi:</b> ${invalidationText}\n` +
-      `⏰ <b>Hạn hiệu lực:</b> ${expiryStr} | <b>Điểm bằng chứng:</b> ${score}/100 <i>(không phải xác suất %)</i>\n` +
-      `📡 <i>Dữ liệu: Snapshot VPS 5s | Chế độ: ${forecast.stage || 'EARLY_FORECAST'}</i>`;
+      `${icon} <b>VIEW CHÍNH: ${dirText} kiểm tra ${target.low}–${target.high}</b> | <b>Giá:</b> ${pathDesc}\n` +
+      `${evidenceList}\n` +
+      `❌ <b>Hủy khi:</b> ${invalidationText}\n` +
+      `⏰ ${expiryStr} | Điểm: <b>${score}/100</b> <i>(không phải xác suất %)</i>`;
   }
 
   /**
@@ -66,37 +63,26 @@ class ForecastFormatter {
    */
   formatWeakening({ price, zoneName, side = 'SHORT', reasons = [] }) {
     const isShort = side === 'SHORT';
-    const reasonsText = reasons.length > 0 ? reasons.map(r => `• ${r}`).join('\n') : '• Áp lực phe bán không còn tạo đáy mới';
+    const reasonsText = reasons.length > 0 ? reasons.map(r => `• ${r}`).join('\n') : '• Áp lực giảm chững lại';
 
-    return `⚠️ <b>[CẢNH BÁO SUY YẾU] VN30F1M | Giá ${price.toFixed(1)}</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `⚡ <b>LỢI THẾ PHE ${isShort ? 'SHORT' : 'LONG'} ĐANG SUY YẾU RÕ RỆT</b>\n` +
-      (zoneName ? `📍 Vùng phản ứng: ${zoneName}\n` : '') +
-      `🔍 <b>Quan sát:</b>\n` +
-      `${reasonsText}\n\n` +
-      `👉 <i>Khuyến nghị: Không bán/mua đuổi vùng này, cân nhắc chặn lãi bảo toàn vị thế!</i>`;
+    return `⚠️ <b>[SUY YẾU PHE ${isShort ? 'SHORT' : 'LONG'}] F1M: ${price.toFixed(1)}</b>\n` +
+      (zoneName ? `• Vùng: ${zoneName}\n` : '') +
+      `${reasonsText}`;
   }
 
   /**
    * Format Invalidation notification (Section 12.6)
    */
   formatInvalidated(forecast, currentPrice) {
-    return `❌ <b>[DỰ BÁO MẤT HIỆU LỰC] #${forecast.forecastId || 'F0'}</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `Giá ${currentPrice.toFixed(1)} đã chạm vùng vô hiệu (${forecast.invalidation?.level || 'N/A'}).\n` +
-      `Nhận định ${forecast.direction} kiểm tra ${forecast.primaryTarget?.low}–${forecast.primaryTarget?.high} đã không còn giá trị.\n\n` +
-      `⚪ <b>Trạng thái hiện tại:</b> ĐỨNG NGOÀI QUAN SÁT (Chưa đủ lợi thế, không tự động đảo lệnh).`;
+    return `❌ <b>[MẤT HIỆU LỰC] #${forecast.forecastId || 'F0'}</b> | F1M: <b>${currentPrice.toFixed(1)}</b> (chạm ${forecast.invalidation?.level || 'N/A'})`;
   }
 
   /**
    * Format Target Hit notification
    */
   formatTargetHit(forecast, currentPrice) {
-    return `🎯 <b>[CHẠM ĐÍCH DỰ BÁO] #${forecast.forecastId || 'F0'}</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `✅ Giá ${currentPrice.toFixed(1)} đã chạm đúng vùng đích ${forecast.primaryTarget?.low}–${forecast.primaryTarget?.high}.\n` +
-      (forecast.conditionalExtension ? `📍 Mục tiêu mở rộng tiếp theo: ${forecast.conditionalExtension.low}–${forecast.conditionalExtension.high}\n` : '') +
-      `💡 <i>Dự báo V10 hoàn thành trọn vẹn trước hạn.</i>`;
+    return `🎯 <b>[CHẠM ĐÍCH] #${forecast.forecastId || 'F0'}</b> | F1M: <b>${currentPrice.toFixed(1)}</b> (${forecast.primaryTarget?.low}–${forecast.primaryTarget?.high})` +
+      (forecast.conditionalExtension ? ` ➔ Mở rộng: ${forecast.conditionalExtension.low}–${forecast.conditionalExtension.high}` : '');
   }
 
   /**
@@ -104,10 +90,7 @@ class ForecastFormatter {
    */
   formatShock(shockEvent) {
     const isUp = shockEvent.direction === 'UP';
-    return `⚡ <b>[BIẾN ĐỘNG NHANH — SHOCK ${shockEvent.direction}] VN30F1M</b>\n` +
-      `━━━━━━━━━━━━━━━━━━━━\n` +
-      `${isUp ? '🚀' : '🩸'} <b>Giá giật ${isUp ? '+' : '-'}${shockEvent.pts.toFixed(1)}đ trong vòng ${shockEvent.window || '15s'}!</b>\n` +
-      `⚠️ <i>Dễ bị quét dừng lỗ hai chiều, TUYỆT ĐỐI KHÔNG FOMO ĐUỔI LỆNH, chờ thị trường tái cân bằng!</i>`;
+    return `⚡ <b>[SHOCK ${shockEvent.direction}] F1M ${isUp ? '+' : '-'}${shockEvent.pts.toFixed(1)}đ / ${shockEvent.window || '15s'}</b>`;
   }
 }
 

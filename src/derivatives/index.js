@@ -86,44 +86,27 @@ async function runAIDerivativesJob(session) {
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({ model: 'gemini-flash-latest' });
 
-    const prompt = `Bạn là Senior Prop Trader kỳ cựu 15 năm thực chiến thị trường Phái Sinh VN30F Việt Nam (phong cách dứt khoát, kết hợp VSA Wyckoff, Price Action và Đọc Bối Cảnh Lái).
+    const prompt = `Phân tích VN30F1M (${dataFetcher.vnNow()}):
 
-DỮ LIỆU REALTIME THỰC CHIẾN VN30F v6.0 (${dataFetcher.vnNow()}):
-
-GIÁ HIỆN TẠI:
-- F1M: ${f1mPrice || 'N/A'} | VN30: ${vn30PriceVal || 'N/A'} | VNINDEX: ${vnindexVal || 'N/A'}
-- Basis: ${context?.basis ? `${context.basis.basis >= 0 ? '+' : ''}${context.basis.basis}đ (${context.basis.description})` : 'N/A'}
-
-BỐI CẢNH PHIÊN:
-${contextSummary || 'N/A'}
-
-VỊ THẾ HIỆN TẠI CỦA ROBOT SCALPER:
-- Vị thế: ${posInfo}
-- Hiệu suất hôm nay: ${tradeCount} lệnh | PnL: ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ
-
-DÒNG TIỀN & OI:
-- OI lũy kế: ${oiData.totalOI?.toLocaleString() || 'N/A'} | Tổng Vol: ${oiData.totalVolume?.toLocaleString() || 'N/A'}
-- Khối ngoại: Mua ${oiData.foreignBuy?.toLocaleString()} | Bán ${oiData.foreignSell?.toLocaleString()} | Net: ${oiData.foreignNet >= 0 ? '+' : ''}${oiData.foreignNet?.toLocaleString()} HĐ
-
-10 NẾN 1 PHÚT GẦN NHẤT:
+GIÁ: F1M ${f1mPrice || 'N/A'} | VN30 ${vn30PriceVal || 'N/A'} | VNINDEX ${vnindexVal || 'N/A'} | Basis ${context?.basis ? `${context.basis.basis >= 0 ? '+' : ''}${context.basis.basis}đ` : 'N/A'}
+BỐI CẢNH: ${contextSummary || 'N/A'}
+VỊ THẾ HIỆN TẠI: ${posInfo} (${tradeCount} lệnh | PnL ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ)
+DÒNG TIỀN: OI ${oiData.totalOI?.toLocaleString() || 'N/A'} | Vol ${oiData.totalVolume?.toLocaleString() || 'N/A'} | NN Mua ${oiData.foreignBuy?.toLocaleString()} / Bán ${oiData.foreignSell?.toLocaleString()} / Net ${oiData.foreignNet >= 0 ? '+' : ''}${oiData.foreignNet?.toLocaleString()} HĐ
+10 NẾN 1P:
 ${candleSummary || 'N/A'}
 
-YÊU CẦU PHÂN TÍCH NHƯ SENIOR TRADER KỲ CỰU:
-1. ĐƯA RA QUYẾT ĐỊNH DỨT KHOÁT: LONG, SHORT, hay ĐỨNG NGOÀI? (Không ba phải, không nói hai chiều, tin cậy bao nhiêu %)
-2. ĐÁNH GIÁ CUNG CẦU & BẪY LÁI: Có tín hiệu Trap Shield, nến rút râu ảo, hay gom/xả hàng không?
-3. TRADE PLAN RÕ RÀNG: Entry chuẩn, Cắt lỗ MTL ở đâu (tối đa 2.5-3đ), Chốt lời TP1 (+4-5đ) và TP2 (+8-10đ).
-4. ĐỊNH DẠNG HTML Telegram (<b>, <i>, bullet points). Súc tích, đọc 5 giây hiểu ngay hành động cần làm.`;
+YÊU CẦU (ngắn gọn, tập trung số liệu, không viết văn giải thích dài):
+1. Quyết định: LONG / SHORT / ĐỨNG NGOÀI (% tin cậy)
+2. Entry / SL (≤2.5-3đ) / TP1 / TP2
+3. Hỗ trợ / Kháng cự gần nhất
+Định dạng HTML Telegram (<b>, <i>, bullet), tối đa 600 ký tự.`;
 
     const result = await model.generateContent(prompt);
     let aiText = result.response.text().replace(/```html/gi, '').replace(/```/g, '').trim();
 
-    let msg = `🤖 <b>CHIẾN LƯỢC TRADER KỲ CỰU v6.0 — ${sessionLabel}</b>\n`;
-    msg += `🕐 <i>${dataFetcher.vnNow()}</i>\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-    msg += `${aiText}\n\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-    msg += `💡 <i>Scalper: ${posInfo} | PnL: ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ</i>\n`;
-    msg += `<i>🔮 Senior Trader AI Agent v6.0 | VN Stock Bot</i>`;
+    let msg = `🤖 <b>CHIẾN LƯỢC ${sessionLabel}</b> (${dataFetcher.vnNow()})\n`;
+    msg += `${aiText}\n`;
+    msg += `• Vị thế: ${posInfo} | PnL: ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ`;
 
     await sendDerivativesMessage(msg);
     console.log(`   ✅ AI Derivatives [${session}] hoàn thành`);

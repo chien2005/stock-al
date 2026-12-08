@@ -290,37 +290,13 @@ async function checkAccelerationSurge(secondInBar, accumulatedVol, priceDelta, c
   const speedStr = volSpeed.toFixed(1);
 
   let msg = isLong
-    ? `🚀 <b>[GIA TỐC DỒN DẬP] LỰC LONG ĐẨY VÀO DỨT KHOÁT!</b>\n`
-    : `⚡ <b>[GIA TỐC DỒN DẬP] LỰC SHORT ĐÈ BÁN DỨT KHOÁT!</b>\n`;
-  msg += `🕐 <i>${timeStr} | F1M: <b>${currentPrice.toFixed(1)}</b> (${isLong ? '+' : ''}${priceDelta.toFixed(1)}đ)</i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-  msg += `⚡ <b>TỐC ĐỘ VOLUME & XUNG LỰC VI MÔ:</b>\n`;
-  msg += `  • Khớp dồn dập: <b>${isLong ? '+' : ''}${priceDelta.toFixed(1)}đ</b> chỉ trong <b>${secondInBar}s đầu nến!</b>\n`;
+    ? `🚀 <b>[GIA TỐC LONG] F1M: ${currentPrice.toFixed(1)} (+${priceDelta.toFixed(1)}đ / ${secondInBar}s)</b> (${timeStr})\n`
+    : `⚡ <b>[GIA TỐC SHORT] F1M: ${currentPrice.toFixed(1)} (${priceDelta.toFixed(1)}đ / ${secondInBar}s)</b> (${timeStr})\n`;
   if (accumulatedVol > 0) {
-    msg += `  • Volume đầu nến: <b>${accumulatedVol.toLocaleString()} HĐ</b> (Tốc độ: <b>${speedStr} HĐ/giây</b>) 🔥\n`;
-  }
-  msg += `  • Trạng thái nến: <b>${isLong ? '🟢 Thuần 1 màu XANH' : '🔴 Thuần 1 màu ĐỎ'} (Lệnh vào quyết liệt)</b>\n\n`;
-
-  msg += `🧠 <b>GIẢI MÃ TAPE READING:</b>\n`;
-  if (isLong) {
-    msg += `  👉 Phe Long dùng lệnh thị trường (MP/MTL) quét sạch thanh khoản bán, chủ động ăn lên áp đảo. Xung lực kéo tăng rất dứt khoát!\n\n`;
+    msg += `• Vol đầu nến: <b>${accumulatedVol.toLocaleString()} HĐ</b> (${speedStr} HĐ/s) | ${isLong ? '🟢' : '🔴'}`;
   } else {
-    msg += `  👉 Phe Short dồn lệnh thị trường quét thẳng xuống các bước giá đối ứng, áp lực bán tháo dứt khoát. Bên mua hoàn toàn lép vế!\n\n`;
+    msg += `• Trạng thái: ${isLong ? '🟢 Thuần Xanh' : '🔴 Thuần Đỏ'}`;
   }
-
-  msg += `📋 <b>HÀNH ĐỘNG CỦA SENIOR TRADER:</b>\n`;
-  if (isLong) {
-    msg += `  • Đang giữ LONG ➔ <b>TIẾP TỤC GỒNG LÃI THEO XUNG LỰC MẠNH!</b>\n`;
-    msg += `  • Đang giữ SHORT ➔ <b>CẢNH GIÁC CAO / HẠ BỚT TỶ TRỌNG HOẶC NÂNG SL!</b>\n`;
-    msg += `  • Chưa có lệnh ➔ Thuận theo đà tăng, canh nhịp retest nhẹ để mở Long, <b>CẤM CHẶN ĐẦU SHORT!</b>\n`;
-  } else {
-    msg += `  • Đang giữ SHORT ➔ <b>TIẾP TỤC GỒNG LÃI THEO SÓNG GIẢM!</b>\n`;
-    msg += `  • Đang giữ LONG ➔ <b>CẮT LỖ KHẨN CẤP / THOÁT VỊ THẾ BẢO TOÀN VỐN!</b>\n`;
-    msg += `  • Chưa có lệnh ➔ Thuận theo đà giảm, canh nhịp hồi kỹ thuật để Short, <b>CẤM BẮT ĐÁY LONG!</b>\n`;
-  }
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>⚡ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
 
   console.log(`   🚀 [Tape Engine] Phát hiện Gia tốc dồn dập ${isLong ? 'LONG' : 'SHORT'}: ${priceDelta}đ trong ${secondInBar}s, Vol: ${accumulatedVol}`);
   await sendDerivativesMessage(msg);
@@ -354,41 +330,16 @@ async function checkLastSecondFlip(secondInBar, accumulatedVol, priceDelta, curr
   _state.lastFlipAlertTime = now;
 
   const timeStr = getVnTimeHHMMSS();
-  let msg = `⚠️ <b>[CẢNH BÁO BẪY ĐẢO MÀU PHÚT CHÓT] NẾN LẬT MÀU GIÂY CUỐI!</b>\n`;
-  msg += `🕐 <i>${timeStr} | F1M: <b>${currentPrice.toFixed(1)}</b></i>\n`;
-  msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
+  let msg = `⚠️ <b>[LẬT MÀU GIÂY CUỐI] ${isRedToGreenFlip ? '🔴➔🟢' : '🟢➔🔴'} F1M: ${currentPrice.toFixed(1)}</b> (${timeStr})\n`;
   if (isRedToGreenFlip) {
     const rebound = (currentPrice - minEarlyPrice).toFixed(1);
-    msg += `🔄 <b>DIỄN BIẾN BẺ LÁI TRONG NẾN:</b>\n`;
-    msg += `  • 40s đầu nến: Phủ màu <b>🔴 ĐỎ</b> đè bán ép về thấp nhất <b>${minEarlyPrice.toFixed(1)}</b>\n`;
-    msg += `  • 15s cuối nến: Bất ngờ có lực gom quét thốc ngược lên đóng <b>🟢 XANH @ ${currentPrice.toFixed(1)}</b>!\n`;
-    msg += `  • Tốc độ giật ngược: <b>+${rebound}đ</b> từ đáy nến trong tích tắc!\n\n`;
-
-    msg += `🧠 <b>GIẢI MÃ TẠO LẬP & CUNG CẦU:</b>\n`;
-    msg += `  👉 <b>BẪY QUÉT SHORT / CAO TRÀO BÁN BỊ HẤP THỤ SẠCH:</b> Phe Short bị dụ bán tháo ở đáy nến (FOMO Short trap), sau đó tạo lập quét ngược gom sạch hàng để ép Short cắt lỗ (Short Squeeze).\n\n`;
-
-    msg += `📋 <b>HÀNH ĐỘNG CỦA SENIOR TRADER:</b>\n`;
-    msg += `  • <b>TUYỆT ĐỐI CẤM SHORT ĐUỔI!</b> Cực kỳ dễ dính bẫy rút chân của Lái.\n`;
-    msg += `  • Đang giữ Short ➔ <b>CÂN NHẮC CHỐT LÃI HOẶC DỜI CHẶN LÃI HÒA VỐN!</b>\n`;
-    msg += `  • Đứng ngoài ➔ Chờ nến tiếp theo xác nhận, không hấp tấp vào lệnh trong nến bẫy!\n`;
+    msg += `• 40s đầu: ${minEarlyPrice.toFixed(1)} ➔ 15s cuối: <b>${currentPrice.toFixed(1)}</b> (<b>+${rebound}đ</b>)\n`;
+    msg += `• Tín hiệu: Hấp thụ bán đáy (Short Squeeze)`;
   } else {
     const dump = (maxEarlyPrice - currentPrice).toFixed(1);
-    msg += `🔄 <b>DIỄN BIẾN BẺ LÁI TRONG NẾN:</b>\n`;
-    msg += `  • 40s đầu nến: Phủ màu <b>🟢 XANH</b> kéo tăng lên cao nhất <b>${maxEarlyPrice.toFixed(1)}</b>\n`;
-    msg += `  • 15s cuối nến: Bất ngờ dội xả đạp gãy thủng nền đóng <b>🔴 ĐỎ @ ${currentPrice.toFixed(1)}</b>!\n`;
-    msg += `  • Tốc độ tụt dốc: <b>-${dump}đ</b> từ đỉnh nến trong tích tắc!\n\n`;
-
-    msg += `🧠 <b>GIẢI MÃ TẠO LẬP & CUNG CẦU:</b>\n`;
-    msg += `  👉 <b>BẪY BULL TRAP / KÉO XẢ CHẶN ĐẦU:</b> Lái kéo mồi nhử con mồi đu Long (FOMO Long trap) rồi bất ngờ xả hàng giá cao, úp bô giây cuối.\n\n`;
-
-    msg += `📋 <b>HÀNH ĐỘNG CỦA SENIOR TRADER:</b>\n`;
-    msg += `  • <b>TUYỆT ĐỐI CẤM ĐU LONG!</b> Rủi ro dính bẫy bull-trap đứt gãy.\n`;
-    msg += `  • Đang giữ Long ➔ <b>HẠ TỶ TRỌNG NGAY HOẶC KHÓA LÃI!</b>\n`;
-    msg += `  • Đứng ngoài ➔ Chờ nhịp kiểm tra xác nhận, bảo toàn vị thế!\n`;
+    msg += `• 40s đầu: ${maxEarlyPrice.toFixed(1)} ➔ 15s cuối: <b>${currentPrice.toFixed(1)}</b> (<b>-${dump}đ</b>)\n`;
+    msg += `• Tín hiệu: Dội xả đỉnh (Bull Trap)`;
   }
-  msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-  msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
 
   console.log(`   ⚠️ [Tape Engine] Phát hiện Bẫy lật màu giây cuối: ${isRedToGreenFlip ? 'ĐỎ->XANH' : 'XANH->ĐỎ'} @ ${currentPrice}`);
   await sendDerivativesMessage(msg);
@@ -435,24 +386,8 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
 
         // KỊCH BẢN 2A: PHỦ ĐỊNH — NẾN 2 VƯỢT ĐỈNH (BULL CONTINUATION)
         if (candle.high > bar1High + 0.3) {
-          let msg = `❌ <b>[VÔ HIỆU HÓA BẪY ĐỈNH] NẾN 2 VƯỢT ĐỈNH — ĐÀ TĂNG TIẾP DIỄN!</b>\n`;
-          msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-          msg += `📊 <b>KẾT QUẢ QUAN SÁT CÂY NẾN THỨ 2:</b>\n`;
-          msg += `  • Đỉnh Nến 1: <b>${bar1High.toFixed(1)}</b> (cú rút râu trước đó)\n`;
-          msg += `  • Nến 2 Retest: Vượt đỉnh lên <b>${candle.high.toFixed(1)}</b> (+${(candle.high - bar1High).toFixed(1)}đ)!\n`;
-          msg += `  • Đóng nến 2: <b>${candle.isGreen ? '🟢 XANH' : '🔴 Đỏ'} @ ${candle.close.toFixed(1)}</b> | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>\n\n`;
-
-          msg += `🧠 <b>GIẢI MÃ SENIOR TRADER:</b>\n`;
-          msg += `  👉 Cú rút râu của Nến 1 chỉ là <b>nhịp nghỉ / chốt lời tạm thời</b> của sóng tăng. Cầu mua gom dồi dào đã đẩy nến 2 vượt đỉnh, xu hướng tăng tiếp diễn!\n`;
-          msg += `  🛡️ <i>Kỷ luật 3 nến: Tuyệt đối không mở Short chặn đầu khi chưa có xác nhận đã bảo vệ bạn không bị bỏ rơi âm nặng tài khoản!</i>\n\n`;
-
-          msg += `📋 <b>HÀNH ĐỘNG:</b>\n`;
-          msg += `  • <b>TIẾP TỤC BẢO TOÀN VỊ THẾ LONG</b> nếu đang có hàng sẵn.\n`;
-          msg += `  • <b>TUYỆT ĐỐI CẤM SHORT CẢN TÀU!</b> Chờ cấu trúc rõ ràng hơn.\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-          msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+          let msg = `📈 <b>[VƯỢT ĐỈNH NẾN 2] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+          msg += `• Đỉnh 1: <b>${bar1High.toFixed(1)}</b> ➔ Nến 2: <b>${candle.high.toFixed(1)}</b> (+${(candle.high - bar1High).toFixed(1)}đ) | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>`;
 
           console.log(`   ❌ [Tape Engine] Vô hiệu hóa bẫy đỉnh: Nến 2 vượt đỉnh ${bar1High} -> ${candle.high}`);
           await sendDerivativesMessage(msg);
@@ -470,24 +405,8 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
 
         // KỊCH BẢN 2A: PHỦ ĐỊNH — NẾN 2 THỦNG ĐÁY (BEAR CONTINUATION)
         if (candle.low < bar1Low - 0.3) {
-          let msg = `❌ <b>[VÔ HIỆU HÓA TẠO ĐÁY] NẾN 2 THỦNG ĐÁY — ĐÀ XẢ TIẾP DIỄN!</b>\n`;
-          msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-          msg += `📊 <b>KẾT QUẢ QUAN SÁT CÂY NẾN THỨ 2:</b>\n`;
-          msg += `  • Đáy Nến 1: <b>${bar1Low.toFixed(1)}</b> (cú rút chân trước đó)\n`;
-          msg += `  • Nến 2 Retest: Đè thủng đáy về <b>${candle.low.toFixed(1)}</b> (-${(bar1Low - candle.low).toFixed(1)}đ)!\n`;
-          msg += `  • Đóng nến 2: <b>🔴 ĐỎ @ ${candle.close.toFixed(1)}</b> | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>\n\n`;
-
-          msg += `🧠 <b>GIẢI MÃ SENIOR TRADER:</b>\n`;
-          msg += `  👉 Cú rút chân nến 1 chỉ là <b>bẫy nảy hồi kỹ thuật yếu ớt (Dead-cat bounce)</b>. Cung bán tháo vẫn áp đảo đè thủng đáy.\n`;
-          msg += `  🛡️ <i>Kỷ luật 3 nến: Tuyệt đối không bắt dao rơi Long khi chưa đủ 3 nến xác nhận đã giúp bạn tránh bị kẹp Long âm 20-30đ!</i>\n\n`;
-
-          msg += `📋 <b>HÀNH ĐỘNG:</b>\n`;
-          msg += `  • <b>TIẾP TỤC NẮM GIỮ SHORT</b> nếu đang có vị thế Short.\n`;
-          msg += `  • <b>TUYỆT ĐỐI CẤM BẮT ĐÁY LONG!</b> Sóng giảm vẫn đang làm chủ.\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-          msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+          let msg = `📉 <b>[THỦNG ĐÁY NẾN 2] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+          msg += `• Đáy 1: <b>${bar1Low.toFixed(1)}</b> ➔ Nến 2: <b>${candle.low.toFixed(1)}</b> (-${(bar1Low - candle.low).toFixed(1)}đ) | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>`;
 
           console.log(`   ❌ [Tape Engine] Vô hiệu hóa bẫy đáy: Nến 2 thủng đáy ${bar1Low} -> ${candle.low}`);
           await sendDerivativesMessage(msg);
@@ -517,28 +436,9 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
         }
 
         if (confirmCondition) {
-          // ĐÃ XÁC NHẬN ĐỦ 3 NẾN LIỀN KỀ TẠO ĐỈNH!
-          let msg = `🎯 <b>[XÁC NHẬN ĐỦ 3 NẾN LIỀN KỀ] ĐẢO CHIỀU TẠI ĐỈNH XÁC LẬP!</b>\n`;
-          msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-          msg += `📊 <b>TỔ HỢP 3 CÂY NẾN ĐẢO CHIỀU HOÀN HẢO:</b>\n`;
-          msg += `  • <b>Nến 1:</b> Rút râu từ chối đỉnh cao nhất <b>${bar1High.toFixed(1)}</b> (Vol: ${activeSetup.bar1.volume.toLocaleString()} HĐ)\n`;
-          msg += `  • <b>Nến 2:</b> Retest thất bại hạ đỉnh <b>${bar2High.toFixed(1)} < ${bar1High.toFixed(1)}</b> (Cạn cầu)\n`;
-          msg += `  • <b>Nến 3:</b> Đóng <b>🔴 ĐỎ XÁC NHẬN @ ${candle.close.toFixed(1)}</b> phá vỡ nền vi mô! (Vol: ${candle.volume.toLocaleString()} HĐ)\n\n`;
-
-          msg += `📍 <b>BỐI CẢNH THỊ TRƯỜNG & KHUNG NGÀY:</b>\n`;
-          msg += `  • Vị trí khung ngày: <b>${activeSetup.location.badge}</b>\n`;
-          msg += `  • Môi trường: <i>${activeSetup.liquidityLabel}</i>\n`;
-          msg += `  • Khung giờ: <i>${activeSetup.session.sessionName}</i>\n\n`;
-
-          msg += `📋 <b>HÀNH ĐỘNG CHUẨN SENIOR TRADER:</b>\n`;
-          msg += `  👉 <b>ĐÃ ĐỦ ĐIỀU KIỆN KỶ LUẬT 3 NẾN AN TOÀN ĐỂ HÀNH ĐỘNG:</b>\n`;
-          msg += `  • Đang giữ LONG ➔ <b>CHỐT SẠCH LỜI LONG HOẶC HẠ TỶ TRỌNG NGAY!</b>\n`;
-          msg += `  • Có thể mở SHORT thăm dò thuận thế hạ đỉnh.\n`;
-          msg += `  🛑 <b>Cắt lỗ (SL) tuyệt đối:</b> <b>${(bar1High + 0.5).toFixed(1)}đ</b> (ngay trên đỉnh nến 1, rủi ro SL cực nhỏ chỉ 1.5-2đ)!\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-          msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+          let msg = `🎯 <b>[3 NẾN ĐẢO CHIỀU ĐỈNH] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+          msg += `• N1 đỉnh: <b>${bar1High.toFixed(1)}</b> (${activeSetup.bar1.volume.toLocaleString()} HĐ) ➔ N2: <b>${bar2High.toFixed(1)}</b> ➔ N3 🔴 <b>${candle.close.toFixed(1)}</b> (${candle.volume.toLocaleString()} HĐ)\n`;
+          msg += `• Vị trí: ${activeSetup.location.badge} | SL gợi ý: <b>${(bar1High + 0.5).toFixed(1)}</b>`;
 
           console.log(`   🎯 [Tape Engine] XÁC NHẬN ĐỦ 3 NẾN ĐẢO CHIỀU TẠI ĐỈNH @ ${candle.close}`);
           await sendDerivativesMessage(msg);
@@ -559,28 +459,9 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
         }
 
         if (confirmCondition) {
-          // ĐÃ XÁC NHẬN ĐỦ 3 NẾN LIỀN KỀ TẠO ĐÁY!
-          let msg = `🎯 <b>[XÁC NHẬN ĐỦ 3 NẾN LIỀN KỀ] TẠO ĐÁY THỰC SỰ XÁC LẬP!</b>\n`;
-          msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-          msg += `📊 <b>TỔ HỢP 3 CÂY NẾN TẠO ĐÁY HOÀN HẢO:</b>\n`;
-          msg += `  • <b>Nến 1:</b> Rút chân gom hàng tại đáy <b>${bar1Low.toFixed(1)}</b> (Vol: ${activeSetup.bar1.volume.toLocaleString()} HĐ)\n`;
-          msg += `  • <b>Nến 2:</b> Test đáy thành công nâng đáy <b>${bar2Low.toFixed(1)} > ${bar1Low.toFixed(1)}</b> (Cạn cung)\n`;
-          msg += `  • <b>Nến 3:</b> Đóng <b>🟢 XANH XÁC NHẬN @ ${candle.close.toFixed(1)}</b> bứt phá nền vi mô! (Vol: ${candle.volume.toLocaleString()} HĐ)\n\n`;
-
-          msg += `📍 <b>BỐI CẢNH THỊ TRƯỜNG & KHUNG NGÀY:</b>\n`;
-          msg += `  • Vị trí khung ngày: <b>${activeSetup.location.badge}</b>\n`;
-          msg += `  • Môi trường: <i>${activeSetup.liquidityLabel}</i>\n`;
-          msg += `  • Khung giờ: <i>${activeSetup.session.sessionName}</i>\n\n`;
-
-          msg += `📋 <b>HÀNH ĐỘNG CHUẨN SENIOR TRADER:</b>\n`;
-          msg += `  👉 <b>ĐÃ ĐỦ ĐIỀU KIỆN KỶ LUẬT 3 NẾN AN TOÀN ĐỂ HÀNH ĐỘNG:</b>\n`;
-          msg += `  • Đang giữ SHORT ➔ <b>CHỐT SẠCH LÃI SHORT / KHÓA LÃI TOÀN BỘ!</b>\n`;
-          msg += `  • Có thể mở LONG thăm dò thuận sóng nâng đáy.\n`;
-          msg += `  🛑 <b>Cắt lỗ (SL) tuyệt đối:</b> <b>${(bar1Low - 0.5).toFixed(1)}đ</b> (ngay dưới đáy nến 1, rủi ro SL cực nhỏ chỉ 1.5-2đ)!\n`;
-          msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-          msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+          let msg = `🎯 <b>[3 NẾN TẠO ĐÁY] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+          msg += `• N1 đáy: <b>${bar1Low.toFixed(1)}</b> (${activeSetup.bar1.volume.toLocaleString()} HĐ) ➔ N2: <b>${bar2Low.toFixed(1)}</b> ➔ N3 🟢 <b>${candle.close.toFixed(1)}</b> (${candle.volume.toLocaleString()} HĐ)\n`;
+          msg += `• Vị trí: ${activeSetup.location.badge} | SL gợi ý: <b>${(bar1Low - 0.5).toFixed(1)}</b>`;
 
           console.log(`   🎯 [Tape Engine] XÁC NHẬN ĐỦ 3 NẾN TẠO ĐÁY @ ${candle.close}`);
           await sendDerivativesMessage(msg);
@@ -615,23 +496,8 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
   if (_state.colorFlipsInMinute >= 3 && body <= 0.3 && Math.abs(upperWick - lowerWick) <= 0.5) {
     if (now - _state.lastDojiAlertTime > COOLDOWN_DOJI_MS) {
       _state.lastDojiAlertTime = now;
-      let msg = `⚪ <b>[THỊ TRƯỜNG CÂN BẰNG] DOJI NHẤP NHÁY LƯỠNG LỰ</b>\n`;
-      msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-      msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-      msg += `⚖️ <b>TRẠNG THÁI GIẰNG CO TRONG PHIÊN:</b>\n`;
-      msg += `  • Trong 1 phút: Nến nhấp nháy đảo màu Xanh/Đỏ liên tục (<b>${_state.colorFlipsInMinute} lần</b>)\n`;
-      msg += `  • Đóng nến: Mở <b>${candle.open.toFixed(1)}</b> ≈ Đóng <b>${candle.close.toFixed(1)}</b> (Thân: <b>${body.toFixed(1)}đ</b>)\n`;
-      msg += `  • Râu trên: <b>${upperWick.toFixed(1)}đ</b> ≈ Râu dưới: <b>${lowerWick.toFixed(1)}đ</b> | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>\n\n`;
-
-      msg += `🧠 <b>Ý NGHĨA KỸ THUẬT:</b>\n`;
-      msg += `  👉 Hai phe Mua và Bán giằng co quyết liệt nhưng hoàn toàn triệt tiêu lẫn nhau, chưa bên nào giành được quyền kiểm soát thị trường.\n\n`;
-
-      msg += `📋 <b>HÀNH ĐỘNG CỦA SENIOR TRADER:</b>\n`;
-      msg += `  • <b>ĐỨNG NGOÀI QUAN SÁT!</b> Tuyệt đối không giao dịch trong vùng nhiễu giằng co.\n`;
-      msg += `  • Kiên nhẫn chờ một cây nến bứt phá có volume dứt khoát xác nhận hướng đi mới.\n`;
-      msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-      msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+      let msg = `⚪ <b>[DOJI CÂN BẰNG] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+      msg += `• Đảo màu ${_state.colorFlipsInMinute} lần | Thân ${body.toFixed(1)}đ | Râu ↑${upperWick.toFixed(1)}đ ↓${lowerWick.toFixed(1)}đ | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>`;
 
       console.log(`   ⚪ [Tape Engine] Phát hiện Doji nhấp nháy cân bằng @ ${candle.close}`);
       await sendDerivativesMessage(msg);
@@ -659,34 +525,9 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
       createdAt: now,
     }];
 
-    let msg = `⚠️ <b>[TÍN HIỆU CÂY 1: RÚT RÂU ĐỈNH] VÀO CHẾ ĐỘ QUAN SÁT 3 NẾN!</b>\n`;
-    msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-    msg += `⛰️ <b>ĐẶC ĐIỂM CÂY NẾN THỨ NHẤT (NẾN 1):</b>\n`;
-    msg += `  • Nhịp tăng vừa qua: <b>+${waveUpAmplitude.toFixed(1)}đ</b> (từ ${localWaveLow.toFixed(1)} ➔ ${candle.high.toFixed(1)})\n`;
-    msg += `  • Râu trên bị dội bán: <b>${upperWick.toFixed(1)}đ</b> | Đóng nến: <b>${candle.isGreen ? '🟢 Xanh rút râu' : '🔴 ĐỎ BỊ DỘI XẢ'}</b>\n`;
-    msg += `  • Khối lượng khớp: <b>${candle.volume.toLocaleString()} HĐ</b>\n\n`;
-
-    msg += `📍 <b>VỊ TRÍ KHUNG NGÀY & BỐI CẢNH:</b>\n`;
-    msg += `  • Vị trí: <b>${location.badge}</b>\n`;
-    msg += `  • Đánh giá: <i>${location.warning}</i>\n`;
-    msg += `  • Môi trường: <b>${liquidityLabel}</b>\n`;
-    msg += `  • Khung giờ: <b>${session.sessionName}</b>\n\n`;
-
-    if (!location.isExtremeLocation && isHighLiquidity) {
-      msg += `🚨 <b>CẢNH BÁO ĐẶC BIỆT (CHỐNG BẪY ĐU NGƯỢC PHA):</b>\n`;
-      msg += `  • Giá đang ở <b>GIỮA CHỪNG</b> trong môi trường thanh khoản lớn! Cú rút râu này rất dễ chỉ là nhịp chốt lời tạm thời để kéo tiếp 20-30đ vào chiều!\n`;
-      msg += `  • <b>TUYỆT ĐỐI KHÔNG SHORT ĐU ĐUỔI! CẤM CHẶN ĐẦU TÀU HỎA!</b>\n\n`;
-    }
-
-    msg += `🛡️ <b>KỶ LUẬT SENIOR TRADER — CẤM ĐU VÀO LỆNH NGAY CÂY NÀY:</b>\n`;
-    msg += `  👉 <b>ĐÂY LÀ CON DAO 2 LƯỠI!</b> Bắt buộc phải quan sát thêm <b>2 CÂY NẾN TIẾP THEO:</b>\n`;
-    msg += `  • <b>Nến 2:</b> Quan sát nhịp Retest đỉnh. Nếu vượt đỉnh ➔ Hủy bẫy, trend tăng tiếp diễn!\n`;
-    msg += `  • <b>Nến 3:</b> Chờ nến đỏ dứt khoát xác nhận thủng nền vi mô ➔ Lúc đó mới mở lệnh an toàn!\n`;
-    msg += `  • Hành động tức thì: <b>CẤM ĐU LONG MUA THÊM</b>, cân nhắc chặn lãi bảo vệ vốn.\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-    msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+    let msg = `⚠️ <b>[NẾN 1 RÚT RÂU ĐỈNH] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+    msg += `• Nhịp tăng: <b>+${waveUpAmplitude.toFixed(1)}đ</b> (${localWaveLow.toFixed(1)} ➔ ${candle.high.toFixed(1)}) | Râu trên: <b>${upperWick.toFixed(1)}đ</b> | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>\n`;
+    msg += `• Vị trí: ${location.badge} | Chờ N2–N3 xác nhận`;
 
     console.log(`   ⚠️ [Tape Engine] Phát hiện Nến 1 Peak Rejection @ ${candle.close}. Vào chế độ quan sát 3 nến.`);
     await sendDerivativesMessage(msg);
@@ -713,34 +554,9 @@ async function onCandleClosed(candle, allCandles, oiData, extraData = {}) {
       createdAt: now,
     }];
 
-    let msg = `⚠️ <b>[TÍN HIỆU CÂY 1: RÚT CHÂN ĐÁY] VÀO CHẾ ĐỘ QUAN SÁT 3 NẾN!</b>\n`;
-    msg += `🕐 <i>${timeStr} | F1M: <b>${candle.close.toFixed(1)}</b></i>\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n\n`;
-
-    msg += `🌊 <b>ĐẶC ĐIỂM CÂY NẾN THỨ NHẤT (NẾN 1):</b>\n`;
-    msg += `  • Nhịp giảm vừa qua: <b>-${waveDownAmplitude.toFixed(1)}đ</b> (từ ${localWaveHigh.toFixed(1)} ➔ ${candle.low.toFixed(1)})\n`;
-    msg += `  • Râu dưới hấp thụ: <b>${lowerWick.toFixed(1)}đ</b> | Đóng nến: <b>${candle.isGreen ? '🟢 XANH RÚT CHÂN' : '🔴 Đỏ chững đà'}</b>\n`;
-    msg += `  • Khối lượng khớp: <b>${candle.volume.toLocaleString()} HĐ</b>\n\n`;
-
-    msg += `📍 <b>VỊ TRÍ KHUNG NGÀY & BỐI CẢNH:</b>\n`;
-    msg += `  • Vị trí: <b>${location.badge}</b>\n`;
-    msg += `  • Đánh giá: <i>${location.warning}</i>\n`;
-    msg += `  • Môi trường: <b>${liquidityLabel}</b>\n`;
-    msg += `  • Khung giờ: <b>${session.sessionName}</b>\n\n`;
-
-    if (!location.isExtremeLocation && isHighLiquidity) {
-      msg += `🚨 <b>CẢNH BÁO ĐẶC BIỆT (CHỐNG BẮT ĐÁY NGƯỢC PHA):</b>\n`;
-      msg += `  • Giá đang ở <b>GIỮA CHỪNG</b> trong môi trường thanh khoản lớn! Cú rút chân này rất dễ chỉ là nảy kỹ thuật tạm thời trước khi xả tiếp 20-30đ vào chiều!\n`;
-      msg += `  • <b>TUYỆT ĐỐI KHÔNG BẮT ĐÁY LONG SỚM! CẤM CẢN TÀU BIG SHORT!</b>\n\n`;
-    }
-
-    msg += `🛡️ <b>KỶ LUẬT SENIOR TRADER — CẤM ĐU VÀO LỆNH NGAY CÂY NÀY:</b>\n`;
-    msg += `  👉 <b>ĐÂY LÀ CON DAO 2 LƯỠI!</b> Bắt buộc phải quan sát thêm <b>2 CÂY NẾN TIẾP THEO:</b>\n`;
-    msg += `  • <b>Nến 2:</b> Quan sát nhịp Retest đáy. Nếu thủng đáy ➔ Hủy bẫy, đà xả tiếp diễn!\n`;
-    msg += `  • <b>Nến 3:</b> Chờ nến xanh dứt khoát xác nhận bứt phá nền vi mô ➔ Lúc đó mới mở lệnh an toàn!\n`;
-    msg += `  • Hành động tức thì: <b>CẤM BÁN ĐÁY SHORT ĐUỔI</b>, cân nhắc chặn lãi Short bảo vệ vốn.\n`;
-    msg += `━━━━━━━━━━━━━━━━━━━━\n`;
-    msg += `<i>🛡️ Tape & Acceleration Engine | Senior Trader v6.0</i>`;
+    let msg = `⚠️ <b>[NẾN 1 RÚT CHÂN ĐÁY] F1M: ${candle.close.toFixed(1)}</b> (${timeStr})\n`;
+    msg += `• Nhịp giảm: <b>-${waveDownAmplitude.toFixed(1)}đ</b> (${localWaveHigh.toFixed(1)} ➔ ${candle.low.toFixed(1)}) | Râu dưới: <b>${lowerWick.toFixed(1)}đ</b> | Vol: <b>${candle.volume.toLocaleString()} HĐ</b>\n`;
+    msg += `• Vị trí: ${location.badge} | Chờ N2–N3 xác nhận`;
 
     console.log(`   ⚠️ [Tape Engine] Phát hiện Nến 1 Trough Absorption @ ${candle.close}. Vào chế độ quan sát 3 nến.`);
     await sendDerivativesMessage(msg);
