@@ -175,11 +175,11 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
     fiboZones: priceMap.fiboZones,
     liquidityMode: 'TREND',
   });
-  assert.ok(planShort.slDistance >= 2.5 && planShort.slDistance <= 6.0, `Expected wide SL 2.5-6.0, got ${planShort.slDistance}`);
+  assert.ok(planShort.slDistance >= 3.5 && planShort.slDistance <= 6.2, `Expected sweep-proof SL 3.5-6.2, got ${planShort.slDistance}`);
   assert.ok(planShort.tp1Distance >= 4.5, `Expected TP1 >= 4.5đ, got ${planShort.tp1Distance}`);
   assert.ok(planShort.tp2Distance >= 8.5, `Expected TP2 >= 8.5đ, got ${planShort.tp2Distance}`);
 
-  // Verify ProfitLockGuard does NOT lock at +2.5đ, only moves breakeven at >= +4.5đ, and locks +3.0đ at +6.5đ
+  // Verify ProfitLockGuard does NOT lock at +2.5đ, shields intra-minute wick touching initialSL, locks +1.0đ at +4.5đ, and locks +4.2đ at +7.5đ
   const guard = new ProfitLockGuard({
     side: 'SHORT',
     entryPrice: 1776.5,
@@ -187,11 +187,35 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
     currentSL: planShort.sl,
     maxProfitReached: 0,
   });
+  assert.equal(guard.evaluatePriceTick(planShort.sl).action, 'HOLD'); // Wick touching initialSL -> HOLD until close confirmation
+  assert.equal(guard.evaluateCandleCloseSL(planShort.sl + 0.1).action, 'STOP_OUT'); // Candle close beyond SL -> STOP_OUT
   assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ -> HOLD
-  const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ -> breakeven +0.8đ
+  const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ -> lock +1.0đ (1775.5)
   assert.equal(lockBE.action, 'UPDATE_SL');
-  assert.equal(lockBE.newSL, 1775.7);
-  const lockStep1 = guard.evaluatePriceTick(1770.0); // +6.5đ -> +3.0đ
+  assert.equal(lockBE.newSL, 1775.5);
+  const lockStep1 = guard.evaluatePriceTick(1769.0); // +7.5đ -> lock +4.2đ (1772.3)
   assert.equal(lockStep1.action, 'UPDATE_SL');
-  assert.equal(lockStep1.newSL, 1773.5);
+  assert.equal(lockStep1.newSL, 1772.3);
+});
+
+test('AutonomousDayManager removes 2-loss circuit breaker and opens unlimited sequential trades cleanly', async (t) => {
+  const manager = new AutonomousDayManager({ env: 'DEMO' });
+  t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
+  t.mock.method(manager.client, 'placeOrder', async () => ({ success: false, error: 'Simulated market' }));
+  t.mock.method(manager, 'sendNoti', async () => {});
+
+  // Trade 1 -> SL loss
+  await manager.openPosition({ side: 'LONG', entryPrice: 1750.0, slPrice: 1746.0, reason: 'Trade 1' });
+  await manager.closePosition(1746.0, 'SL 1');
+  // Trade 2 -> SL loss (2 consecutive losses)
+  await manager.openPosition({ side: 'LONG', entryPrice: 1744.0, slPrice: 1740.0, reason: 'Trade 2' });
+  await manager.closePosition(1740.0, 'SL 2');
+
+  assert.equal(manager.consecutiveLosses, 2);
+  assert.equal(manager.haltUntil, 0);
+  assert.equal(manager.isHalted, false);
+
+  // Trade 3 must still open immediately without halt!
+  const thirdPos = await manager.openPosition({ side: 'SHORT', entryPrice: 1742.0, slPrice: 1746.5, reason: 'Trade 3 after 2 losses' });
+  assert.ok(thirdPos, 'Must allow opening trade #3 after 2 consecutive losses');
 });

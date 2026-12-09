@@ -109,8 +109,9 @@ function classifyDominance({
   marketStructureData,
   currentPrice,
   allCandles,
+  timestampMs = null,
 }) {
-  const now = Date.now();
+  const now = Number.isFinite(timestampMs) ? timestampMs : Date.now();
   
   // Guard: Chưa đủ data → giữ nguyên classification trước đó
   if (!allCandles || allCandles.length < THRESHOLDS.minCandlesForClassification) {
@@ -120,7 +121,7 @@ function classifyDominance({
   }
   
   // Cooldown check: Không phân loại lại quá nhanh
-  if (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs) {
+  if (now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
     return _buildResult(
       _classificationState.currentDayType,
       _classificationState.confidence,
@@ -169,24 +170,21 @@ function classifyDominance({
   const bearDimensions = Object.values(scores).filter(s => s.score < -20).length;
   const isConsistent = bullDimensions >= 4 || bearDimensions >= 4;
 
-  if (compositeScore >= 60 && isConsistent) {
+  if (compositeScore >= 55 && isConsistent) {
     dayType = 'STRONG_BULL';
     confidence = Math.min(95, 60 + compositeScore * 0.35);
-  } else if (compositeScore <= -60 && isConsistent) {
+  } else if (compositeScore <= -55 && isConsistent) {
     dayType = 'STRONG_BEAR';
     confidence = Math.min(95, 60 + Math.abs(compositeScore) * 0.35);
-  } else if (compositeScore >= 25) {
+  } else if (compositeScore >= 20) {
     dayType = 'MILD_BULL';
     confidence = Math.min(80, 40 + compositeScore * 0.5);
-  } else if (compositeScore <= -25) {
+  } else if (compositeScore <= -20) {
     dayType = 'MILD_BEAR';
     confidence = Math.min(80, 40 + Math.abs(compositeScore) * 0.5);
-  } else if (Math.abs(compositeScore) <= 10 && bullDimensions <= 2 && bearDimensions <= 2) {
+  } else {
     dayType = 'SIDEWAY';
     confidence = 50;
-  } else {
-    dayType = 'CHOPPY';
-    confidence = 35;
   }
 
   // ═══════════════════════════════════════════════════════════

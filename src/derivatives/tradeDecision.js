@@ -157,6 +157,7 @@ function detectPlaybookSetup(params) {
     flowData,
     vsaPatterns = [],
     predictiveSignal = null,
+    indicators = null,
   } = params;
 
   // 0. ƯU TIÊN CAO NHẤT: SETUP ĐÓN ĐẦU THANH KHOẢN (PREDICTIVE ENTRY)
@@ -179,27 +180,71 @@ function detectPlaybookSetup(params) {
 
   const { vwap, ema20, currentZone, waveStructure, structuralBreak, fiboZones, swingPattern } = marketStructureData;
   const isLong = direction === 'LONG';
+  const mtf5m = indicators?.mtfContext?.trend5m;
+  const macdInd = indicators?.macdAnalysis;
 
-  // 0b. SWING PATTERN (Đỉnh sau thấp hơn / Đáy sau cao hơn / 2 Đỉnh / 2 Đáy)
-  if (swingPattern && swingPattern.direction === direction) {
-    return {
-      type: `SWING_${swingPattern.type}`,
-      label: `📐 MẪU HÌNH: ${swingPattern.label}`,
-      quality: 'HIGH',
-      slAnchor: swingPattern.slAnchor,
-      description: swingPattern.label,
-    };
+  // 0a. TREND PULLBACK & FIBO CONFLUENCE (Hồi về EMA20 / VWAP / Fibo thuận xu hướng EMA9/21/50 + MACD + RSI)
+  if (ema20 && vwap) {
+    const distEMA = Math.abs(candle.close - ema20);
+    const distVWAP = Math.abs(candle.close - vwap);
+    const emaBull = indicators?.ema9 && indicators?.ema21
+      ? (indicators.ema9 > indicators.ema21 && (!indicators.ema50 || candle.close > indicators.ema50))
+      : (!indicators?.ma9_26Analysis || indicators.ma9_26Analysis.isUptrend);
+    const emaBear = indicators?.ema9 && indicators?.ema21
+      ? (indicators.ema9 < indicators.ema21 && (!indicators.ema50 || candle.close < indicators.ema50))
+      : (!indicators?.ma9_26Analysis || indicators.ma9_26Analysis.isDowntrend);
+    const nearFibo = fiboZones && [fiboZones.f382, fiboZones.f500, fiboZones.f618].some(f => f && Math.abs(candle.close - f) <= 1.6);
+    const nearPullback = (candle.low <= ema20 + 1.6 && isLong) || (candle.high >= ema20 - 1.6 && !isLong) || distEMA <= 1.8 || distVWAP <= 1.8 || nearFibo;
+    const rsiInd = indicators?.rsiAnalysis;
+    const rsiVal = rsiInd?.curRSI ?? rsiInd?.value ?? 50;
+    const rsiSlopeUp = rsiInd ? (rsiInd.isSlopeUp ?? rsiInd.slope > 0) : null;
+    const macdBull = !macdInd || (macdInd.curM ? (macdInd.curM.macd > macdInd.curM.signal && macdInd.isSlopeUp) : macdInd.isSlopeUp);
+    const macdBear = !macdInd || (macdInd.curM ? (macdInd.curM.macd < macdInd.curM.signal && !macdInd.isSlopeUp) : !macdInd.isSlopeUp);
+
+    if (isLong && nearPullback && emaBull && macdBull && candle.close > vwap && candle.isGreen && rsiVal >= 45 && rsiVal <= 67 && rsiSlopeUp === true) {
+      return {
+        type: 'TREND_PULLBACK',
+        label: `🌊 PULLBACK THUẬN XU HƯỚNG (EMA9/21/50 + VWAP + RSI/MACD)`,
+        quality: 'HIGH',
+        description: `Giá hồi kiểm định EMA20/VWAP/Fibo bật tăng, đồng thuận EMA50 + RSI/MACD`,
+      };
+    }
+    if (!isLong && nearPullback && emaBear && macdBear && candle.close < vwap && !candle.isGreen && rsiVal <= 55 && rsiVal >= 33 && rsiSlopeUp === false) {
+      return {
+        type: 'TREND_PULLBACK',
+        label: `🌊 PULLBACK THUẬN XU HƯỚNG (EMA9/21/50 + VWAP + RSI/MACD)`,
+        quality: 'HIGH',
+        description: `Giá hồi kiểm định EMA20/VWAP/Fibo suy yếu, đồng thuận EMA50 + RSI/MACD`,
+      };
+    }
   }
 
-  // 0c. FIBO ZONE RETRACEMENT (Hồi về Fibo 38.2% - 50% - 61.8% quanh S/R)
-  if (fiboZones) {
+  // 0b. SWING PATTERN (Đỉnh sau thấp hơn / Đáy sau cao hơn / 2 Đỉnh / 2 Đáy) — tránh mua/bán rượt khi quá xa EMA20
+  if (swingPattern && swingPattern.direction === direction) {
+    const extDist = ema20 ? Math.abs(candle.close - ema20) : 0;
+    if (extDist <= 3.5) {
+      return {
+        type: `SWING_${swingPattern.type}`,
+        label: `📐 MẪU HÌNH: ${swingPattern.label}`,
+        quality: 'HIGH',
+        slAnchor: swingPattern.slAnchor,
+        description: swingPattern.label,
+      };
+    }
+  }
+
+  // 0c. FIBO ZONE RETRACEMENT (Hồi về Fibo 38.2% - 50% - 61.8% quanh S/R khi thuận sóng sau 09:35)
+  if (fiboZones && (!candle.time || candle.time >= '09:35')) {
     const fiboEntries = [
       { ratio: 'Fibo 61.8%', price: fiboZones.f618 },
       { ratio: 'Fibo 50.0%', price: fiboZones.f500 },
       { ratio: 'Fibo 38.2%', price: fiboZones.f382 },
     ];
     const nearFibo = fiboEntries.find(f => f.price && Math.abs(candle.close - f.price) <= 1.8);
-    if (nearFibo && ((isLong && waveStructure !== 'LOWER_HIGHS_LOWER_LOWS') || (!isLong && waveStructure !== 'HIGHER_HIGHS_HIGHER_LOWS'))) {
+    const dirOk = isLong
+      ? (waveStructure !== 'LOWER_HIGHS_LOWER_LOWS' && mtf5m !== 'BEAR')
+      : (waveStructure !== 'HIGHER_HIGHS_HIGHER_LOWS' && mtf5m !== 'BULL');
+    if (nearFibo && dirOk) {
       return {
         type: 'FIBO_ZONE',
         label: `🌀 VÙNG ${nearFibo.ratio} (${nearFibo.price})`,
@@ -279,8 +324,10 @@ function detectPlaybookSetup(params) {
     }
   }
 
-  // 4. RANGE REVERSAL (Đánh trong biên đi ngang)
-  if (currentZone === 'AT_SUPPORT' && isLong) {
+  // 4. RANGE REVERSAL (Đánh trong biên đi ngang — chỉ sau 09:30 và có đồng thuận RSI cực trị/VWAP, tránh bắt dao rơi đầu phiên)
+  const rsiRev = indicators?.rsiAnalysis?.curRSI ?? indicators?.rsiAnalysis?.value ?? 50;
+  const matureTime = !candle.time || candle.time >= '09:30';
+  if (matureTime && currentZone === 'AT_SUPPORT' && isLong && (rsiRev <= 42 || (vwap && candle.close >= vwap - 1.5))) {
     return {
       type: 'RANGE_REVERSAL',
       label: '↔️ RANGE REVERSAL (Bật lại từ biên dưới hộp)',
@@ -288,7 +335,7 @@ function detectPlaybookSetup(params) {
       description: 'Thị trường sideway, giá chạm cận dưới hỗ trợ/VAL có phản ứng gom',
     };
   }
-  if (currentZone === 'AT_RESISTANCE' && !isLong) {
+  if (matureTime && currentZone === 'AT_RESISTANCE' && !isLong && (rsiRev >= 58 || (vwap && candle.close <= vwap + 1.5))) {
     return {
       type: 'RANGE_REVERSAL',
       label: '↔️ RANGE REVERSAL (Dội lại từ biên trên hộp)',
@@ -353,50 +400,55 @@ function calculateConfidence(params) {
     layer0HardBlock = `🚫 ANTI-CLIMAX: Vol nến ${(volRatio * 100).toFixed(0)}% MA20 (>250%) — CẤM ĐU LỆNH CAO TRÀO! Smart Money đã phân phối/gom xong, đu theo làm thanh khoản!`;
   }
 
-  // Thưởng điểm nếu có tín hiệu Đón đầu (Predictive Signal) cùng chiều
+  // Thưởng điểm nếu có tín hiệu Đón đầu (Predictive Signal) cùng chiều (CHỈ thưởng mạnh khi thuận xu hướng 5M hoặc có phân kỳ)
   if (predictiveSignal && predictiveSignal.direction === direction) {
-    score += 12;
+    const mtf5 = indicators?.mtfContext?.trend5m;
+    const isPredAligned = !mtf5 || mtf5 === 'NEUTRAL' || (isLong && mtf5 === 'BULL') || (!isLong && mtf5 === 'BEAR');
+    score += isPredAligned ? 12 : 4;
     reasons.push(`🎯 Tín hiệu ĐÓN ĐẦU: ${predictiveSignal.description}`);
   }
 
   // ═════════════════════════════════════════════════════════════
-  // LỚP 1: CẤU TRÚC THỊ TRƯỜNG (MARKET STRUCTURE) — TỐI ĐA 25 ĐIỂM
+  // LỚP 1: CẤU TRÚC THỊ TRƯỜNG (MARKET STRUCTURE) — TỐI ĐA 30 ĐIỂM
   // ═════════════════════════════════════════════════════════════
   let layer1Score = 0;
   const isPredictiveReversal = predictiveSignal && (predictiveSignal.type === 'SPRING' || predictiveSignal.type === 'UPTHRUST' || predictiveSignal.type === 'EXHAUSTION');
 
-  if (isPredictiveReversal && predictiveSignal.direction === direction) {
-    // Với setup Đón Đầu Đảo Chiều (Spring/Upthrust/Exhaustion): Bản chất là bắt điểm xoay cực trị tại cản/hỗ trợ
-    layer1Score += 22;
-    reasons.push(`Cấu trúc đảo chiều cực trị (${predictiveSignal.type}) — Quét thanh khoản S/R đón đầu`);
-  } else if (marketStructureData) {
+  if (marketStructureData) {
     const { waveStructure, trendBias, swingPattern } = marketStructureData;
 
     // A. Sóng & Mẫu hình Đỉnh/Đáy (HH/HL, LH/LL, 2 Đỉnh/2 Đáy, Đỉnh sau thấp hơn, Đáy sau cao hơn)
     if (swingPattern && swingPattern.direction === direction) {
-      layer1Score += 16;
+      layer1Score += 15;
       reasons.push(`Mẫu hình: ${swingPattern.label}`);
     } else if (isLong && waveStructure === 'HIGHER_HIGHS_HIGHER_LOWS') {
-      layer1Score += 14;
+      layer1Score += 13;
       reasons.push('Cấu trúc sóng: HH/HL (Nâng đỉnh - Nâng đáy)');
     } else if (!isLong && waveStructure === 'LOWER_HIGHS_LOWER_LOWS') {
-      layer1Score += 14;
+      layer1Score += 13;
       reasons.push('Cấu trúc sóng: LH/LL (Hạ đỉnh - Hạ đáy)');
     } else if (waveStructure === 'NEUTRAL') {
-      layer1Score += 8;
+      layer1Score += 7;
       reasons.push('Cấu trúc tích lũy biên (Sideway)');
+    } else if (isPredictiveReversal && predictiveSignal.direction === direction) {
+      layer1Score += 9;
+      reasons.push(`Đón đầu đảo chiều (${predictiveSignal.type})`);
     } else {
-      // Ngược cấu trúc chính (nhẹ tay hơn nếu đang test S/R hoặc Fibo đảo chiều)
       layer1Score -= (setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type?.startsWith('SWING_')) ? 2 : 6;
       warnings.push(`Ngược cấu trúc sóng (${waveStructure})`);
     }
 
-    // B. Xu hướng tổng thể (trendBias)
+    // B. Setup Pullback / Fibo thuận xu hướng (đã qua kiểm định EMA/VWAP/RSI/MACD)
+    if (setupInfo?.type === 'TREND_PULLBACK' || setupInfo?.type === 'FIBO_ZONE') {
+      layer1Score += (setupInfo.type === 'TREND_PULLBACK' ? 12 : 6);
+    }
+
+    // C. Xu hướng tổng thể (trendBias)
     if (isLong && (trendBias === 'BULLISH' || trendBias === 'MILD_BULLISH')) {
-      layer1Score += 11;
+      layer1Score += 10;
       reasons.push(`Trend Bias: Thuận chiều TĂNG (${trendBias})`);
     } else if (!isLong && (trendBias === 'BEARISH' || trendBias === 'MILD_BEARISH')) {
-      layer1Score += 11;
+      layer1Score += 10;
       reasons.push(`Trend Bias: Thuận chiều GIẢM (${trendBias})`);
     } else if (trendBias === 'NEUTRAL') {
       layer1Score += 5;
@@ -405,20 +457,70 @@ function calculateConfidence(params) {
       warnings.push(`⚠️ Ngược Trend Bias tổng thể (${trendBias})`);
     }
   } else if (indicators && indicators.ma9_26Analysis) {
-    // Fallback nếu thiếu marketStructureData
     const ma = indicators.ma9_26Analysis;
     if (isLong && ma.isUptrend) {
-      layer1Score += 20;
+      layer1Score += 18;
       reasons.push('MA9 > MA26 — Cấu trúc Uptrend');
     } else if (!isLong && ma.isDowntrend) {
-      layer1Score += 20;
+      layer1Score += 18;
       reasons.push('MA9 < MA26 — Cấu trúc Downtrend');
     } else {
       layer1Score -= 8;
       warnings.push('⚠️ Ngược xu hướng MA ngắn hạn');
     }
   }
-  score += Math.max(0, Math.min(25, layer1Score));
+
+  // C. Đồng thuận Đa khung 5M/15M, MACD & RSI (cốt lõi lọc ngược sóng)
+  const mtf5m = indicators?.mtfContext?.trend5m;
+  const macdInd = indicators?.macdAnalysis;
+  const rsiInd = indicators?.rsiAnalysis;
+  const rsiScoreVal = rsiInd?.curRSI ?? rsiInd?.value ?? (rsiInd?.val !== undefined ? Number(rsiInd.val) : null);
+  const rsiSlopeUp = rsiInd ? (rsiInd.isSlopeUp !== undefined ? rsiInd.isSlopeUp : (rsiInd.slope > 0)) : null;
+
+  if (mtf5m && mtf5m !== 'NEUTRAL') {
+    if ((isLong && mtf5m === 'BULL') || (!isLong && mtf5m === 'BEAR')) {
+      layer1Score += 7;
+      reasons.push(`Đa khung 5M đồng thuận ${mtf5m}`);
+    } else {
+      const hasDivConfirm = isLong
+        ? (macdInd?.hasBullishDiv || (rsiScoreVal !== null && rsiScoreVal <= 34 && rsiSlopeUp))
+        : (macdInd?.hasBearishDiv || (rsiScoreVal !== null && rsiScoreVal >= 66 && rsiSlopeUp === false));
+      if (hasDivConfirm) {
+        layer1Score += 2;
+        reasons.push(`Phân kỳ đảo chiều xác nhận ngược 5M`);
+      } else {
+        layer1Score -= (isPredictiveReversal ? 14 : 9);
+        warnings.push(`⚠️ Ngược xu hướng 5M (${mtf5m}) chưa có phân kỳ`);
+      }
+    }
+  }
+
+  if (macdInd) {
+    const macdCur = macdInd.curM?.macd ?? macdInd.macd;
+    const macdSig = macdInd.curM?.signal ?? macdInd.signal;
+    const macdRising = macdInd.isSlopeUp ?? macdInd.histGrowing;
+    if (Number.isFinite(macdCur) && Number.isFinite(macdSig)) {
+      if ((isLong && macdCur >= macdSig && macdRising) || (!isLong && macdCur <= macdSig && !macdRising)) {
+        layer1Score += 5;
+        reasons.push(`MACD đồng thuận ${direction}`);
+      } else if ((isLong && macdCur >= macdSig) || (!isLong && macdCur <= macdSig)) {
+        layer1Score += 3;
+      } else if ((isLong && macdCur < macdSig && !macdRising && !macdInd.hasBullishDiv) ||
+                 (!isLong && macdCur > macdSig && macdRising && !macdInd.hasBearishDiv)) {
+        layer1Score -= 5;
+      }
+    }
+  }
+
+  if (rsiScoreVal !== null && !Number.isNaN(rsiScoreVal)) {
+    if (isLong && rsiScoreVal >= 45 && rsiScoreVal <= 69 && rsiSlopeUp !== false) {
+      layer1Score += 4;
+    } else if (!isLong && rsiScoreVal <= 55 && rsiScoreVal >= 31 && rsiSlopeUp !== true) {
+      layer1Score += 4;
+    }
+  }
+
+  score += Math.max(0, Math.min(32, layer1Score));
 
   // ═════════════════════════════════════════════════════════════
   // LỚP 2: VÙNG GIÁ QUAN TRỌNG (KEY LEVELS & VWAP) — TỐI ĐA 15 ĐIỂM
@@ -430,44 +532,43 @@ function calculateConfidence(params) {
 
     // A. Vị trí so với VWAP (Neo giá tổ chức)
     if (vwap) {
-      if (isPredictiveReversal && predictiveSignal.direction === direction) {
-        layer2Score += 8;
-        reasons.push(`Giá ${price.toFixed(1)} đón đầu đảo chiều hướng về VWAP (${vwap.toFixed(1)})`);
-      } else if (isLong && price >= vwap) {
-        layer2Score += 8;
+      if (isLong && price >= vwap) {
+        layer2Score += 9;
         reasons.push(`Giá ${price.toFixed(1)} nằm TRÊN VWAP (${vwap.toFixed(1)}) — Phe Mua kiểm soát sân chơi`);
       } else if (!isLong && price <= vwap) {
-        layer2Score += 8;
+        layer2Score += 9;
         reasons.push(`Giá ${price.toFixed(1)} nằm DƯỚI VWAP (${vwap.toFixed(1)}) — Phe Bán kiểm soát sân chơi`);
+      } else if (isPredictiveReversal && predictiveSignal.direction === direction) {
+        layer2Score += 4;
       } else {
-        layer2Score -= 4;
+        layer2Score -= 5;
         warnings.push(`⚠️ Mở lệnh ngược phía VWAP (${vwap.toFixed(1)})`);
       }
     }
 
-  // B. Vị trí so với Volume Profile & Key Levels
+  // B. Vị trí so với Volume Profile, Fibo & Key Levels
   if (marketStructureData) {
     const supportPrice = marketStructureData.nearestSupport?.price ?? marketStructureData.val ?? marketStructureData.todayRange?.low;
     const resistPrice = marketStructureData.nearestResistance?.price ?? marketStructureData.vah ?? marketStructureData.todayRange?.high;
 
-    if (isLong && (currentZone === 'AT_SUPPORT' || (isPredictiveReversal && predictiveSignal.type === 'SPRING'))) {
-      layer2Score += 7;
-      reasons.push(`Vị thế tại vùng Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'VAL'}) — Điểm vào an toàn`);
-    } else if (!isLong && (currentZone === 'AT_RESISTANCE' || (isPredictiveReversal && predictiveSignal.type === 'UPTHRUST'))) {
-      layer2Score += 7;
-      reasons.push(`Vị thế tại vùng Kháng cự (${resistPrice ? resistPrice.toFixed(1) : 'VAH'}) — Điểm vào an toàn`);
-    } else if (isLong && (currentZone === 'AT_RESISTANCE' || (resistPrice && Math.abs(candle.close - resistPrice) <= 1.8))) {
-      layer2Score -= 10;
+    if (isLong && (currentZone === 'AT_SUPPORT' || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'SPRING'))) {
+      layer2Score += 8;
+      reasons.push(`Vị thế thuận vùng cấu trúc/Fibo/Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'VAL'})`);
+    } else if (!isLong && (currentZone === 'AT_RESISTANCE' || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'UPTHRUST'))) {
+      layer2Score += 8;
+      reasons.push(`Vị thế thuận vùng cấu trúc/Fibo/Kháng cự (${resistPrice ? resistPrice.toFixed(1) : 'VAH'})`);
+    } else if (isLong && (currentZone === 'AT_RESISTANCE' || (resistPrice && Math.abs(candle.close - resistPrice) <= 1.5))) {
+      layer2Score -= 8;
       warnings.push(`🚨 Mở LONG ngay sát Cản (${resistPrice ? resistPrice.toFixed(1) : 'Đỉnh'}) — Dễ dính cản dội lại!`);
-    } else if (!isLong && (currentZone === 'AT_SUPPORT' || (supportPrice && Math.abs(candle.close - supportPrice) <= 1.8))) {
-      layer2Score -= 10;
+    } else if (!isLong && (currentZone === 'AT_SUPPORT' || (supportPrice && Math.abs(candle.close - supportPrice) <= 1.5))) {
+      layer2Score -= 8;
       warnings.push(`🚨 Mở SHORT ngay sát Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'Đáy'}) — Dễ dính hỗ trợ bật lên!`);
     } else {
-      layer2Score += 4;
+      layer2Score += 5;
     }
   }
   }
-  score += Math.max(0, Math.min(15, layer2Score));
+  score += Math.max(0, Math.min(18, layer2Score));
 
   // ═════════════════════════════════════════════════════════════
   // LỚP 3: HÀNH ĐỘNG GIÁ & DÒNG LỆNH (PA & FLOW) — TỐI ĐA 25 ĐIỂM
@@ -529,14 +630,14 @@ function calculateConfidence(params) {
     }
   }
 
-  // C. Chất lượng thân nến và râu nến
-  if (candle.body >= 1.5) {
-    if (candle.isGreen && candle.upperWick <= candle.body * 0.4 && isLong) {
-      layer3Score += 5;
-      reasons.push(`Nến đặc tăng ${candle.body.toFixed(1)}đ, râu trên ngắn — Dứt khoát`);
-    } else if (!candle.isGreen && candle.lowerWick <= candle.body * 0.4 && !isLong) {
-      layer3Score += 5;
-      reasons.push(`Nến đặc giảm ${candle.body.toFixed(1)}đ, râu dưới ngắn — Lực bán dứt khoát`);
+  // C. Lịch sử hồi phục / thân nến đẩy
+  if (candle.body >= 0.5) {
+    if (candle.isGreen && candle.upperWick <= candle.body * 0.65 && isLong) {
+      layer3Score += candle.body >= 1.2 ? 8 : 6;
+      reasons.push(`Nến đẩy tăng ${candle.body.toFixed(1)}đ, lực cầu dứt khoát`);
+    } else if (!candle.isGreen && candle.lowerWick <= candle.body * 0.65 && !isLong) {
+      layer3Score += candle.body >= 1.2 ? 8 : 6;
+      reasons.push(`Nến đẩy giảm ${candle.body.toFixed(1)}đ, lực bán dứt khoát`);
     }
   }
   score += Math.max(0, Math.min(25, layer3Score));
@@ -550,10 +651,13 @@ function calculateConfidence(params) {
 
   // Ưu tiên tỷ lệ Vol Ratio nếu có
   if (volRatio !== null && volRatio !== undefined) {
-    if (volRatio >= 1.2 && volRatio <= 2.2) {
+    if (volRatio >= 1.05 && volRatio <= 2.3) {
       layer4Score += 15;
       reasons.push(`Vol tương đối đạt chuẩn: ${(volRatio * 100).toFixed(0)}% MA20 Vol — Dòng tiền đẩy thực`);
-    } else if (volRatio > 2.2 && volRatio <= 3.0) {
+    } else if (volRatio >= 0.8 && volRatio < 1.05) {
+      layer4Score += 10;
+      reasons.push(`Vol ổn định (${(volRatio * 100).toFixed(0)}% MA20 Vol)`);
+    } else if (volRatio > 2.3 && volRatio <= 3.0) {
       layer4Score += 9;
       warnings.push(`Vol tăng đột biến ${(volRatio * 100).toFixed(0)}% MA20 Vol — Cẩn trọng FOMO`);
     } else if (volRatio > 3.0) {
@@ -655,12 +759,14 @@ function calculateConfidence(params) {
   let hardBlockReason = layer0HardBlock || null;
   const price = candle.close;
 
-  // Trích xuất RSI
+  // Trích xuất RSI (tương thích cả curRSI, value, val)
   const rsiVal = indicators?.rsiAnalysis?.curRSI !== undefined
     ? Number(indicators.rsiAnalysis.curRSI)
-    : (indicators?.rsiAnalysis?.val !== undefined
-      ? Number(indicators.rsiAnalysis.val)
-      : (indicators?.rsi ? Number(indicators.rsi) : null));
+    : (indicators?.rsiAnalysis?.value !== undefined
+      ? Number(indicators.rsiAnalysis.value)
+      : (indicators?.rsiAnalysis?.val !== undefined
+        ? Number(indicators.rsiAnalysis.val)
+        : (indicators?.rsi ? Number(indicators.rsi) : null)));
 
   // HARD BLOCK 1: HỖ TRỢ / KHÁNG CỰ & CẤU TRÚC PHÁ VỠ
   if (marketStructureData) {
@@ -669,41 +775,97 @@ function calculateConfidence(params) {
     const isBreakdown = marketStructureData.structuralBreak === 'CONFIRMED_BREAKDOWN';
     const isBreakout = marketStructureData.structuralBreak === 'CONFIRMED_BREAKOUT';
 
-    // A. Chặn SHORT ngay sát hỗ trợ:
-    // Nếu giá đang nằm ngay trên hỗ trợ (từ support - 0.3đ đến support + 1.8đ) và CHƯA có xác nhận thủng đáy
+    // A. Chặn SHORT ngay sát hỗ trợ / Đáy ngày (tránh bán đúng đáy rút chân)
     if (!isLong && supportPrice) {
       const distToSupport = price - supportPrice;
-      if (distToSupport >= -0.3 && distToSupport <= 1.8 && !isBreakdown) {
-        hardBlockReason = `🚨 CẤM MỞ SHORT NGAY SÁT HỖ TRỢ (${supportPrice.toFixed(1)}) — Giá ${price.toFixed(1)} chưa có xác nhận thủng đáy, nguy cơ dính Short Squeeze bẫy rút chân rất cao! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
+      const dayLowDist = marketStructureData.todayRange?.low ? (price - marketStructureData.todayRange.low) : 99;
+      const minClearance = (setupInfo?.type === 'TREND_PULLBACK' || setupInfo?.type === 'TREND_FOLLOWING') ? 3.5 : 2.2;
+      if ((distToSupport >= -0.3 && distToSupport <= 2.2 && !isBreakdown) || (dayLowDist >= 0 && dayLowDist <= minClearance && !isBreakdown)) {
+        hardBlockReason = `🚨 CẤM MỞ SHORT NGAY SÁT HỖ TRỢ/ĐÁY NGÀY (${Math.min(supportPrice, marketStructureData.todayRange?.low || supportPrice).toFixed(1)}) — Giá ${price.toFixed(1)} thiếu dư địa giảm! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
       }
     }
 
-    // B. Chặn LONG ngay sát kháng cự:
-    // Nếu giá đang nằm ngay dưới cản (từ resist - 1.8đ đến resist + 0.3đ) và CHƯA có xác nhận vượt đỉnh
+    // B. Chặn LONG ngay sát kháng cự / Đỉnh ngày
     if (isLong && resistPrice) {
       const distToResist = resistPrice - price;
-      if (distToResist >= -0.3 && distToResist <= 1.8 && !isBreakout) {
-        hardBlockReason = `🚨 CẤM MỞ LONG NGAY SÁT KHÁNG CỰ (${resistPrice.toFixed(1)}) — Giá ${price.toFixed(1)} chưa có xác nhận vượt đỉnh, nguy cơ dính Bull Trap dội ngược rất cao! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
+      const dayHighDist = marketStructureData.todayRange?.high ? (marketStructureData.todayRange.high - price) : 99;
+      const minClearance = (setupInfo?.type === 'TREND_PULLBACK' || setupInfo?.type === 'TREND_FOLLOWING') ? 3.5 : 2.2;
+      if ((distToResist >= -0.3 && distToResist <= 2.2 && !isBreakout) || (dayHighDist >= 0 && dayHighDist <= minClearance && !isBreakout)) {
+        hardBlockReason = `🚨 CẤM MỞ LONG NGAY SÁT KHÁNG CỰ/ĐỈNH NGÀY (${Math.max(resistPrice, marketStructureData.todayRange?.high || resistPrice).toFixed(1)}) — Giá ${price.toFixed(1)} thiếu dư địa tăng! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
       }
     }
 
-    // C. Vùng dãn quá xa VWAP (nới lên ±7.5đ thay vì 4.0đ để không chặn sóng trend)
+    // C. Vùng dãn quá xa VWAP & Đuổi sóng quá đà khỏi EMA20 (tránh mua đỉnh HH/HL, bán đáy LH/LL)
+    if (marketStructureData.ema20 && !isPredictiveReversal) {
+      const emaDist = price - marketStructureData.ema20;
+      if (isLong && emaDist >= 4.5 && (rsiVal === null || rsiVal >= 63)) {
+        hardBlockReason = `⚠️ Giá đã chạy quá xa EMA20 (+${emaDist.toFixed(1)}đ, RSI ${rsiVal?.toFixed(1) || 'N/A'}) — Chờ nhịp hồi về EMA20/Fibo mới LONG!`;
+      } else if (!isLong && emaDist <= -4.5 && (rsiVal === null || rsiVal <= 37)) {
+        hardBlockReason = `⚠️ Giá đã rơi quá xa EMA20 (-${Math.abs(emaDist).toFixed(1)}đ, RSI ${rsiVal?.toFixed(1) || 'N/A'}) — Chờ nhịp hồi về EMA20/Fibo mới SHORT!`;
+      }
+    }
+
     if (marketStructureData.vwap) {
       const vwapDiff = price - marketStructureData.vwap;
-      if (!isLong && vwapDiff <= -7.5 && !hardBlockReason) {
-        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) — ĐỨNG NGOÀI.`;
-      } else if (isLong && vwapDiff >= 7.5 && !hardBlockReason) {
-        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) — ĐỨNG NGOÀI.`;
+      const trend5mAlign = (isLong && indicators?.mtfContext?.trend5m === 'BULL') || (!isLong && indicators?.mtfContext?.trend5m === 'BEAR');
+      const vwapCap = trend5mAlign ? 14.0 : 9.0;
+      if (!isLong && vwapDiff <= -vwapCap && !hardBlockReason && (rsiVal === null || rsiVal <= 28)) {
+        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) & RSI quá bán — ĐỨNG NGOÀI.`;
+      } else if (isLong && vwapDiff >= vwapCap && !hardBlockReason && (rsiVal === null || rsiVal >= 72)) {
+        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) & RSI quá mua — ĐỨNG NGOÀI.`;
       }
     }
   }
 
-  // HARD BLOCK 2: RSI CỰC TRỊ
+  // HARD BLOCK 1B: CHẶN ĐÁNH NGƯỢC VWAP / EMA TREND / MACD KHI THIẾU PHÂN KỲ XÁC NHẬN
+  if (marketStructureData?.vwap && indicators?.macdAnalysis) {
+    const vwapPx = marketStructureData.vwap;
+    const macdCur = indicators.macdAnalysis.curM?.macd ?? indicators.macdAnalysis.macd;
+    const macdSig = indicators.macdAnalysis.curM?.signal ?? indicators.macdAnalysis.signal;
+    const hasBullDiv = Boolean(indicators.macdAnalysis.hasBullishDiv);
+    const hasBearDiv = Boolean(indicators.macdAnalysis.hasBearishDiv);
+    const emaDown = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 < indicators.ema21) : Boolean(indicators?.ma9_26Analysis?.isDowntrend);
+    const emaUp = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 > indicators.ema21) : Boolean(indicators?.ma9_26Analysis?.isUptrend);
+
+    if (isLong && ((price < vwapPx) || emaDown) && Number.isFinite(macdCur) && macdCur < macdSig && !hasBullDiv && (rsiVal === null || rsiVal > 30)) {
+      hardBlockReason = `🚫 Ngược cấu trúc tăng (Giá/EMA dưới VWAP hoặc MACD âm) — Chờ đồng thuận mới LONG.`;
+    } else if (!isLong && ((price > vwapPx) || emaUp) && Number.isFinite(macdCur) && macdCur > macdSig && !hasBearDiv && (rsiVal === null || rsiVal < 70)) {
+      hardBlockReason = `🚫 Ngược cấu trúc giảm (Giá/EMA trên VWAP hoặc MACD dương) — Chờ đồng thuận mới SHORT.`;
+    }
+
+    // Yêu cầu đồng thuận 5M (EMA5/13) & EMA50 cho mọi setup trừ khi có phân kỳ đảo chiều cực mạnh
+    const trend5m = indicators?.mtfContext?.trend5m;
+    const macdDiv = isLong ? indicators?.macdAnalysis?.hasBullishDiv : indicators?.macdAnalysis?.hasBearishDiv;
+    if (!hardBlockReason && !isPredictiveReversal) {
+      if (trend5m && ((isLong && trend5m === 'BEAR') || (!isLong && trend5m === 'BULL')) && !macdDiv) {
+        hardBlockReason = `🚫 Ngược xu hướng 5M (${trend5m}) — Chờ đồng thuận 5M mới vào ${direction}.`;
+      } else if (indicators?.ema50) {
+        if (isLong && price < indicators.ema50) {
+          hardBlockReason = `🚫 Giá ${price.toFixed(1)} vẫn dưới EMA50 (${indicators.ema50}) — Chờ vượt EMA50 mới LONG.`;
+        } else if (!isLong && price > indicators.ema50) {
+          hardBlockReason = `🚫 Giá ${price.toFixed(1)} vẫn trên EMA50 (${indicators.ema50}) — Chờ gãy EMA50 mới SHORT.`;
+        }
+      }
+    }
+  }
+
+  // HARD BLOCK 1C: CHẶN BẮT ĐỈNH/ĐÁY RỦI RO (UPTHRUST/EXHAUSTION/RANGE_REVERSAL) KHI NGƯỢC XU HƯỚNG 5M HOẶC THIẾU ĐỒNG THUẬN
+  if (!hardBlockReason && (setupInfo?.type === 'RANGE_REVERSAL' || setupInfo?.type === 'SWING_DOUBLE_TOP' || setupInfo?.type === 'SWING_DOUBLE_BOTTOM' || setupInfo?.type === 'EXHAUSTION' || setupInfo?.type === 'UPTHRUST')) {
+    const trend5m = indicators?.mtfContext?.trend5m;
+    if ((isLong && trend5m === 'BEAR') || (!isLong && trend5m === 'BULL') || (setupInfo?.type === 'UPTHRUST' && !indicators?.macdAnalysis?.hasBearishDiv)) {
+      hardBlockReason = `🚫 Setup ${setupInfo.type} chưa đủ phân kỳ/đồng thuận 5M (${trend5m || 'N/A'}) — Đứng ngoài quan sát.`;
+    }
+  }
+
+  // HARD BLOCK 2: RSI CỰC TRỊ & LỌC NHIỄU ĐẦU PHIÊN (< 09:20)
+  if (!hardBlockReason && candle.time && candle.time >= '09:00' && candle.time < '09:20') {
+    hardBlockReason = `⏳ Đầu phiên ${candle.time} (< 09:20): Chờ ổn định cung cầu sau mở cửa.`;
+  }
   if (rsiVal !== null && !isNaN(rsiVal)) {
-    if (!isLong && rsiVal <= 32 && !hardBlockReason) {
-      hardBlockReason = `🚨 CẤM MỞ SHORT KHI RSI QUÁ BÁN (${rsiVal.toFixed(1)}) — Dư địa giảm cạn kiệt, xác suất bật giật ngược rất cao! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
-    } else if (isLong && rsiVal >= 68 && !hardBlockReason) {
-      hardBlockReason = `🚨 CẤM MỞ LONG KHI RSI QUÁ MUA (${rsiVal.toFixed(1)}) — Dễ dính phân kỳ đỉnh hoặc chốt lời cao trào! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
+    if (!isLong && rsiVal <= 26 && !hardBlockReason) {
+      hardBlockReason = `🚨 CẤM MỞ SHORT KHI RSI QUÁ BÁN CỰC ĐOAN (${rsiVal.toFixed(1)}) — Dễ dính Short Squeeze bật ngược!`;
+    } else if (isLong && rsiVal >= 74 && !hardBlockReason) {
+      hardBlockReason = `🚨 CẤM MỞ LONG KHI RSI QUÁ MUA CỰC ĐOAN (${rsiVal.toFixed(1)}) — Dễ dính chốt lời cao trào!`;
     }
   }
 
@@ -731,7 +893,8 @@ function calculateConfidence(params) {
   else { level = 'VERY_LOW'; levelEmoji = '🚫'; }
 
   const criticalWarnings = warnings.filter(w => w.includes('🚨') || w.includes('💀'));
-  const shouldTrade = confidence >= 60 && criticalWarnings.length === 0 && !hardBlockReason;
+  const minConfReq = (setupInfo?.type === 'TREND_FOLLOWING' || setupInfo?.type === 'SWING_DOUBLE_TOP' || setupInfo?.type === 'SWING_DOUBLE_BOTTOM' || setupInfo?.type === 'FAILED_BREAKOUT') ? 70 : 60;
+  const shouldTrade = confidence >= minConfReq && criticalWarnings.length === 0 && !hardBlockReason;
   const shouldAvoid = confidence < 50 || criticalWarnings.length > 0 || !!hardBlockReason;
 
   // Xác định rõ lý do đứng ngoài quan sát
@@ -766,9 +929,12 @@ function calculateConfidence(params) {
 function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
   const {
     atr = 2.5,
+    atr5m = 3.2,
     keyLevels = [],
     swingHighs = [],
     swingLows = [],
+    swingHighs5m = [],
+    swingLows5m = [],
     fiboZones = null,
     slAnchor = null,
     liquidityMode = 'SCALP',
@@ -776,24 +942,49 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
   } = options;
 
   const isLong = direction === 'LONG';
-  const MIN_ZONE_SL = 2.5;
-  const MAX_ZONE_SL = 6.0;
-  const buffer = 1.0;
+  const MIN_ZONE_SL = 3.5;
+  const MAX_ZONE_SL = 5.8;
+  const buffer = Math.max(1.6, parseFloat((Math.max(atr, (atr5m || atr) * 0.5) * 0.95).toFixed(1)));
 
-  // 1. Xác định điểm đặt Stoploss theo vùng cấu trúc (Swing / S-R / Fibo + buffer)
+  // 1. Xác định điểm đặt Stoploss theo vùng cấu trúc (Ưu tiên Swing 5M -> Anchor mẫu hình -> Swing 1M -> Fibo/S-R + sweep buffer)
   let slDistance = options.slDistance ? parseFloat(Math.abs(options.slDistance).toFixed(1)) : null;
-  let slReason = 'Theo biên độ ATR/vùng chuẩn';
+  let slReason = 'Theo biên độ ATR/vùng cấu trúc';
 
   if (!slDistance && options.sl) {
     slDistance = parseFloat(Math.abs(entry - options.sl).toFixed(1));
     slReason = 'Theo điểm vô hiệu setup';
   }
 
+  // Ưu tiên đỉnh/đáy 5M để né quét râu 1M
+  if (!slDistance) {
+    if (isLong && Array.isArray(swingLows5m) && swingLows5m.length > 0) {
+      const sw5 = swingLows5m.filter(p => p < entry - 0.8).sort((a, b) => b - a);
+      for (const sw of sw5) {
+        const dist = parseFloat((entry - sw + buffer).toFixed(1));
+        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
+          slDistance = dist;
+          slReason = `Dưới Swing Low 5M ${sw.toFixed(1)} (+${buffer}đ đệm quét râu)`;
+          break;
+        }
+      }
+    } else if (!isLong && Array.isArray(swingHighs5m) && swingHighs5m.length > 0) {
+      const sh5 = swingHighs5m.filter(p => p > entry + 0.8).sort((a, b) => a - b);
+      for (const sw of sh5) {
+        const dist = parseFloat((sw - entry + buffer).toFixed(1));
+        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
+          slDistance = dist;
+          slReason = `Trên Swing High 5M ${sw.toFixed(1)} (+${buffer}đ đệm quét râu)`;
+          break;
+        }
+      }
+    }
+  }
+
   if (!slDistance && Number.isFinite(slAnchor)) {
     const rawAnchorDist = isLong ? (entry - slAnchor + buffer) : (slAnchor - entry + buffer);
     if (rawAnchorDist >= MIN_ZONE_SL && rawAnchorDist <= MAX_ZONE_SL) {
       slDistance = parseFloat(rawAnchorDist.toFixed(1));
-      slReason = `Ngoài mốc cấu trúc ${slAnchor.toFixed(1)}`;
+      slReason = `Ngoài mốc cấu trúc ${slAnchor.toFixed(1)} (+${buffer}đ)`;
     }
   }
 
@@ -804,7 +995,7 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
         const dist = parseFloat((entry - sw + buffer).toFixed(1));
         if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
           slDistance = dist;
-          slReason = `Dưới Swing Low ${sw.toFixed(1)}`;
+          slReason = `Dưới Swing Low 1M ${sw.toFixed(1)} (+${buffer}đ)`;
           break;
         }
       }
@@ -814,7 +1005,7 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
         const dist = parseFloat((sw - entry + buffer).toFixed(1));
         if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
           slDistance = dist;
-          slReason = `Trên Swing High ${sw.toFixed(1)}`;
+          slReason = `Trên Swing High 1M ${sw.toFixed(1)} (+${buffer}đ)`;
           break;
         }
       }
@@ -842,16 +1033,21 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
   }
 
   if (!slDistance) {
-    slDistance = parseFloat(Math.min(5.2, Math.max(3.0, atr * 1.6)).toFixed(1));
+    slDistance = parseFloat(Math.min(5.5, Math.max(3.6, atr * 1.7)).toFixed(1));
   }
   slDistance = parseFloat(Math.max(MIN_ZONE_SL, Math.min(MAX_ZONE_SL, slDistance)).toFixed(1));
 
-  // 2. Xác định TP1 & TP2 theo vùng Hỗ trợ / Kháng cự / Fibo tiếp theo (R:R chuẩn >= 1:1.5 và >= 1:2.5)
-  const minTP1Dist = parseFloat(Math.max(4.5, slDistance * 1.5).toFixed(1));
-  const minTP2Dist = parseFloat(Math.max(8.5, slDistance * (liquidityMode !== 'SCALP' ? 3.0 : 2.5)).toFixed(1));
+  // 2. Xác định TP1 & TP2 theo vùng Hỗ trợ / Kháng cự / Fibo / Fibo Extension (khớp biên sóng thực chiến 5–9.5đ)
+  const minTP1Dist = parseFloat(Math.max(4.5, slDistance * 1.2).toFixed(1));
+  const minTP2Dist = parseFloat(Math.max(8.5, Math.min(9.5, slDistance * 1.6)).toFixed(1));
 
   let tp1Distance = minTP1Dist;
   let tp2Distance = minTP2Dist;
+
+  // Chỉnh sửa khoảng SL/TP khi setup pullback có độ rủi ro rõ ràng
+  if (setupType === 'TREND_PULLBACK' && slDistance > 5.8) {
+    slDistance = 5.5;
+  }
 
   const targetPool = [];
   if (Array.isArray(keyLevels)) {
@@ -864,7 +1060,10 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
     }
   }
   if (fiboZones) {
-    for (const fp of [fiboZones.low, fiboZones.f618, fiboZones.f500, fiboZones.f382, fiboZones.high]) {
+    for (const fp of [
+      fiboZones.low, fiboZones.f618, fiboZones.f500, fiboZones.f382, fiboZones.high,
+      fiboZones.ext1272Up, fiboZones.ext1618Up, fiboZones.ext1272Down, fiboZones.ext1618Down,
+    ]) {
       if (fp && ((isLong && fp > entry) || (!isLong && fp < entry))) targetPool.push(fp);
     }
   }
@@ -874,11 +1073,11 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
 
   const t1Cand = sortedTargets.find(p => Math.abs(p - entry) >= minTP1Dist);
   if (t1Cand !== undefined) {
-    tp1Distance = parseFloat(Math.min(minTP1Dist + 3.0, Math.abs(t1Cand - entry)).toFixed(1));
+    tp1Distance = parseFloat(Math.min(minTP1Dist + 1.5, Math.abs(t1Cand - entry)).toFixed(1));
   }
-  const t2Cand = sortedTargets.find(p => Math.abs(p - entry) >= Math.max(minTP2Dist, tp1Distance + 3.0));
+  const t2Cand = sortedTargets.find(p => Math.abs(p - entry) >= Math.max(minTP2Dist, tp1Distance + 2.0));
   if (t2Cand !== undefined) {
-    tp2Distance = parseFloat(Math.min(18.0, Math.abs(t2Cand - entry)).toFixed(1));
+    tp2Distance = parseFloat(Math.min(8.5, Math.abs(t2Cand - entry)).toFixed(1));
   }
 
   const sl = isLong ? parseFloat((entry - slDistance).toFixed(1)) : parseFloat((entry + slDistance).toFixed(1));

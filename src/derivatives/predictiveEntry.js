@@ -40,11 +40,12 @@ const PREDICTIVE_THRESHOLDS = {
   // Key Liquidity Pool proximity
   keyLevelProximity: 3.5,        // Giá nằm trong vùng 3.5đ quanh key level / Fibo
 
-  // SL/TP theo vùng cấu trúc (thoáng hơn, không bó 1-1.8đ dễ bị quét râu)
-  defaultSLPoints: 3.0,
-  minSLPoints: 2.5,
-  maxSLPoints: 5.5,
-  tpMinRatio: 1.8,               // R:R tối thiểu 1:1.8
+  // SL/TP theo vùng cấu trúc & chống quét râu (3.5đ - 8.5đ; margin 2.0đ ngoài đỉnh/đáy quét)
+  sweepMargin: 2.0,
+  defaultSLPoints: 4.5,
+  minSLPoints: 3.5,
+  maxSLPoints: 6.8,
+  tpMinRatio: 1.5,               // R:R tối thiểu 1:1.5
 };
 
 /**
@@ -66,28 +67,30 @@ function analyzePredictiveEntry({
   marketStructureData,
   dominanceResult,
   volMA20,
+  indicators = null,
 }) {
   if (!candle || !allCandles || allCandles.length < 10) return null;
   
   const safeVolMA20 = volMA20 || 2000;
   const volRatio = candle.volume / safeVolMA20;
+  const ctxInfo = { vwap: marketStructureData?.vwap || null, volRatio };
 
-  // Collect key levels
+  // Collect key levels (including 1M/5M swings & Fibo zones)
   const keyLevels = _extractKeyLevels(marketStructureData);
   
   // Run all 4 signal detectors (Spring, Upthrust, Quiet Accumulation, Exhaustion)
   const signals = [];
   
-  const spring = _detectSpring(candle, allCandles, flowData, keyLevels, safeVolMA20);
+  const spring = _detectSpring(candle, allCandles, flowData, keyLevels, safeVolMA20, indicators, ctxInfo);
   if (spring) signals.push(spring);
   
-  const upthrust = _detectUpthrust(candle, allCandles, flowData, keyLevels, safeVolMA20);
+  const upthrust = _detectUpthrust(candle, allCandles, flowData, keyLevels, safeVolMA20, indicators, ctxInfo);
   if (upthrust) signals.push(upthrust);
   
-  const quietAccum = _detectQuietAccumulation(candle, allCandles, flowData, keyLevels, safeVolMA20);
+  const quietAccum = _detectQuietAccumulation(candle, allCandles, flowData, keyLevels, safeVolMA20, indicators);
   if (quietAccum) signals.push(quietAccum);
   
-  const exhaustion = _detectExhaustion(candle, allCandles, flowData, safeVolMA20);
+  const exhaustion = _detectExhaustion(candle, allCandles, flowData, safeVolMA20, indicators, ctxInfo);
   if (exhaustion) signals.push(exhaustion);
 
   // NẾU CÓ TÍN HIỆU ĐÓN ĐẦU (SPRING, UPTHRUST, EXHAUSTION, QUIET ACCUMULATION):
@@ -149,17 +152,18 @@ function analyzePredictiveEntry({
 // SIGNAL 1: SPRING DETECTION (Bullish Reversal at Support)
 // Giá quét dưới PDL/Session Low → Sell Absorption → Pin bar
 // ═══════════════════════════════════════════════════════════════
-function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
-  // Chỉ xét nến có râu dưới dài (pin bar bullish)
+function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20, indicators = null, ctxInfo = {}) {
+  // Chỉ xét nến có râu dưới dài (pin bar bullish) & vol đủ dòng tiền (>= 0.8x MA20)
   if (candle.lowerWick < PREDICTIVE_THRESHOLDS.springWickMin) return null;
+  if ((ctxInfo.volRatio || candle.volume / (volMA20 || 2000)) < 0.75) return null;
   
   // Nến phải đóng ở nửa trên body (buying pressure)
   const totalRange = candle.high - candle.low;
   if (totalRange < 1.0) return null;
   const closePosition = (candle.close - candle.low) / totalRange;
-  if (closePosition < 0.4) return null; // Close phải nằm trên 40% range
+  if (closePosition < 0.45) return null; // Close phải nằm trên 45% range
   
-  // Check proximity to key support levels (including Fibo & VAL)
+  // Check proximity to key support levels (bỏ SESSION_LOW rơi tự do nếu ngược xu hướng)
   const nearbySupport = keyLevels.filter(l => 
     (l.type === 'SUPPORT' || l.type === 'PDL' || l.type === 'SESSION_LOW' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT' || l.type === 'FIBO') &&
     l.price && Math.abs(candle.low - l.price) <= PREDICTIVE_THRESHOLDS.keyLevelProximity
@@ -169,13 +173,13 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
   
   // Check Sell Absorption (optional boost)
   let absorptionBoost = 0;
-  if (flowData?.absorption?.detected === 'SELL_ABSORPTION') {
+  if (flowData?.absorption?.detected && (flowData.absorption.detected === 'SELL_ABSORPTION' || flowData.absorption.type === 'BOTTOM_ABSORPTION')) {
     absorptionBoost = 15;
   }
   
   // Check Delta: should be recovering (delta positive or turning positive)
   let deltaBoost = 0;
-  if (flowData?.delta?.trend === 'POSITIVE') {
+  if (flowData?.delta?.trend === 'POSITIVE' || flowData?.delta?.trend === 'BULLISH') {
     deltaBoost = 10;
   }
   
@@ -183,15 +187,35 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
   const preceding = allCandles.slice(-6, -1);
   const redCandles = preceding.filter(c => !c.isGreen).length;
   if (redCandles < 2) return null; // Cần ít nhất 2 nến đỏ trước đó
+
+  // Chống bắt dao rơi giữa Downtrend khi KHÔNG có Phân kỳ dương + RSI quá bán sâu
+  const rsiVal = indicators?.rsiAnalysis?.curRSI ?? indicators?.rsiAnalysis?.value ?? null;
+  const macdBullDiv = Boolean(indicators?.macdAnalysis?.hasBullishDiv);
+  const belowVwap = ctxInfo.vwap ? candle.close < ctxInfo.vwap - 0.5 : false;
+  const emaBear = indicators?.ema9 && indicators?.ema21 ? indicators.ema9 < indicators.ema21 : indicators?.ma9_26Analysis?.isDowntrend;
+  if (belowVwap && emaBear && !macdBullDiv && (rsiVal === null || rsiVal > 30)) {
+    return null;
+  }
   
-  // SL đặt thoáng dưới râu/vùng hỗ trợ (2.5đ - 5.5đ tránh bị quét oan)
-  let rawSlDistance = candle.close - (candle.low - 1.0);
+  // SL đặt thoáng ngoài đáy quét + sweep buffer (3.5đ - 8.5đ tránh bị râu lái quét vô duyên)
+  const atr = indicators?.atr || 2.0;
+  const sweepMargin = Math.max(PREDICTIVE_THRESHOLDS.sweepMargin, parseFloat((atr * 1.0).toFixed(1)));
+  const recentLow = Math.min(
+    candle.low,
+    ...preceding.slice(-2).map(c => (Number.isFinite(c.low) ? c.low : Math.min(c.open ?? candle.low, c.close ?? candle.low)))
+  );
+  let rawSlDistance = candle.close - (recentLow - sweepMargin);
   let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawSlDistance.toFixed(1))));
   const sl = parseFloat((candle.close - slDistance).toFixed(1));
   
-  const tp1 = parseFloat((candle.close + Math.max(5.0, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
-  const tp2 = parseFloat((candle.close + Math.max(9.0, slDistance * 3.0)).toFixed(1));
+  const tp1 = parseFloat((candle.close + Math.max(5.5, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
+  const tp2 = parseFloat((candle.close + Math.max(10.0, slDistance * 2.8)).toFixed(1));
   
+  let trendAdj = 0;
+  if (!belowVwap && !emaBear) trendAdj = 10;
+  else if (macdBullDiv || (rsiVal !== null && rsiVal <= 30)) trendAdj = 6;
+  else if (emaBear) trendAdj = -15;
+
   const baseConfidence = 55;
   const wickBonus = Math.min(15, (candle.lowerWick - PREDICTIVE_THRESHOLDS.springWickMin) * 10);
   const levelBonus = nearbySupport.length * 5;
@@ -199,7 +223,7 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
   return {
     type: 'SPRING',
     direction: 'LONG',
-    confidence: Math.min(90, baseConfidence + wickBonus + levelBonus + absorptionBoost + deltaBoost),
+    confidence: Math.max(30, Math.min(92, baseConfidence + wickBonus + levelBonus + absorptionBoost + deltaBoost + trendAdj)),
     entryPrice: candle.close,
     sl,
     tp1,
@@ -216,15 +240,16 @@ function _detectSpring(candle, allCandles, flowData, keyLevels, volMA20) {
 // SIGNAL 2: UPTHRUST DETECTION (Bearish Reversal at Resistance)
 // Giá quét trên PDH/Session High → Buy Absorption → Shooting star
 // ═══════════════════════════════════════════════════════════════
-function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20) {
-  // Nến phải có râu trên dài (shooting star bearish)
+function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20, indicators = null, ctxInfo = {}) {
+  // Nến phải có râu trên dài (shooting star bearish) & vol đủ dòng tiền (>= 0.8x MA20)
   if (candle.upperWick < PREDICTIVE_THRESHOLDS.upthrustWickMin) return null;
+  if ((ctxInfo.volRatio || candle.volume / (volMA20 || 2000)) < 0.75) return null;
   
   // Nến phải đóng ở nửa dưới body (selling pressure)
   const totalRange = candle.high - candle.low;
   if (totalRange < 1.0) return null;
   const closePosition = (candle.close - candle.low) / totalRange;
-  if (closePosition > 0.6) return null; // Close phải nằm dưới 60% range
+  if (closePosition > 0.55) return null; // Close phải nằm dưới 55% range
   
   // Check proximity to key resistance levels (including Fibo & VAH)
   const nearbyResistance = keyLevels.filter(l =>
@@ -236,13 +261,13 @@ function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20) {
   
   // Check Buy Absorption
   let absorptionBoost = 0;
-  if (flowData?.absorption?.detected === 'BUY_ABSORPTION') {
+  if (flowData?.absorption?.detected && (flowData.absorption.detected === 'BUY_ABSORPTION' || flowData.absorption.type === 'TOP_ABSORPTION')) {
     absorptionBoost = 15;
   }
   
   // Check Delta: should be deteriorating
   let deltaBoost = 0;
-  if (flowData?.delta?.trend === 'NEGATIVE') {
+  if (flowData?.delta?.trend === 'NEGATIVE' || flowData?.delta?.trend === 'BEARISH') {
     deltaBoost = 10;
   }
   
@@ -250,23 +275,41 @@ function _detectUpthrust(candle, allCandles, flowData, keyLevels, volMA20) {
   const preceding = allCandles.slice(-6, -1);
   const greenCandles = preceding.filter(c => c.isGreen).length;
   if (greenCandles < 2) return null;
+
+  // Chống bắt đỉnh mù giữa Uptrend khi KHÔNG có Phân kỳ âm + RSI quá mua sâu đảo chiều
+  const rsiVal = indicators?.rsiAnalysis?.curRSI ?? indicators?.rsiAnalysis?.value ?? null;
+  const rsiTurnDown = indicators?.rsiAnalysis ? !indicators.rsiAnalysis.isSlopeUp : false;
+  const macdBearDiv = Boolean(indicators?.macdAnalysis?.hasBearishDiv);
+  const aboveVwap = ctxInfo.vwap ? candle.close > ctxInfo.vwap + 0.5 : false;
+  const emaBull = indicators?.ema9 && indicators?.ema21 ? indicators.ema9 > indicators.ema21 : indicators?.ma9_26Analysis?.isUptrend;
+  if (aboveVwap && emaBull && !macdBearDiv && !(rsiVal !== null && rsiVal >= 70 && rsiTurnDown)) {
+    return null;
+  }
   
-  // SL đặt thoáng trên râu/vùng cản (2.5đ - 5.5đ tránh quét râu)
-  let rawSlDistance = (candle.high + 1.0) - candle.close;
+  // SL đặt thoáng ngoài đỉnh quét + sweep buffer (3.5đ - 8.5đ tránh quét râu)
+  const atr = indicators?.atr || 2.0;
+  const sweepMargin = Math.max(PREDICTIVE_THRESHOLDS.sweepMargin, parseFloat((atr * 1.0).toFixed(1)));
+  const recentHigh = Math.max(
+    candle.high,
+    ...preceding.slice(-2).map(c => (Number.isFinite(c.high) ? c.high : Math.max(c.open ?? candle.high, c.close ?? candle.high)))
+  );
+  let rawSlDistance = (recentHigh + sweepMargin) - candle.close;
   let slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawSlDistance.toFixed(1))));
   const sl = parseFloat((candle.close + slDistance).toFixed(1));
   
-  const tp1 = parseFloat((candle.close - Math.max(5.0, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
-  const tp2 = parseFloat((candle.close - Math.max(9.0, slDistance * 3.0)).toFixed(1));
+  const tp1 = parseFloat((candle.close - Math.max(5.5, slDistance * PREDICTIVE_THRESHOLDS.tpMinRatio)).toFixed(1));
+  const tp2 = parseFloat((candle.close - Math.max(10.0, slDistance * 2.8)).toFixed(1));
   
   const baseConfidence = 55;
   const wickBonus = Math.min(15, (candle.upperWick - PREDICTIVE_THRESHOLDS.upthrustWickMin) * 10);
   const levelBonus = nearbyResistance.length * 5;
+  const divBonus = macdBearDiv ? 10 : 0;
+  const trendAdj = (!aboveVwap && !emaBull) ? 10 : (emaBull ? -15 : 0);
   
   return {
     type: 'UPTHRUST',
     direction: 'SHORT',
-    confidence: Math.min(90, baseConfidence + wickBonus + levelBonus + absorptionBoost + deltaBoost),
+    confidence: Math.max(30, Math.min(92, baseConfidence + wickBonus + levelBonus + absorptionBoost + deltaBoost + divBonus + trendAdj)),
     entryPrice: candle.close,
     sl,
     tp1,
@@ -312,20 +355,23 @@ function _detectQuietAccumulation(candle, allCandles, flowData, keyLevels, volMA
     }
   });
   
-  // SL below/above quiet range
+  // SL below/above quiet range + sweepMargin (3.5đ - 8.5đ)
   const quietLows = recentCandles.map(c => c.low);
   const quietHighs = recentCandles.map(c => c.high);
-  
-  let sl, slDistance;
+  const margin = PREDICTIVE_THRESHOLDS.sweepMargin;
+
+  let sl, slDistance, rawDist;
   if (direction === 'LONG') {
-    sl = parseFloat((Math.min(...quietLows) - 0.3).toFixed(1));
-    slDistance = candle.close - sl;
+    rawDist = candle.close - (Math.min(...quietLows) - margin);
+    slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawDist.toFixed(1))));
+    sl = parseFloat((candle.close - slDistance).toFixed(1));
   } else {
-    sl = parseFloat((Math.max(...quietHighs) + 0.3).toFixed(1));
-    slDistance = sl - candle.close;
+    rawDist = (Math.max(...quietHighs) + margin) - candle.close;
+    slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawDist.toFixed(1))));
+    sl = parseFloat((candle.close + slDistance).toFixed(1));
   }
-  
-  if (slDistance > PREDICTIVE_THRESHOLDS.maxSLPoints || slDistance < 0.5) return null;
+
+  if (rawDist > 12 || rawDist < 0.3) return null;
   
   const tp1 = direction === 'LONG'
     ? parseFloat((candle.close + slDistance * 2).toFixed(1))
@@ -351,7 +397,7 @@ function _detectQuietAccumulation(candle, allCandles, flowData, keyLevels, volMA
 // SIGNAL 4: EXHAUSTION DETECTION (Trend weakening)
 // 3+ nến cùng màu với vol giảm dần → Reversal candle → Counter-entry
 // ═══════════════════════════════════════════════════════════════
-function _detectExhaustion(candle, allCandles, flowData, volMA20) {
+function _detectExhaustion(candle, allCandles, flowData, volMA20, indicators = null, ctxInfo = {}) {
   if (allCandles.length < PREDICTIVE_THRESHOLDS.exhaustionConsecutive + 2) return null;
   
   // Find consecutive same-color candles preceding current
@@ -379,25 +425,38 @@ function _detectExhaustion(candle, allCandles, flowData, volMA20) {
   if (allRed && !candle.isGreen) return null;    // No reversal yet
   
   // Current candle body must be meaningful
-  if (candle.body < 0.5) return null;
+  if (candle.body < 0.7) return null;
   
   const direction = allGreen ? 'SHORT' : 'LONG'; // Reverse the exhausted trend
-  
-  // SL behind the extreme of the exhaustion move
-  let sl, slDistance;
-  if (direction === 'SHORT') {
-    // Exhausted bull → SL above highest high
-    const exhaustionHigh = Math.max(...precedingCandles.map(c => c.high), candle.high);
-    sl = parseFloat((exhaustionHigh + 0.3).toFixed(1));
-    slDistance = sl - candle.close;
-  } else {
-    // Exhausted bear → SL below lowest low
-    const exhaustionLow = Math.min(...precedingCandles.map(c => c.low), candle.low);
-    sl = parseFloat((exhaustionLow - 0.3).toFixed(1));
-    slDistance = candle.close - sl;
+
+  // Chặn bắt ngược VWAP + EMA trừ khi có phân kỳ / cực trị RSI rõ rệt
+  const rsiVal = indicators?.rsiAnalysis?.curRSI ?? indicators?.rsiAnalysis?.value ?? null;
+  const aboveVwap = ctxInfo.vwap ? candle.close > ctxInfo.vwap + 0.5 : false;
+  const belowVwap = ctxInfo.vwap ? candle.close < ctxInfo.vwap - 0.5 : false;
+  const emaBull = indicators?.ema9 && indicators?.ema21 ? indicators.ema9 > indicators.ema21 : indicators?.ma9_26Analysis?.isUptrend;
+  const emaBear = indicators?.ema9 && indicators?.ema21 ? indicators.ema9 < indicators.ema21 : indicators?.ma9_26Analysis?.isDowntrend;
+  if (direction === 'SHORT' && (aboveVwap || emaBull || indicators?.mtfContext?.trend5m === 'BULL') && !indicators?.macdAnalysis?.hasBearishDiv && (rsiVal === null || rsiVal < 70)) {
+    return null;
+  }
+  if (direction === 'LONG' && (belowVwap || emaBear || indicators?.mtfContext?.trend5m === 'BEAR') && !indicators?.macdAnalysis?.hasBullishDiv && (rsiVal === null || rsiVal > 30)) {
+    return null;
   }
   
-  if (slDistance > PREDICTIVE_THRESHOLDS.maxSLPoints || slDistance < 0.3) return null;
+  // SL ngoài cực trị sóng kiệt sức + sweepMargin (tối thiểu minSLPoints = 3.5đ)
+  const atr = indicators?.atr || 2.0;
+  const margin = Math.max(PREDICTIVE_THRESHOLDS.sweepMargin, parseFloat((atr * 1.0).toFixed(1)));
+  let rawDist, sl, slDistance;
+  if (direction === 'SHORT') {
+    const exhaustionHigh = Math.max(...precedingCandles.map(c => c.high), candle.high);
+    rawDist = (exhaustionHigh + margin) - candle.close;
+    slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawDist.toFixed(1))));
+    sl = parseFloat((candle.close + slDistance).toFixed(1));
+  } else {
+    const exhaustionLow = Math.min(...precedingCandles.map(c => c.low), candle.low);
+    rawDist = candle.close - (exhaustionLow - margin);
+    slDistance = Math.min(PREDICTIVE_THRESHOLDS.maxSLPoints, Math.max(PREDICTIVE_THRESHOLDS.minSLPoints, parseFloat(rawDist.toFixed(1))));
+    sl = parseFloat((candle.close - slDistance).toFixed(1));
+  }
   
   const tp1 = direction === 'LONG'
     ? parseFloat((candle.close + slDistance * 2).toFixed(1))
@@ -461,7 +520,27 @@ function _extractKeyLevels(marketStructureData) {
     if (vp.val) levels.push({ price: vp.val, type: 'VAL', label: 'VAL', source: 'volumeProfile' });
   }
   
-  // Swing Points
+  // Swing Points (arrays of numbers or objects)
+  if (Array.isArray(marketStructureData.swingHighs5m)) {
+    for (const price of marketStructureData.swingHighs5m.slice(-3)) {
+      levels.push({ price, type: 'RESISTANCE', label: `SwingHigh 5M ${price.toFixed(1)}`, source: 'swing5m' });
+    }
+  }
+  if (Array.isArray(marketStructureData.swingLows5m)) {
+    for (const price of marketStructureData.swingLows5m.slice(-3)) {
+      levels.push({ price, type: 'SUPPORT', label: `SwingLow 5M ${price.toFixed(1)}`, source: 'swing5m' });
+    }
+  }
+  if (Array.isArray(marketStructureData.swingHighs)) {
+    for (const price of marketStructureData.swingHighs.slice(-3)) {
+      levels.push({ price, type: 'RESISTANCE', label: `SwingHigh 1M ${price.toFixed(1)}`, source: 'swing1m' });
+    }
+  }
+  if (Array.isArray(marketStructureData.swingLows)) {
+    for (const price of marketStructureData.swingLows.slice(-3)) {
+      levels.push({ price, type: 'SUPPORT', label: `SwingLow 1M ${price.toFixed(1)}`, source: 'swing1m' });
+    }
+  }
   if (marketStructureData.swings) {
     if (marketStructureData.swings.swingHighs) {
       for (const sh of marketStructureData.swings.swingHighs.slice(-3)) {

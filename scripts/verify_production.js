@@ -67,19 +67,28 @@ async function runProductionTests() {
   const holdMid = guard.evaluatePriceTick(1782.0);
   assert(holdMid.action === 'HOLD', 'Không chốt/khóa non ở mức +2.0đ (để sóng chạy theo plan)');
 
-  // Test giá lên +4.5đ (1784.5) -> Dời hòa vốn +0.8đ (1780.8)
+  // Test râu quét chạm nhẹ SL ban đầu (1776.0) khi chưa khóa lãi -> KHÔNG cắt non theo râu (chỉ cắt khi đóng nến hoặc chạm HardStop)
+  const wickShield = guard.evaluatePriceTick(1776.0);
+  assert(wickShield.action === 'HOLD', 'Stop-Hunt Shield: Râu giật chạm SL ban đầu 1776.0 không bị quét oan intra-minute');
+
+  // Test xác nhận đóng nến 1M phá SL -> Cắt đúng cấu trúc
+  const closeBreak = guard.evaluateCandleCloseSL(1775.8);
+  assert(closeBreak.action === 'STOP_OUT', 'Xác nhận đóng nến 1M phá SL 1776.0 -> STOP_OUT');
+
+  // Test giá lên +4.5đ (1784.5) -> Dời khóa lãi +1.0đ (1781.0)
   const lock1 = guard.evaluatePriceTick(1784.5);
-  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1780.8, 'Khóa hòa vốn khi đạt +4.5đ -> Dời SL +0.8đ');
+  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1781.0, 'Khóa lãi +1.0đ khi đạt +4.5đ -> Dời SL 1781.0');
 
-  // Test giá lên +6.5đ (1786.5) -> SL phải nâng lên 1783.0 (+3.0đ)
-  const lock2 = guard.evaluatePriceTick(1786.5);
-  assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1783.0, 'Khóa lợi nhuận vùng +6.5đ -> Dời SL chặn +3.0đ');
+  // Test giá lên +7.5đ (1787.5) -> SL phải nâng lên 1784.2 (+4.2đ)
+  const lock2 = guard.evaluatePriceTick(1787.5);
+  assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1784.2, 'Khóa lợi nhuận vùng +7.5đ -> Dời SL chặn +4.2đ');
 
-  // 4. Kiểm tra AutonomousDayManager (Cầu dao ngắt sau 2 lệnh thua)
-  console.log('\n--- 4. AUTONOMOUS DAY MANAGER ---');
+  // 4. Kiểm tra AutonomousDayManager (Bỏ cầu dao thua 2 lệnh, đánh không giới hạn theo tín hiệu)
+  console.log('\n--- 4. AUTONOMOUS DAY MANAGER (NO CIRCUIT BREAKER) ---');
   const dayMgr = new AutonomousDayManager({ client });
-  assert(dayMgr.maxConsecutiveLosses === 2, 'Cầu dao an toàn: Ngưỡng tối đa 2 lệnh thua liên tiếp');
-  assert(dayMgr.haltDurationMs === 30 * 60 * 1000, 'Thời gian cúp cầu dao dừng nghỉ: 30 phút');
+  assert(dayMgr.maxConsecutiveLosses === Infinity, 'Đã bỏ rule cúp cầu dao 2 lệnh thua liên tiếp (maxConsecutiveLosses = Infinity)');
+  assert(dayMgr.haltDurationMs === 0, 'Không khóa thời gian nghỉ cảm xúc (haltDurationMs = 0)');
+  assert(dayMgr.maxDailyLossPoints === Infinity, 'Không giới hạn số lệnh/lỗ ngày — đánh khách quan theo tín hiệu');
 
   // 5. Kiểm tra PredictiveEntry Wyckoff & Anti-Climax
   console.log('\n--- 5. PREDICTIVE ENTRY (WYCKOFF & ANTI-CLIMAX) ---');
@@ -119,7 +128,7 @@ async function runProductionTests() {
   });
 
   assert(predRes && predRes.signal && predRes.signal.type === 'SPRING', 'Nhận diện SPRING thành công dù Vol > 2.5x MA20 (không bị Anti-Climax chặn sai)');
-  assert(predRes.signal.slDistance >= 2.5 && predRes.signal.slDistance <= 5.5, `Stoploss Spring đặt thoáng theo vùng (SL Distance: ${predRes?.signal?.slDistance}đ)`);
+  assert(predRes.signal.slDistance >= 3.5 && predRes.signal.slDistance <= 6.8, `Stoploss Spring đặt thoáng theo vùng (SL Distance: ${predRes?.signal?.slDistance}đ)`);
 
   // 6. Kiểm tra Trade Plan theo vùng S/R & Fibo
   console.log('\n--- 6. TRADE DECISION PLAN GENERATOR ---');
@@ -129,7 +138,7 @@ async function runProductionTests() {
     swingLows: [1782.0],
     fiboZones: { low: 1780.0, f618: 1783.5, f500: 1787.0, f382: 1791.0, high: 1796.0 },
   });
-  assert(plan.slDistance >= 2.5 && plan.slDistance <= 6.0 && plan.tp1Distance >= 4.5 && plan.tp2Distance >= 8.5, `Kế hoạch theo vùng thoáng chuẩn R:R (SL: ${plan.sl} [-${plan.slDistance}đ], TP1: +${plan.tp1Distance}đ, TP2: +${plan.tp2Distance}đ)`);
+  assert(plan.slDistance >= 3.5 && plan.slDistance <= 6.8 && plan.tp1Distance >= 4.5 && plan.tp2Distance >= 8.5, `Kế hoạch theo vùng thoáng chuẩn R:R (SL: ${plan.sl} [-${plan.slDistance}đ], TP1: +${plan.tp1Distance}đ, TP2: +${plan.tp2Distance}đ)`);
 
   console.log('\n═══════════════════════════════════════════════════════════════');
   console.log(`🏁 KẾT QUẢ TEST: ${passed} PASSED | ${failed} FAILED`);

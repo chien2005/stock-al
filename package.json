@@ -9,6 +9,7 @@
     "test": "node scripts/verify_production.js",
     "test:v10": "node --test tests/derivatives-alert/unit/*.test.js tests/derivatives-alert/integration/*.test.js",
     "test:all": "node scripts/test_stock_hunter.js && node scripts/verify_production.js && npm run test:v10",
+    "backtest": "node scripts/backtest_vn30f.js",
     "build": "echo 'Build OK'"
   },
   "keywords": [

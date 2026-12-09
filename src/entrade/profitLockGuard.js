@@ -44,20 +44,42 @@ class ProfitLockGuard {
     }
 
     // 1. Kiểm tra vi phạm Stoploss hiện tại
-    const isStopHit = isLong 
-      ? (currentPrice <= this.pos.currentSL)
-      : (currentPrice >= this.pos.currentSL);
+    const hardBuffer = this.rules.emergencyHardSLBuffer || 2.5;
+    const useCloseConfirm = Boolean(this.rules.closeConfirmInitialSL) && !this.pos.isLocked;
 
-    if (isStopHit) {
-      const netPoints = isLong ? (this.pos.currentSL - this.pos.entryPrice) : (this.pos.entryPrice - this.pos.currentSL);
-      const netAfterFee = netPoints - this.rules.taxFeePerContract;
-      return {
-        action: 'STOP_OUT',
-        exitPrice: currentPrice,
-        netPoints,
-        netAfterFee,
-        reason: `Chạm SL tại ${this.pos.currentSL.toFixed(1)} (Lãi/lỗ ròng sau phí: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`
-      };
+    if (useCloseConfirm) {
+      // Khi chưa khóa lãi: tránh quét râu intra-minute bằng cách chỉ cắt tức thì nếu giật quá Hard Emergency SL
+      const emergencySL = isLong
+        ? Number((this.pos.initialSL - hardBuffer).toFixed(1))
+        : Number((this.pos.initialSL + hardBuffer).toFixed(1));
+      const isEmergencyHit = isLong ? (currentPrice <= emergencySL) : (currentPrice >= emergencySL);
+      if (isEmergencyHit) {
+        const netPoints = isLong ? (currentPrice - this.pos.entryPrice) : (this.pos.entryPrice - currentPrice);
+        const netAfterFee = netPoints - this.rules.taxFeePerContract;
+        return {
+          action: 'STOP_OUT',
+          exitPrice: currentPrice,
+          netPoints,
+          netAfterFee,
+          reason: `🚨 Cắt khẩn cấp (vượt SL cấu trúc ${this.pos.currentSL.toFixed(1)} -> chạm HardStop ${emergencySL.toFixed(1)})`
+        };
+      }
+    } else {
+      const isStopHit = isLong
+        ? (currentPrice <= this.pos.currentSL)
+        : (currentPrice >= this.pos.currentSL);
+
+      if (isStopHit) {
+        const netPoints = isLong ? (this.pos.currentSL - this.pos.entryPrice) : (this.pos.entryPrice - this.pos.currentSL);
+        const netAfterFee = netPoints - this.rules.taxFeePerContract;
+        return {
+          action: 'STOP_OUT',
+          exitPrice: currentPrice,
+          netPoints,
+          netAfterFee,
+          reason: `Chạm SL tại ${this.pos.currentSL.toFixed(1)} (Lãi/lỗ ròng sau phí: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`
+        };
+      }
     }
 
     // 2. Thuật toán dời SL theo sóng/vùng (chỉ dời khi vượt ngưỡng >= +4.5đ, không chặn non 1-3đ)
@@ -140,6 +162,29 @@ class ProfitLockGuard {
     }
 
     return { action: 'HOLD', currentProfit: rawPoints };
+  }
+
+  /**
+   * Kiểm tra xác nhận phá vỡ SL cấu trúc theo giá ĐÓNG CỬA nến 1M (chống râu quét SL oan)
+   */
+  evaluateCandleCloseSL(closePrice) {
+    if (!Number.isFinite(closePrice)) return { action: 'HOLD' };
+    const isLong = this.pos.side === 'LONG';
+    const isCloseBreach = isLong
+      ? (closePrice <= this.pos.currentSL)
+      : (closePrice >= this.pos.currentSL);
+
+    if (!isCloseBreach) return { action: 'HOLD' };
+
+    const netPoints = isLong ? (closePrice - this.pos.entryPrice) : (this.pos.entryPrice - closePrice);
+    const netAfterFee = netPoints - this.rules.taxFeePerContract;
+    return {
+      action: 'STOP_OUT',
+      exitPrice: closePrice,
+      netPoints,
+      netAfterFee,
+      reason: `🛑 Đóng nến 1M xác nhận phá SL ${this.pos.currentSL.toFixed(1)} (Close ${closePrice.toFixed(1)} | Ròng: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`
+    };
   }
 }
 

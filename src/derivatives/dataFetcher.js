@@ -203,18 +203,11 @@ async function fetchIntraday1m(symbol = 'VN30F1M') {
     return _cache.intraday1m.data;
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const from = getStartOfDayTimestamp() - (86400 * 4); // Look back 4 days so weekend/holiday tests still have latest session 1m candles
-
   try {
-    const res = await axios.get(
-      `${VPS_HISTORY_URL}?symbol=${symbol}&resolution=1&from=${from}&to=${now}`,
-      { headers: HEADERS, timeout: 10000 }
-    );
-
-    if (res.data && res.data.c && res.data.c.length > 0) {
-      _cache.intraday1m = { data: res.data, fetchedAt: Date.now() };
-      return res.data;
+    const data = await fetchOHLCV(symbol, '1', 4);
+    if (data && data.c && data.c.length > 0) {
+      _cache.intraday1m = { data, fetchedAt: Date.now() };
+      return data;
     }
   } catch (e) {
     console.error('   ⚠️ Intraday 1m fetch error:', e.message);

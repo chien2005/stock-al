@@ -557,7 +557,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   const now = Date.now();
   const closes = allCandles.map(c => c.close);
 
-  // 1. Tính các chỉ báo kỹ thuật cơ bản
+  // 1. Tính các chỉ báo kỹ thuật cơ bản (1M + Multi-timeframe 5M)
   const ma9 = calcSMA(closes, MA9_PERIOD);
   const ma26 = calcSMA(closes, MA26_PERIOD);
   const ma20 = calcSMA(closes, MA20_PERIOD);
@@ -567,7 +567,33 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   const macdAnalysis = analyzeMACD(closes);
   const rsiAnalysis = analyzeRSI(closes);
   const atr = calcATR(allCandles, 14);
-  const indicators = { ma9, ma26, ma20, ma50, bb, ma9_26Analysis, macdAnalysis, rsiAnalysis, atr };
+
+  const bars5m = extraData.bars5m || _state.processed5mCandles || [];
+  let mtfContext = null;
+  if (bars5m.length >= 15) {
+    const c5m = bars5m.map(b => b.close);
+    const ema5_5m = calcEMA(c5m, 5);
+    const ema13_5m = calcEMA(c5m, 13);
+    const macd5m = analyzeMACD(c5m);
+    const rsi5m = analyzeRSI(c5m);
+    const atr5m = calcATR(bars5m, 14);
+    mtfContext = {
+      trend5m: ema5_5m.length && ema13_5m.length
+        ? (ema5_5m[ema5_5m.length - 1] >= ema13_5m[ema13_5m.length - 1] ? 'BULL' : 'BEAR')
+        : 'NEUTRAL',
+      macd5m,
+      rsi5m,
+      atr5m,
+      bars5m: bars5m.slice(-30),
+    };
+  }
+  const ema9_1m = calcEMA(closes, 9);
+  const ema21_1m = calcEMA(closes, 21);
+  const ema50_1m = calcEMA(closes, 50);
+  const ema9Val = ema9_1m.length ? Number(ema9_1m[ema9_1m.length - 1].toFixed(2)) : null;
+  const ema21Val = ema21_1m.length ? Number(ema21_1m[ema21_1m.length - 1].toFixed(2)) : null;
+  const ema50Val = ema50_1m.length ? Number(ema50_1m[ema50_1m.length - 1].toFixed(2)) : null;
+  const indicators = { ma9, ma26, ma20, ma50, ema9: ema9Val, ema21: ema21Val, ema50: ema50Val, bb, ma9_26Analysis, macdAnalysis, rsiAnalysis, atr, mtfContext };
 
   // 2. Tính Vol tương đối vs MA20
   const volMA20 = calcSMA(allCandles.map(c => c.volume), 20) || 2000;
@@ -578,13 +604,18 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   if (liquidityInfo) _state.lastLiquidityInfo = liquidityInfo;
   const dynamicThresholds = getDynamicVolThresholds(liquidityInfo, volMA20);
 
-  // 4. Lớp 1 & Lớp 2: Xây dựng Market Structure & Key Levels (Price Map)
+  // 4. Lớp 1 & Lớp 2: Xây dựng Market Structure & Key Levels (Price Map 1M + 5M)
   const rawIntraday1m = extraData.rawIntraday1m || null;
+  const rawIntraday5m = extraData.rawIntraday5m || null;
   const rawVN301m = extraData.rawVN30Intraday1m || null;
   let marketStructureData = _state.lastMarketStructure;
   if (rawIntraday1m && rawIntraday1m.c && rawIntraday1m.c.length > 5) {
     try {
-      marketStructureData = marketStructure.buildPriceMap(rawIntraday1m, rawVN301m);
+      marketStructureData = marketStructure.buildPriceMap({
+        intradayF1M: rawIntraday1m,
+        intraday5m: rawIntraday5m,
+        dailyVN30: rawVN301m,
+      });
       _state.lastMarketStructure = marketStructureData;
     } catch (e) {
       console.error('   ⚠️ [Scalper] Lỗi buildPriceMap:', e.message);
@@ -662,6 +693,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       marketStructureData,
       dominanceResult,
       volMA20,
+      indicators,
     });
     _state.lastPredictiveAnalysis = predictiveAnalysis;
   } catch (e) {
@@ -775,16 +807,13 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         console.error('   ⚠️ [Scalper Entrade] Lỗi đóng vị thế LONG:', e.message);
       }
 
-      // Quản trị chuỗi thua liên tiếp (Plan v4.0: 2 thua = nghỉ 30p)
+      // Thống kê chuỗi thắng/thua (KHÔNG dừng hoặc cúp cầu dao — luôn đánh tiếp theo tín hiệu mới)
       if (pnl <= 0) {
         _state.consecutiveLosses = (_state.consecutiveLosses || 0) + 1;
-        if (_state.consecutiveLosses >= 2) {
-          _state.circuitBreakerUntil = now + 30 * 60 * 1000;
-          console.log(`   🚨 [Scalper] CÚP CẦU DAO 30 PHÚT: 2 lệnh thua liên tiếp!`);
-        }
       } else {
         _state.consecutiveLosses = 0;
       }
+      _state.circuitBreakerUntil = 0;
 
       const isBBLowerBlocked = bb && candle.close < bb.lower;
       const isMAUptrendBlocked = ma9_26Analysis && ma9_26Analysis.isUptrend && ma26 && candle.close > ma26;
@@ -802,7 +831,13 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       if (canReverseToShort) {
         const newPlan = tradeDecision.generateTradePlan(candle.close, 'SHORT', '1M', {
           atr,
+          atr5m: mtfContext?.atr5m,
           keyLevels: marketStructureData?.levels,
+          swingHighs: marketStructureData?.swingHighs,
+          swingLows: marketStructureData?.swingLows,
+          swingHighs5m: marketStructureData?.swingHighs5m,
+          swingLows5m: marketStructureData?.swingLows5m,
+          fiboZones: marketStructureData?.fiboZones,
           swingHighs: marketStructureData?.swingHighs,
           swingLows: marketStructureData?.swingLows,
           fiboZones: marketStructureData?.fiboZones,
@@ -887,16 +922,13 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         console.error('   ⚠️ [Scalper Entrade] Lỗi đóng vị thế SHORT:', e.message);
       }
 
-      // Quản trị chuỗi thua liên tiếp (Plan v4.0: 2 thua = nghỉ 30p)
+      // Thống kê chuỗi thắng/thua (KHÔNG dừng hoặc cúp cầu dao — luôn đánh tiếp theo tín hiệu mới)
       if (pnl <= 0) {
         _state.consecutiveLosses = (_state.consecutiveLosses || 0) + 1;
-        if (_state.consecutiveLosses >= 2) {
-          _state.circuitBreakerUntil = now + 30 * 60 * 1000;
-          console.log(`   🚨 [Scalper] CÚP CẦU DAO 30 PHÚT: 2 lệnh thua liên tiếp!`);
-        }
       } else {
         _state.consecutiveLosses = 0;
       }
+      _state.circuitBreakerUntil = 0;
 
       const isBBUpperBlocked = bb && candle.close > bb.upper;
       const isMADowntrendBlocked = ma9_26Analysis && ma9_26Analysis.isDowntrend && ma26 && candle.close < ma26;
@@ -914,7 +946,13 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       if (canReverseToLong) {
         const newPlan = tradeDecision.generateTradePlan(candle.close, 'LONG', '1M', {
           atr,
+          atr5m: mtfContext?.atr5m,
           keyLevels: marketStructureData?.levels,
+          swingHighs: marketStructureData?.swingHighs,
+          swingLows: marketStructureData?.swingLows,
+          swingHighs5m: marketStructureData?.swingHighs5m,
+          swingLows5m: marketStructureData?.swingLows5m,
+          fiboZones: marketStructureData?.fiboZones,
           swingHighs: marketStructureData?.swingHighs,
           swingLows: marketStructureData?.swingLows,
           fiboZones: marketStructureData?.fiboZones,
@@ -976,16 +1014,9 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   }
 
   // ═════════════════════════════════════════════════════════════
-  // 14. KIỂM TRA MỞ VỊ THẾ MỚI (HYBRID 5-LAYER DECISION)
+  // 14. KIỂM TRA MỞ VỊ THẾ MỚI (HYBRID 5-LAYER DECISION) — KHÔNG GIỚI HẠN LỆNH
   // ═════════════════════════════════════════════════════════════
   if (_state.position === 'NONE' && candle.time >= START_TIME && candle.time <= STOP_ENTRY_TIME) {
-
-    // 0. CẦU DAO QUẢN TRỊ RỦI RO (2 LỆNH THUA LIÊN TIẾP = CÚP CẦU DAO 30 PHÚT)
-    if (_state.circuitBreakerUntil && now < _state.circuitBreakerUntil) {
-      const remMin = Math.ceil((_state.circuitBreakerUntil - now) / 60000);
-      console.log(`   🚨 [CircuitBreaker] Đang cúp cầu dao 2 lệnh thua liên tiếp. Còn ${remMin} phút.`);
-      return;
-    }
 
     // Khóa lệnh bởi Trap Shield
     if (now < _state.trapLockUntil) {
@@ -1100,14 +1131,16 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // C. Lọc MA9 & MA26 Trend (Chỉ áp dụng cho lệnh Momentum đuổi sóng, KHÔNG chặn Tín hiệu đón đầu đảo chiều)
+    // C. Lọc MA9 & MA26 / EMA9 & EMA21 Trend (không ngược xu hướng ngắn hạn)
+    const emaTrendDown = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 < indicators.ema21) : (ma9_26Analysis?.isDowntrend);
+    const emaTrendUp = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 > indicators.ema21) : (ma9_26Analysis?.isUptrend);
     if (ma9_26Analysis && !isPredictiveTrigger) {
-      if (candle.isGreen && ma9_26Analysis.isDowntrend && ma26 && candle.close < ma26) {
-        console.log(`   🚫 [Scalper] Chặn LONG ${candle.time}: Ngược xu hướng MA9 < MA26 (Downtrend)`);
+      if (candle.isGreen && emaTrendDown && ma26 && candle.close < ma26) {
+        console.log(`   🚫 [Scalper] Chặn LONG ${candle.time}: Ngược xu hướng EMA/MA (Downtrend)`);
         return;
       }
-      if (!candle.isGreen && ma9_26Analysis.isUptrend && ma26 && candle.close > ma26) {
-        console.log(`   🚫 [Scalper] Chặn SHORT ${candle.time}: Ngược xu hướng MA9 > MA26 (Uptrend)`);
+      if (!candle.isGreen && emaTrendUp && ma26 && candle.close > ma26) {
+        console.log(`   🚫 [Scalper] Chặn SHORT ${candle.time}: Ngược xu hướng EMA/MA (Uptrend)`);
         return;
       }
     }
@@ -1136,12 +1169,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       _state.maxProfit = 0;
       _state.breakevenActive = false;
 
-      // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy
+      // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy 5M-1M
       const plan = tradeDecision.generateTradePlan(candle.close, proposedDirection, '1M', {
         atr,
+        atr5m: mtfContext?.atr5m,
         keyLevels: marketStructureData?.levels,
         swingHighs: marketStructureData?.swingHighs,
         swingLows: marketStructureData?.swingLows,
+        swingHighs5m: marketStructureData?.swingHighs5m,
+        swingLows5m: marketStructureData?.swingLows5m,
         fiboZones: marketStructureData?.fiboZones,
         slAnchor: setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
         liquidityMode: liquidityInfo?.mode,
@@ -1206,10 +1242,17 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = null, dynamicThresholds = null) {
   const idx = allCandles.length - 1;
   const vt = dynamicThresholds || { exitOppositeMin: 2000, exitOppositeMax: 3200, climax: 3200 };
+  const hardBuf = 1.2;
 
-  // 1. Cắt lỗ MTL theo kế hoạch (SL Hit)
-  if (currentPlan && currentPlan.sl && candle.low <= currentPlan.sl) {
-    return { exitPrice: currentPlan.sl, reason: `🛑 Cắt lỗ MTL theo kế hoạch (Chạm mốc SL ${currentPlan.sl.toFixed(1)})`, shouldReverse: false };
+  // 1. Cắt lỗ MTL theo kế hoạch: Emergency Hard Stop ngay khi râu vượt quá SL + 2.5đ, hoặc xác nhận ĐÓNG NẾN phá SL cấu trúc
+  if (currentPlan && currentPlan.sl) {
+    if (candle.low <= currentPlan.sl - hardBuf) {
+      const hardExit = parseFloat((currentPlan.sl - hardBuf).toFixed(1));
+      return { exitPrice: hardExit, reason: `🚨 Hard Stop khẩn cấp (vượt SL ${currentPlan.sl.toFixed(1)} -> ${hardExit.toFixed(1)})`, shouldReverse: false };
+    }
+    if (candle.close <= currentPlan.sl) {
+      return { exitPrice: candle.close, reason: `🛑 Đóng nến phá cấu trúc SL ${currentPlan.sl.toFixed(1)} (Close ${candle.close.toFixed(1)})`, shouldReverse: false };
+    }
   }
 
   // 2. Chốt lời TP2 hoàn tất (TP2 Hit)
@@ -1268,10 +1311,17 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
 function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis = null, dynamicThresholds = null) {
   const idx = allCandles.length - 1;
   const vt = dynamicThresholds || { exitOppositeMin: 2000, exitOppositeMax: 3200, climax: 3200 };
+  const hardBuf = 1.2;
 
-  // 1. Cắt lỗ MTL theo kế hoạch (SL Hit)
-  if (currentPlan && currentPlan.sl && candle.high >= currentPlan.sl) {
-    return { exitPrice: currentPlan.sl, reason: `🛑 Cắt lỗ MTL theo kế hoạch (Chạm mốc SL ${currentPlan.sl.toFixed(1)})`, shouldReverse: false };
+  // 1. Cắt lỗ MTL theo kế hoạch: Emergency Hard Stop ngay khi râu vượt quá SL + 2.5đ, hoặc xác nhận ĐÓNG NẾN phá SL cấu trúc
+  if (currentPlan && currentPlan.sl) {
+    if (candle.high >= currentPlan.sl + hardBuf) {
+      const hardExit = parseFloat((currentPlan.sl + hardBuf).toFixed(1));
+      return { exitPrice: hardExit, reason: `🚨 Hard Stop khẩn cấp (vượt SL ${currentPlan.sl.toFixed(1)} -> ${hardExit.toFixed(1)})`, shouldReverse: false };
+    }
+    if (candle.close >= currentPlan.sl) {
+      return { exitPrice: candle.close, reason: `🛑 Đóng nến phá cấu trúc SL ${currentPlan.sl.toFixed(1)} (Close ${candle.close.toFixed(1)})`, shouldReverse: false };
+    }
   }
 
   // 2. Chốt lời TP2 hoàn tất (TP2 Hit)
@@ -1953,6 +2003,8 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       keyLevels: _state.lastMarketStructure?.levels,
       swingHighs: _state.lastMarketStructure?.swingHighs,
       swingLows: _state.lastMarketStructure?.swingLows,
+      swingHighs5m: _state.lastMarketStructure?.swingHighs5m,
+      swingLows5m: _state.lastMarketStructure?.swingLows5m,
       fiboZones: _state.lastMarketStructure?.fiboZones,
       slAnchor: _state.lastMarketStructure?.swingPattern?.slAnchor ?? null,
       liquidityMode: _state.lastLiquidityInfo?.mode,
@@ -2092,10 +2144,24 @@ async function pollCycle() {
             _state.lastProcessedTimestamp = target1m.timestamp;
             await processNewCandle(target1m, closed1m, oiData, {
               rawIntraday1m,
+              rawIntraday5m,
+              bars5m: rawIntraday5m ? parse5mCandles(rawIntraday5m) : _state.processed5mCandles,
               rawVN30Intraday1m: rawVN301m,
               pillarAnalysis,
               liquidityInfo,
             });
+            // Kiểm tra đóng nến 1M phá SL cấu trúc trên ProfitLockGuard / DayManager nếu chưa exit
+            try {
+              const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+              if (dayMgr && dayMgr.activePosition && typeof dayMgr.onCandleClose === 'function') {
+                await dayMgr.onCandleClose(target1m.close);
+                if (!dayMgr.activePosition && _state.position !== 'NONE') {
+                  _state.position = 'NONE';
+                  _state.marketState = 'STAND_ASIDE';
+                  _state.currentPlan = null;
+                }
+              }
+            } catch (e) { /* safe sync */ }
             // Kiểm tra Tape Engine: Rút râu đỉnh/đáy cực trị sóng ngắn & Doji cân bằng
             await tapeAccelerationEngine.onCandleClosed(target1m, closed1m, oiData).catch(e => console.error('   ⚠️ [TapeEngine] candle error:', e.message));
           }

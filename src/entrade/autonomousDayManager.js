@@ -31,15 +31,15 @@ class AutonomousDayManager {
     this.dateStr = new Date().toLocaleDateString('vi-VN');
     this.initialEquity = 50000000;  // Vốn đầu ngày (VNĐ)
     this.currentEquity = 50000000;  // Vốn hiện tại
-    this.maxDailyLossPoints = 9.0;  // Lỗ tối đa 9.0đ/ngày -> Dừng khẩn cấp (phù hợp SL vùng 3-6đ)
+    this.maxDailyLossPoints = Infinity; // Không giới hạn lệnh/lỗ ngày — Bot AI đánh thuần tín hiệu khách quan
     this.activePosition = null;
     this.profitGuard = null;
     this.closedTrades = [];
-    this.consecutiveLosses = 0;     // Đếm số lệnh lỗ liên tiếp
-    this.maxConsecutiveLosses = 2;  // Cúp cầu dao sau 2 lệnh thua liên tiếp
-    this.haltDurationMs = 30 * 60 * 1000; // Thời gian cúp cầu dao (30 phút)
-    this.haltUntil = 0;             // Thời điểm hết hạn cúp cầu dao tạm thời
-    this.isHalted = false;          // Cầu dao khẩn cấp hết ngày
+    this.consecutiveLosses = 0;     // Thống kê chuỗi thua (chỉ báo cáo, KHÔNG dừng giao dịch)
+    this.maxConsecutiveLosses = Infinity; // Bỏ rule cúp cầu dao sau 2 lệnh thua
+    this.haltDurationMs = 0;
+    this.haltUntil = 0;
+    this.isHalted = false;
     this.statusReportIntervalMs = options.statusReportIntervalMs || 5 * 60 * 1000;
   }
 
@@ -109,7 +109,6 @@ class AutonomousDayManager {
       this.currentEquity = bal.totalCash;
     }
 
-    const maxLossVnd = this.maxDailyLossPoints * 100000;
     const msg = `
 🌅 <b>[ENTRADE DEMO] KHỞI ĐỘNG PHIÊN GIAO DỊCH VN30F</b>
 📅 Ngày: <b>${this.dateStr}</b> | Giờ: <b>08:59:00</b>
@@ -118,12 +117,13 @@ class AutonomousDayManager {
 🆔 Tiểu khoản Demo: <code>${bal.investorAccountId || this.client.credentials.investorAccountIdDemo}</code> (ID: ${this.client.investorId})
 💰 <b>Vốn thực tế trên App Entrade:</b> <code>${this.initialEquity.toLocaleString('vi-VN')} đ</code>
 
-🛡️ <b>QUY TẮC QUẢN TRỊ RỦI RO (THEO PLAN & VÙNG):</b>
-• Max Loss ngày: <b>-${this.maxDailyLossPoints}đ</b> (~${maxLossVnd.toLocaleString('vi-VN')}đ) | Thuế phí: <b>~0.6đ/HĐ</b>
-• SL/TP: Đặt thoáng theo vùng Hỗ trợ/Kháng cự, Fibo & Đỉnh/Đáy cấu trúc (2.5–6.0đ)
-• Dời hòa vốn +0.8đ khi đạt <b>+${entradeConfig.riskRules.lockTriggerPoint}đ</b> | Khóa +3.0đ tại +${entradeConfig.riskRules.step1_profit}đ | Trailing ${entradeConfig.riskRules.trailingDistance}đ khi đạt +${entradeConfig.riskRules.trailingTriggerPoint}đ
+🛡️ <b>CHIẾN LƯỢC AI PRO (KHÁCH QUAN — KHÔNG CẢM XÚC):</b>
+• Tần suất: <b>Không giới hạn số lệnh / ngày</b> (Bỏ cầu dao thua — có tín hiệu chuẩn là đánh)
+• SL cấu trúc: <b>${entradeConfig.riskRules.minInitialSL}–${entradeConfig.riskRules.maxInitialSL}đ</b> theo Đỉnh/Đáy 5M-1M, Fibo & S/R (xác nhận đóng nến 1M chống quét râu; HardStop +${entradeConfig.riskRules.emergencyHardSLBuffer}đ)
+• Khóa lãi: Khóa +${entradeConfig.riskRules.lockGuaranteedProfit}đ tại <b>+${entradeConfig.riskRules.lockTriggerPoint}đ</b> | Step +${entradeConfig.riskRules.step1_lock}đ tại +${entradeConfig.riskRules.step1_profit}đ | Trailing ${entradeConfig.riskRules.trailingDistance}đ từ +${entradeConfig.riskRules.trailingTriggerPoint}đ
+• Thuế phí ước tính: <b>~0.6đ/HĐ</b>
 
-🚀 <i>Bot đã sẵn sàng đón sóng ATO và phiên 9h00!</i>
+🚀 <i>Bot AI đã sẵn sàng quét cấu trúc, RSI, MACD, Fibo & Cung Cầu liên tục suốt phiên!</i>
 `;
     await this.sendNoti(msg.trim());
     this.lastMorningDate = date;
@@ -134,17 +134,6 @@ class AutonomousDayManager {
    * BƯỚC 2: MỞ LỆNH THỰC CHIẾN (VÀO VỊ THẾ) — Bắn API + Ghi text khuyến nghị chi tiết trên Telegram
    */
   async openPosition(orderPlan) {
-    if (this.isHalted) {
-      console.warn(`[Bot] Đang kích hoạt cầu dao dừng ngày. Bỏ qua lệnh mới.`);
-      return null;
-    }
-
-    if (this.haltUntil && Date.now() < this.haltUntil) {
-      const remainingMin = Math.ceil((this.haltUntil - Date.now()) / 60000);
-      console.warn(`[Bot] Đang trong thời gian cúp cầu dao 2 lệnh thua liên tiếp. Còn ${remainingMin} phút.`);
-      return null;
-    }
-
     if (this.activePosition) {
       console.warn(`[Bot] Đang có vị thế mở. Không mở lệnh trùng.`);
       return null;
@@ -318,6 +307,17 @@ ${statusIcon} <b>[THEO DÕI VỊ THẾ ĐANG MỞ]</b> [ENTRADE DEMO]
   }
 
   /**
+   * BƯỚC 3B: KIỂM TRA ĐÓNG NẾN 1M XÁC NHẬN PHÁ SL CẤU TRÚC (TRÁNH QUÉT RÂU)
+   */
+  async onCandleClose(closePrice) {
+    if (!this.activePosition || !this.profitGuard || typeof this.profitGuard.evaluateCandleCloseSL !== 'function') return;
+    const evaluation = this.profitGuard.evaluateCandleCloseSL(closePrice);
+    if (evaluation.action === 'STOP_OUT') {
+      await this.closePosition(evaluation.exitPrice, evaluation.reason);
+    }
+  }
+
+  /**
    * BƯỚC 4: ĐÓNG VỊ THẾ, KHỚP LỆNH ĐỐI ỨNG TRÊN SÀN & BẮN TEXT LÃI/LỖ
    */
   async closePosition(exitPrice, reason = '') {
@@ -402,23 +402,14 @@ ${closeApiStatus}
     this.activePosition = null;
     this.profitGuard = null;
 
-    // Quản trị chuỗi thua: 2 lệnh thua liên tiếp = Cúp cầu dao 30 phút (Plan v4.0)
+    // Thống kê chuỗi thắng/thua để quan sát (KHÔNG dừng hoặc cúp cầu dao — luôn sẵn sàng bắt lệnh tiếp theo)
     if (netPoints <= 0) {
       this.consecutiveLosses = (this.consecutiveLosses || 0) + 1;
-      if (this.consecutiveLosses >= 2) {
-        this.haltUntil = Date.now() + 30 * 60 * 1000;
-        await this.sendNoti(`🚨 <b>[CẦU DAO THUA 2 LỆNH LIÊN TIẾP]</b> Hệ thống vừa ghi nhận 2 lệnh thua liên tiếp. Theo KỶ LUẬT THÉP Plan v4.0: Cúp cầu dao TẠM DỪNG MỞ LỆNH 30 PHÚT để tránh bẫy tâm lý và lái quay thanh khoản!`);
-      }
     } else {
       this.consecutiveLosses = 0;
     }
-
-    // Kiểm tra Cầu dao dừng ngày (Max Daily Loss)
-    const totalDayLoss = this.initialEquity - this.currentEquity;
-    if (totalDayLoss >= (this.maxDailyLossPoints * 100000)) {
-      this.isHalted = true;
-      await this.sendNoti(`🚨 <b>[CẦU DAO KHẨN CẤP]</b> Tổng lỗ ngày đã chạm ${Math.round(totalDayLoss).toLocaleString('vi-VN')}đ (-${this.maxDailyLossPoints}đ). Bot tự động NGỪNG GIAO DỊCH để bảo toàn vốn!`);
-    }
+    this.haltUntil = 0;
+    this.isHalted = false;
 
     return tradeRecord;
   }
