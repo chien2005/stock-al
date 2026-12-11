@@ -43,15 +43,22 @@ let _activeDerivSymbolF2 = null;
 
 let _indexSnapshotCache = { data: null, fetchedAt: 0 };
 
-// ─── INTRADAY CACHE (lưu data 1p cho nhiều engine dùng chung) ──
+// ─── INTRADAY CACHE (keyed by contractSymbol:resolution:sessionDate — A19) ──
 const _cache = {
-  intraday1m: null,     // { data, fetchedAt }
+  intraday1mByKey: new Map(), // key -> { data, fetchedAt, symbol, sessionDate }
+  intraday5mByKey: new Map(), // key -> { data, fetchedAt, symbol, sessionDate }
+  intraday1m: null,
   intraday5m: null,
   dailyOHLCV: null,
   realtimeVN30: null,
   realtimeFutures: null,
   breadthSnapshots: [], // Mảng snapshot breadth (tối đa 60 cái = 5 giờ)
 };
+
+function _getIntradayCacheKey(symbol, resolution) {
+  const vnDate = new Date().toLocaleDateString('en-CA', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
+  return `${String(symbol || 'VN30F1M').trim().toUpperCase()}:${resolution}:${vnDate}`;
+}
 
 const CACHE_TTL_1M = 30 * 1000;    // 30s cho data 1 phút
 const CACHE_TTL_5M = 2 * 60 * 1000; // 2 phút cho data 5 phút
@@ -196,18 +203,22 @@ async function fetchOHLCV(symbol, resolution = 'D', days = 30) {
   return null;
 }
 
-// ─── FETCH INTRADAY 1-MINUTE (cho Flow Engine, Market Structure) ──
-async function fetchIntraday1m(symbol = 'VN30F1M') {
-  // Check cache
-  if (_cache.intraday1m && (Date.now() - _cache.intraday1m.fetchedAt < CACHE_TTL_1M)) {
-    return _cache.intraday1m.data;
+// ─── FETCH INTRADAY 1-MINUTE (keyed by symbol & trading session — A19) ──
+async function fetchIntraday1m(symbol = 'VN30F1M', options = {}) {
+  const cacheKey = _getIntradayCacheKey(symbol, '1');
+  const cachedEntry = _cache.intraday1mByKey.get(cacheKey);
+  if (!options.bypassCache && cachedEntry && (Date.now() - cachedEntry.fetchedAt < CACHE_TTL_1M)) {
+    return { ...cachedEntry.data, _fromCache: true, _fetchedAt: cachedEntry.fetchedAt, _symbol: symbol };
   }
 
   try {
     const data = await fetchOHLCV(symbol, '1', 4);
     if (data && data.c && data.c.length > 0) {
-      _cache.intraday1m = { data, fetchedAt: Date.now() };
-      return data;
+      const now = Date.now();
+      const entry = { data, fetchedAt: now, symbol };
+      _cache.intraday1mByKey.set(cacheKey, entry);
+      if (symbol === 'VN30F1M') _cache.intraday1m = entry;
+      return { ...data, _fromCache: false, _fetchedAt: now, _symbol: symbol };
     }
   } catch (e) {
     console.error('   ⚠️ Intraday 1m fetch error:', e.message);
@@ -215,17 +226,22 @@ async function fetchIntraday1m(symbol = 'VN30F1M') {
   return null;
 }
 
-// ─── FETCH INTRADAY 5-MINUTE (cho Volume & Flow Engine 5M) ─────
-async function fetchIntraday5m(symbol = 'VN30F1M') {
-  if (_cache.intraday5m && (Date.now() - _cache.intraday5m.fetchedAt < CACHE_TTL_5M)) {
-    return _cache.intraday5m.data;
+// ─── FETCH INTRADAY 5-MINUTE (keyed by symbol & trading session — A19) ─────
+async function fetchIntraday5m(symbol = 'VN30F1M', options = {}) {
+  const cacheKey = _getIntradayCacheKey(symbol, '5');
+  const cachedEntry = _cache.intraday5mByKey.get(cacheKey);
+  if (!options.bypassCache && cachedEntry && (Date.now() - cachedEntry.fetchedAt < CACHE_TTL_5M)) {
+    return { ...cachedEntry.data, _fromCache: true, _fetchedAt: cachedEntry.fetchedAt, _symbol: symbol };
   }
 
   try {
     const data = await fetchOHLCV(symbol, '5', 5);
     if (data && data.c && data.c.length > 0) {
-      _cache.intraday5m = { data, fetchedAt: Date.now() };
-      return data;
+      const now = Date.now();
+      const entry = { data, fetchedAt: now, symbol };
+      _cache.intraday5mByKey.set(cacheKey, entry);
+      if (symbol === 'VN30F1M') _cache.intraday5m = entry;
+      return { ...data, _fromCache: false, _fetchedAt: now, _symbol: symbol };
     }
   } catch (e) {
     console.error('   ⚠️ Intraday 5m fetch error:', e.message);
@@ -351,15 +367,22 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
           lastVolume: parseInt(d.lastVolume || '0', 10),
           orderbook: extractVPSOrderbook(d),
           symbol: d.sym || sym,
+          contractId: d.sym || sym,
           source: 'VPS_SNAPSHOT',
           receivedTs: now,
+          availableTs: now,
+          eventTs: null,
+          timestampVerified: false,
           isCached: false,
+          isFallback: false,
+          isTradable: true,
+          qualityState: 'FRESH_ESTIMATED',
         };
       }
     } catch (e) { /* fail silently, fallback to history */ }
   }
 
-  // Ưu tiên 2: TradingView history feed
+  // Ưu tiên 2: TradingView history feed (DISPLAY ONLY — forbidden from triggering execution, A06/D01)
   try {
     const nowSec = Math.floor(now / 1000);
     const fromSec = nowSec - 86400 * 2;
@@ -382,14 +405,21 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
         lot: 0,
         lastVolume: 0,
         symbol: sym || chartCode,
+        contractId: sym || null,
         source: 'VPS_HISTORY',
         receivedTs: now,
+        availableTs: now,
+        eventTs: null,
+        timestampVerified: false,
         isCached: false,
+        isFallback: true,
+        isTradable: false,
+        qualityState: 'DEGRADED',
       };
     }
   } catch (e) { /* fail silently */ }
 
-  // Ưu tiên 3: Intraday 1m/5m cache fallback
+  // Ưu tiên 3: Intraday 1m/5m cache fallback (DISPLAY ONLY — forbidden from triggering execution, A06/D01)
   if (!isF2 && _cache.intraday1m && _cache.intraday1m.data && _cache.intraday1m.data.c && _cache.intraday1m.data.c.length > 0) {
     const c = _cache.intraday1m.data.c;
     const p = c[c.length - 1];
@@ -404,13 +434,20 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
       lot: 0,
       lastVolume: 0,
       symbol: sym || chartCode,
+      contractId: sym || null,
       source: 'INTRADAY_CACHE',
       receivedTs: now,
+      availableTs: now,
+      eventTs: null,
+      timestampVerified: false,
       isCached: true,
+      isFallback: true,
+      isTradable: false,
+      qualityState: 'DEGRADED',
     };
   }
 
-  // Ưu tiên 4: In-memory cache bảo vệ tuyệt đối không bao giờ trả về null/N/A
+  // Ưu tiên 4: In-memory fallback (DISPLAY ONLY — forbidden from triggering execution, A06/D01)
   return {
     price: _lastKnownPrices[priceKey],
     prevPrice: _lastKnownPrices[prevKey],
@@ -419,9 +456,16 @@ async function fetchRealtimeFuturesPrice(chartCode = 'VN30F1M') {
     lot: 0,
     lastVolume: 0,
     symbol: sym || chartCode,
+    contractId: sym || null,
     source: 'IN_MEMORY_FALLBACK',
     receivedTs: _lastKnownPrices.updatedAt || now,
+    availableTs: now,
+    eventTs: null,
+    timestampVerified: false,
     isCached: true,
+    isFallback: true,
+    isTradable: false,
+    qualityState: 'DEGRADED',
   };
 }
 
@@ -772,6 +816,8 @@ function getBreadthSnapshots() {
 }
 
 function resetDailyCache() {
+  _cache.intraday1mByKey.clear();
+  _cache.intraday5mByKey.clear();
   _cache.intraday1m = null;
   _cache.intraday5m = null;
   _cache.dailyOHLCV = null;

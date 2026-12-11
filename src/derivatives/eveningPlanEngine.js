@@ -554,33 +554,32 @@ async function buildEveningPlanNotification() {
     dataFetcher.fetchRealtimeVNINDEXPrice(),
   ]);
 
-  // Nếu targetSymbol là VN30F2M nhưng dữ liệu OHLCV thiếu nến (do hợp đồng mới giao dịch ít phiên), bổ sung/fallback từ VN30F1M
-  let dailyData = dailyTarget;
-  let weeklyData = weeklyTarget;
-  let hourlyData = hourlyTarget;
-  let m15Data = m15Target;
+  // V11 P0 Fix (A28 / F09): Trên ngày đáo hạn (targetSymbol === 'VN30F2M'), TUYỆT ĐỐI KHÔNG trộn
+  // nến hoặc giá của F1M làm anchor entry/SL cho F2M. Nếu F2M thiếu dữ liệu thì đánh dấu context-only.
+  const contractContext = resolveExpiryPlanContractContext({
+    isExpiry,
+    targetSymbol,
+    dailyTarget,
+    weeklyTarget,
+    hourlyTarget,
+    m15Target,
+    f1mPrice: (futuresPrice && futuresPrice.price) || null,
+    f2mPrice: (f2PriceObj && f2PriceObj.price) || oiData?.f2mPrice || null,
+  });
 
-  if (isExpiry && (!dailyTarget || !dailyTarget.c || dailyTarget.c.length < 3)) {
-    dailyData = await dataFetcher.fetchOHLCV('VN30F1M', 'D', 30);
-  }
-  if (isExpiry && (!weeklyTarget || !weeklyTarget.c || weeklyTarget.c.length < 2)) {
-    weeklyData = await dataFetcher.fetchOHLCV('VN30F1M', 'W', 12);
-  }
-  if (isExpiry && (!hourlyTarget || !hourlyTarget.c || hourlyTarget.c.length < 3)) {
-    hourlyData = await dataFetcher.fetchOHLCV('VN30F1M', '60', 7);
-  }
-  if (isExpiry && (!m15Target || !m15Target.c || m15Target.c.length < 5)) {
-    m15Data = await dataFetcher.fetchOHLCV('VN30F1M', '15', 5);
-  }
+  const dailyData = contractContext.dailyData;
+  const weeklyData = contractContext.weeklyData;
+  const hourlyData = contractContext.hourlyData;
+  const m15Data = contractContext.m15Data;
 
   const lastKnown = dataFetcher.getLastKnownPrices ? dataFetcher.getLastKnownPrices() : {};
-  const f1mPrice = (futuresPrice && futuresPrice.price) || (dailyData?.c ? dailyData.c[dailyData.c.length - 1] : null) || lastKnown.f1m;
-  const f2mPriceVal = (f2PriceObj && f2PriceObj.price) || oiData?.f2mPrice || lastKnown.f2m || f1mPrice;
-  const activePrice = isExpiry ? f2mPriceVal : f1mPrice;
+  const f1mPrice = contractContext.f1mPrice || lastKnown.f1m || null;
+  const f2mPriceVal = contractContext.f2mPrice;
+  const activePrice = contractContext.activePrice;
   const vn30PriceVal = (vn30Price && vn30Price.price) || (dailyVN30?.c ? dailyVN30.c[dailyVN30.c.length - 1] : null) || lastKnown.vn30;
   const vnindexVal = (vnindexPrice && vnindexPrice.price) || lastKnown.vnindex;
 
-  // Build weekly candles từ raw data
+  // Build weekly candles từ raw data của đúng hợp đồng mục tiêu
   let weeklyCandles = [];
   if (weeklyData && weeklyData.c && weeklyData.c.length > 0) {
     weeklyCandles = weeklyData.c.map((c, i) => ({
@@ -591,8 +590,13 @@ async function buildEveningPlanNotification() {
     }));
   }
 
-  // Multi-timeframe S/R
-  const srLevels = buildMultiTimeframeSR(dailyData, weeklyCandles, hourlyData, m15Data, activePrice);
+  // Multi-timeframe S/R (gắn rõ contractId & anchorEligibleForExecution để F2 không bao giờ dùng nhầm mốc F1)
+  const srLevels = activePrice
+    ? buildMultiTimeframeSR(dailyData, weeklyCandles, hourlyData, m15Data, activePrice)
+    : { supports: [], resistances: [], pivot: null };
+  srLevels.contractSymbol = targetSymbol;
+  srLevels.crossContractFallbackUsed = contractContext.crossContractFallbackUsed;
+  srLevels.anchorEligibleForExecution = contractContext.anchorEligibleForExecution;
 
   // Price Action analysis
   const priceAction = analyzeDailyPriceAction(dailyData);
@@ -792,9 +796,77 @@ async function runEveningPlanJob() {
   }
 }
 
+/**
+ * Pure contract isolation resolver for rollover/expiry evening plans (A28, F09).
+ * Prevents F1 raw candles or F1 price from being silently substituted into F2 execution anchors.
+ */
+function resolveExpiryPlanContractContext({
+  isExpiry = false,
+  targetSymbol = isExpiry ? 'VN30F2M' : 'VN30F1M',
+  dailyTarget = null,
+  weeklyTarget = null,
+  hourlyTarget = null,
+  m15Target = null,
+  f1FallbackCandles = null,
+  f1mPrice = null,
+  f2mPrice = null,
+} = {}) {
+  if (!isExpiry || targetSymbol === 'VN30F1M') {
+    const resolvedF1Price = (Number.isFinite(f1mPrice) && f1mPrice > 0)
+      ? f1mPrice
+      : (dailyTarget?.c?.length ? dailyTarget.c[dailyTarget.c.length - 1] : null);
+    return {
+      targetSymbol: 'VN30F1M',
+      activePrice: resolvedF1Price,
+      f1mPrice: resolvedF1Price,
+      f2mPrice: Number.isFinite(f2mPrice) && f2mPrice > 0 ? f2mPrice : null,
+      dailyData: dailyTarget,
+      weeklyData: weeklyTarget,
+      hourlyData: hourlyTarget,
+      m15Data: m15Target,
+      crossContractFallbackUsed: false,
+      anchorEligibleForExecution: Boolean(resolvedF1Price && dailyTarget?.c?.length),
+      f1ContextReference: null,
+    };
+  }
+
+  // Expiry rollover -> target is VN30F2M. Never substitute F1 price or F1 OHLCV as F2 anchors!
+  const validF2Daily = Boolean(dailyTarget && Array.isArray(dailyTarget.c) && dailyTarget.c.length >= 1);
+  const resolvedF2Price = (Number.isFinite(f2mPrice) && f2mPrice > 0)
+    ? f2mPrice
+    : (validF2Daily ? dailyTarget.c[dailyTarget.c.length - 1] : null);
+
+  const basisF2MinusF1 = (Number.isFinite(resolvedF2Price) && Number.isFinite(f1mPrice))
+    ? Number((resolvedF2Price - f1mPrice).toFixed(2))
+    : null;
+
+  return {
+    targetSymbol: 'VN30F2M',
+    activePrice: resolvedF2Price, // null if F2 price unknown — NEVER f1mPrice!
+    f1mPrice: Number.isFinite(f1mPrice) && f1mPrice > 0 ? f1mPrice : null,
+    f2mPrice: resolvedF2Price,
+    basisF2MinusF1,
+    dailyData: validF2Daily ? dailyTarget : null,
+    weeklyData: (weeklyTarget?.c?.length) ? weeklyTarget : null,
+    hourlyData: (hourlyTarget?.c?.length) ? hourlyTarget : null,
+    m15Data: (m15Target?.c?.length) ? m15Target : null,
+    crossContractFallbackUsed: Boolean(!validF2Daily && f1FallbackCandles),
+    anchorEligibleForExecution: Boolean(resolvedF2Price && validF2Daily),
+    f1ContextReference: f1FallbackCandles
+      ? {
+          sourceContract: 'VN30F1M',
+          contextOnly: true,
+          anchorEligibleForExecution: false,
+          basisF2MinusF1,
+        }
+      : null,
+  };
+}
+
 module.exports = {
   buildEveningPlanNotification,
   runEveningPlanJob,
+  resolveExpiryPlanContractContext,
   // Export internals for reuse
   calculatePivotLevels,
   buildMultiTimeframeSR,

@@ -532,6 +532,8 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
           sl: predictiveAnalysis?.signal?.sl || null,
         });
 
+        if (!plan || plan.valid === false) continue;
+
         const guard = new ProfitLockGuard({
           side: proposedDirection,
           entryPrice: candle.close,

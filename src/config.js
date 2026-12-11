@@ -19,8 +19,16 @@ const geminiKey2 = cleanApiKey(process.env.GEMINI_API_KEY_AI2) || geminiKey1;
 const geminiKey3 = cleanApiKey(process.env.GEMINI_API_KEY_AI3) || geminiKey1;
 const geminiKey4 = cleanApiKey(process.env.GEMINI_API_KEY_AI4) || geminiKey2 || geminiKey1;
 
+const rawExecMode = (process.env.EXECUTION_MODE || 'DEMO').toString().trim().toUpperCase();
+const executionMode = ['OFF', 'SHADOW', 'DEMO'].includes(rawExecMode)
+  ? (process.env.ENTRADE_DEMO_ENABLED === 'false' ? 'OFF' : rawExecMode)
+  : (rawExecMode === 'LIVE' ? 'FORBIDDEN_LIVE' : 'OFF');
+
 const config = {
-  entradeDemoEnabled: process.env.ENTRADE_DEMO_ENABLED !== 'false',
+  executionMode,
+  entradeDemoEnabled: executionMode === 'DEMO' && process.env.ENTRADE_DEMO_ENABLED !== 'false',
+  // Mặc định true: chỉ bắn Telegram khi khớp lệnh mở & đóng lệnh, tắt toàn bộ noti theo dõi gây spam
+  aiTradingNotifyFillCloseOnly: process.env.AI_TRADING_NOTIFY_FILL_CLOSE_ONLY !== 'false',
   // Telegram - Multi-Bot (mỗi AI 1 bot riêng)
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN,        // AI 1: Bot thông báo (main)
@@ -31,8 +39,8 @@ const config = {
     portfolioUserIds: (process.env.TELEGRAM_PORTFOLIO_USER_IDS || '')
       .split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id)),
     chatIdDerivatives: (process.env.TELEGRAM_CHAT_ID_PS || '-1004377440384').toString().trim().replace(/^['"]|['"]$/g, '') || '-1004377440384', // Nhóm Phái sinh (Ps)
-    chatIdTradingDemo: (process.env.TELEGRAM_CHAT_ID_TRADING_DEMO || '-5509642518').toString().trim().replace(/^['"]|['"]$/g, '') || '-5509642518', // Nhóm Trading Demo
-    disableLegacyPsNoti: false, // Luôn bật toàn bộ thông báo Phái sinh (không mute)
+    chatIdTradingDemo: (process.env.TELEGRAM_CHAT_ID_TRADING_DEMO || '-5509642518').toString().trim().replace(/^['"]|['"]$/g, '') || '-5509642518', // Nhóm Trading Demo riêng biệt
+    disableLegacyPsNoti: false, // Giữ tương thích cấu hình nhóm PS
   },
 
   // Google Gemini Keys - ALL FREE (fallback khi OpenRouter lỗi)

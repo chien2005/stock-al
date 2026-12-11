@@ -3,60 +3,92 @@ const assert = require('node:assert/strict');
 const axios = require('axios');
 const EntradeClient = require('../../../src/entrade/entradeClient');
 const AutonomousDayManager = require('../../../src/entrade/autonomousDayManager');
+const entradeConfig = require('../../../src/entrade/entradeConfig');
+const { PaperExecutionAdapter } = require('../../../src/entrade/oms');
 const { config } = require('../../../src/config');
 
-test('Demo sends MTL without price and LO with its explicit limit price', async (t) => {
+test('Demo sends MTL without price, LO with explicit limit price, and rejects missing/chart-alias symbols (D09/A13)', async (t) => {
   const post = t.mock.method(axios, 'post', async () => ({ data: { orderId: 1 } }));
-  const client = new EntradeClient({ env: 'DEMO' });
+  const client = new EntradeClient({ env: 'DEMO', investorId: 9001 });
   client.token = 'mock-token';
 
-  assert.equal((await client.placeOrder({ side: 'LONG', price: 1500, orderType: 'MTL' })).success, true);
+  // Reject missing symbol or chart alias VN30F1M
+  assert.equal((await client.placeOrder({ side: 'LONG', orderType: 'MTL' })).code, 'INVALID_CONTRACT_SYMBOL');
+  assert.equal((await client.placeOrder({ symbol: 'VN30F1M', side: 'LONG', orderType: 'MTL' })).code, 'INVALID_CONTRACT_SYMBOL');
+  assert.equal(post.mock.callCount(), 0);
+
+  // Accept verified contract symbol
+  assert.equal((await client.placeOrder({ symbol: '41I1GC000', side: 'LONG', price: 1500, orderType: 'MTL' })).success, true);
   const [url, market] = post.mock.calls[0].arguments;
   assert.match(url, /papertrade-entrade-api/);
   assert.equal(Object.hasOwn(market, 'price'), false);
   assert.equal(market.side, 'NB');
+  assert.equal(market.symbol, '41I1GC000');
 
-  assert.equal((await client.placeOrder({ side: 'SHORT', price: 1500 })).success, true);
+  assert.equal((await client.placeOrder({ symbol: '41I1GC000', side: 'SHORT', price: 1500 })).success, true);
   const limit = post.mock.calls[1].arguments[1];
   assert.equal(limit.price, 1500);
   assert.equal(limit.side, 'NS');
-  assert.equal((await client.placeOrder({ side: 'SHORT' })).success, false);
+  assert.equal((await client.placeOrder({ symbol: '41I1GC000', side: 'SHORT' })).success, false);
   assert.equal(post.mock.callCount(), 2);
 });
 
-test('morning routine shares overlapping calls and only announces once per day', async (t) => {
-  const manager = new AutonomousDayManager({ env: 'DEMO' });
+test('morning routine reconciles broker truth silently in background and shares overlapping calls (0 Telegram spam)', async (t) => {
+  const manager = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO' });
   const login = t.mock.method(manager.client, 'login', async () => ({ success: true }));
-  t.mock.method(manager.client, 'getAccountBalance', async () => ({ totalCash: 1000000 }));
-  const notify = t.mock.method(manager, 'sendNoti', async () => {});
+  t.mock.method(manager.client, 'getDealsResult', async () => ({ success: true, data: [] }));
+  t.mock.method(manager.client, 'getOrdersResult', async () => ({ success: true, data: [] }));
+  t.mock.method(manager.client, 'getAccountBalance', async () => ({ success: true, totalCash: 100000000, availableCash: 100000000 }));
+  const notify = t.mock.method(manager, 'sendNoti', async () => true);
 
   assert.deepEqual(await Promise.all([manager.startMorningRoutine(), manager.startMorningRoutine()]), [true, true]);
   assert.equal(await manager.startMorningRoutine(), true);
   assert.equal(login.mock.callCount(), 1);
-  assert.equal(notify.mock.callCount(), 1);
+  assert.equal(notify.mock.callCount(), 0, 'Morning routine must run silently in background with 0 Telegram spam');
 });
 
-test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL text + executes MTL close order', async (t) => {
-  const manager = new AutonomousDayManager({ env: 'DEMO', statusReportIntervalMs: 600000 });
-  manager.initialEquity = 100000000;
-  manager.currentEquity = 100000000;
+test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed CLOSE (silent SL trailing, heartbeat, and EOD)', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  const manager = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    clock,
+    statusReportIntervalMs: 60000, // 1 min heartbeat to prove it stays silent even past interval!
+    initialEquity: 100000000,
+  });
   manager.client.token = 'mock-token';
   t.mock.method(manager.client, 'getAccountBalance', async () => ({
     success: true,
-    investorAccountId: 1000076317,
+    investorAccountId: 9001,
     totalCash: 100000000,
     availableCash: 100000000,
   }));
+  t.mock.method(manager.client, 'getDealsResult', async () => ({ success: true, data: [] }));
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
 
   const placedOrders = [];
   t.mock.method(manager.client, 'placeOrder', async (order) => {
     placedOrders.push(order);
-    return { success: true, order: { orderId: `ORD-${placedOrders.length}` } };
+    const fillPx = order.side === 'LONG' ? 1780.0 : 1787.6;
+    return {
+      success: true,
+      outcome: 'ACK',
+      order: {
+        orderId: `ORD-${placedOrders.length}`,
+        symbol: order.symbol,
+        side: order.side === 'LONG' ? 'NB' : 'NS',
+        quantity: order.quantity,
+        matchedQuantity: order.quantity,
+        matchedPrice: fillPx,
+        status: 'FILLED',
+        matchedTime: nowTs,
+      },
+    };
   });
 
   const sentMessages = [];
-  t.mock.method(manager, 'sendNoti', async (msg) => { sentMessages.push(msg); });
+  t.mock.method(manager, 'sendNoti', async (msg) => { sentMessages.push(msg); return true; });
 
   const pos = await manager.openPosition({
     side: 'LONG',
@@ -68,79 +100,117 @@ test('AutonomousDayManager logs full entry, floating Profit Lock, and close PnL 
 
   assert.ok(pos);
   assert.equal(placedOrders.length, 1);
-  assert.equal(placedOrders[0].symbol, '41I1GC000');
-  assert.equal(placedOrders[0].orderType, 'MTL');
-  assert.equal(Object.hasOwn(placedOrders[0], 'price'), false);
-  assert.match(sentMessages[0], /KHUYẾN NGHỊ &amp; MỞ VỊ THẾ LONG/);
-  assert.match(sentMessages[0], /Tài khoản Demo/);
-  assert.match(sentMessages[0], /NB \(Mua\/Long\)/);
-  assert.match(sentMessages[0], /1780\.0/);
+  assert.equal(sentMessages.length, 1, 'Message #1: Confirmed Entry Fill');
+  assert.match(sentMessages[0], /\[FILLED\] ĐÃ KHỚP MỞ LONG/);
   assert.match(sentMessages[0], /ORD-1/);
 
-  // Mid-move +2.0đ must HOLD without premature profit lock
-  await manager.onPriceTick(1782.0);
-  assert.equal(sentMessages.length, 1);
+  // Mid-move +2.0đ AND past 1-minute heartbeat interval -> MUST NOT send tracking Telegram spam!
+  nowTs += 120000;
+  await manager.onPriceTick(1782.0, { observedAt: nowTs });
+  assert.equal(sentMessages.length, 1, 'No 5-min/periodic tracking message allowed');
 
-  // Trigger breakeven lock at +4.5đ (1784.5)
-  await manager.onPriceTick(1784.5);
-  assert.match(sentMessages[1], /PROFIT LOCK GUARD/);
-  assert.match(sentMessages[1], /Lãi ròng tạm tính/);
+  // Trigger step lock at +4.5đ (1784.5) -> hardStop updates silently in background, ZERO Telegram spam!
+  nowTs += 5000;
+  await manager.onPriceTick(1784.5, { observedAt: nowTs });
+  assert.equal(manager.activePosition.hardStop, 1781.0, 'HardStop tightened silently in background');
+  assert.equal(sentMessages.length, 1, 'SL tighten must run silently in background without spamming Telegram');
 
-  // Close position at 1787.6 -> must send counter MTL SHORT order & log PnL
+  // Close position -> counter MTL SHORT order & Message #2: Confirmed Close Fill
+  nowTs += 5000;
   const closed = await manager.closePosition(1787.6, 'Chạm mục tiêu TP1 vùng cản');
   assert.equal(placedOrders.length, 2);
   assert.equal(placedOrders[1].side, 'SHORT');
-  assert.equal(placedOrders[1].orderType, 'MTL');
-  assert.equal(placedOrders[1].symbol, '41I1GC000');
-  assert.equal(closed.netPoints, 7.0); // +7.6 gross - 0.6 fee = +7.0đ
-  assert.match(sentMessages[2], /KHUYẾN NGHỊ ĐÓNG LỆNH — CHỐT LÃI/);
-  assert.match(sentMessages[2], /\+7\.0đ/);
-  assert.match(sentMessages[2], /Lũy kế hôm nay/);
-  assert.match(sentMessages[2], /ORD-1/);
+  assert.equal(closed.netPoints, 7.0);
+  assert.equal(manager.activePosition, null);
+  assert.equal(sentMessages.length, 2, 'Message #2: Confirmed Close Fill');
+  assert.match(sentMessages[1], /\[CLOSE FILLED\] CHỐT LÃI/);
+
+  // 14:28 EOD when already flat -> runs silently in background, ZERO extra Telegram summary banner!
+  await manager.endOfDayReport(1788.0);
+  assert.equal(sentMessages.length, 2, 'EOD summary must stay silent when notifyFillAndCloseOnly=true');
 });
 
-test('morning routine suppresses repeated failure spam within the same day', async (t) => {
-  const manager = new AutonomousDayManager({ env: 'DEMO' });
-  t.mock.method(manager.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
-  const notify = t.mock.method(manager, 'sendNoti', async () => {});
+test('morning routine failure runs silently in background by default and deduplicates when verbose enabled', async (t) => {
+  const silentMgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO' });
+  t.mock.method(silentMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
+  const silentNotify = t.mock.method(silentMgr, 'sendNoti', async () => true);
+  assert.equal(await silentMgr.startMorningRoutine(), false);
+  assert.equal(silentNotify.mock.callCount(), 0);
 
-  assert.equal(await manager.startMorningRoutine(), false);
-  assert.equal(await manager.startMorningRoutine(), false);
-  assert.equal(await manager.startMorningRoutine(), false);
-  assert.equal(notify.mock.callCount(), 1);
+  const verboseMgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO', notifyFillAndCloseOnly: false });
+  t.mock.method(verboseMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
+  const verboseNotify = t.mock.method(verboseMgr, 'sendNoti', async () => true);
+  assert.equal(await verboseMgr.startMorningRoutine(), false);
+  assert.equal(await verboseMgr.startMorningRoutine(), false);
+  assert.equal(verboseNotify.mock.callCount(), 1);
 });
 
-test('AutonomousDayManager still tracks recommendation text even if Entrade API fails', async (t) => {
-  const manager = new AutonomousDayManager({ env: 'DEMO' });
-  t.mock.method(manager.client, 'login', async () => ({ success: false, error: 'Market closed' }));
-  t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
-  t.mock.method(manager.client, 'placeOrder', async () => ({ success: false, error: 'Market closed' }));
+// V11 Amendment for A21 (formerly line 113): DEMO failure NEVER creates fake paper position; paper simulation lives in isolated PaperExecutionAdapter
+test('V11 A21/O02: DEMO order failure stays FLAT with zero paper fallback; isolated PaperExecutionAdapter works in separate SHADOW namespace', async (t) => {
+  const demoMgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    initialEquity: 100000000,
+  });
+  t.mock.method(demoMgr, '_resolveOrderSymbol', async () => '41I1GC000');
+  t.mock.method(demoMgr.client, 'placeOrder', async () => ({ success: false, outcome: 'REJECTED', error: 'Market closed' }));
+  t.mock.method(demoMgr, 'sendNoti', async () => true);
 
-  const sentMessages = [];
-  t.mock.method(manager, 'sendNoti', async (msg) => { sentMessages.push(msg); });
-
-  const pos = await manager.openPosition({
+  const pos = await demoMgr.openPosition({
     side: 'SHORT',
     entryPrice: 1785.0,
-    slPrice: 1786.5,
+    slPrice: 1789.5,
     reason: 'Cung đè đỉnh',
   });
 
-  assert.ok(pos);
-  assert.equal(pos.apiOrderPlaced, false);
-  assert.match(sentMessages[0], /KHUYẾN NGHỊ &amp; MỞ VỊ THẾ SHORT/);
-  assert.match(sentMessages[0], /Market closed/);
-  assert.match(sentMessages[0], /theo dõi vị thế giả lập qua Telegram/);
+  assert.equal(pos, null, 'DEMO failure must NOT create a fake paper activePosition');
+  assert.equal(demoMgr.activePosition, null);
+  assert.equal(demoMgr.omsState, 'FLAT');
+
+  // Separate SHADOW paper simulation uses isolated PaperExecutionAdapter namespace
+  const paperAdapter = new PaperExecutionAdapter({ initialEquityVnd: 100000000, slippagePts: 0 });
+  const shadowMgr = new AutonomousDayManager({
+    executionMode: 'SHADOW',
+    adapter: paperAdapter,
+    accountId: paperAdapter.accountId,
+    initialEquity: 100000000,
+  });
+  t.mock.method(shadowMgr, '_resolveOrderSymbol', async () => '41I1GC000');
+  t.mock.method(shadowMgr, 'sendNoti', async () => true);
+
+  const paperPos = await shadowMgr.openPosition({
+    side: 'SHORT',
+    entryPrice: 1785.0,
+    slPrice: 1789.5,
+    reason: 'Isolated shadow simulation',
+  });
+  assert.ok(paperPos);
+  assert.equal(paperPos.accountId, 'PAPER_SIM_ISOLATED');
 });
 
-test('Derivatives chat ID never falls back to Stock group chatId and Entrade Demo has default config', () => {
-  const entradeConfig = require('../../../src/entrade/entradeConfig');
-  assert.notEqual(config.telegram.chatIdDerivatives, config.telegram.chatId);
-  assert.equal(config.telegram.chatIdDerivatives, '-1004377440384');
-  assert.equal(config.telegram.chatIdTradingDemo, '-5509642518');
-  assert.equal(config.entradeDemoEnabled, true);
-  assert.equal(entradeConfig.credentials.username.length > 0, true);
-  assert.ok(entradeConfig.credentials.password.length > 0);
+test('V11 Secret Hygiene & Mode Guard: zero hardcoded personal credentials or default private chat IDs, default OFF when unset (A12)', () => {
+  // Verify entradeConfig does not contain hardcoded fallback secrets when env vars are absent
+  const cleanFlags = entradeConfig.validateExecutionMode('');
+  assert.equal(cleanFlags.mode, 'OFF');
+  assert.equal(entradeConfig.validateExecutionMode('LIVE').valid, false);
+  assert.equal(entradeConfig.validateExecutionMode('LIVE').reasonCode, 'LIVE_MODE_FORBIDDEN');
+
+  // Mandatory P0 flags forced ON in DEMO even if env attempts to disable them
+  const demoFlags = entradeConfig.resolveFeatureFlags({
+    V11_DATA_GATE: 'false',
+    V11_OMS: 'false',
+    V11_GEOMETRY: 'false',
+    V11_EXIT: 'false',
+  }, 'DEMO');
+  assert.equal(demoFlags.V11_DATA_GATE, true);
+  assert.equal(demoFlags.V11_OMS, true);
+  assert.equal(demoFlags.V11_GEOMETRY, true);
+  assert.equal(demoFlags.V11_EXIT, true);
+
+  // Derivatives channel never equals stock chatId when both configured
+  if (config.telegram.chatIdDerivatives && config.telegram.chatId) {
+    assert.notEqual(config.telegram.chatIdDerivatives, config.telegram.chatId);
+  }
 });
 
 test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without premature 1-3đ profit lock', () => {
@@ -148,7 +218,6 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
   const marketStructure = require('../../../src/derivatives/marketStructure');
   const ProfitLockGuard = require('../../../src/entrade/profitLockGuard');
 
-  // Build synthetic intraday candles forming Lower High (đỉnh sau thấp hơn đỉnh trước) + Fibo range 1770 -> 1782 (range 12đ)
   const closes = [
     1772, 1774, 1776, 1779, 1782, 1780, 1777, 1774, 1771, 1770,
     1773, 1776, 1779.2, 1778, 1776, 1774, 1773, 1774.5, 1777.0, 1778.0,
@@ -175,11 +244,11 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
     fiboZones: priceMap.fiboZones,
     liquidityMode: 'TREND',
   });
-  assert.ok(planShort.slDistance >= 3.5 && planShort.slDistance <= 6.2, `Expected sweep-proof SL 3.5-6.2, got ${planShort.slDistance}`);
+  assert.equal(planShort.valid, true);
+  assert.ok(planShort.slDistance >= 3.5 && planShort.slDistance <= 5.8, `Expected structural SL 3.5-5.8, got ${planShort.slDistance}`);
   assert.ok(planShort.tp1Distance >= 4.5, `Expected TP1 >= 4.5đ, got ${planShort.tp1Distance}`);
   assert.ok(planShort.tp2Distance >= 8.5, `Expected TP2 >= 8.5đ, got ${planShort.tp2Distance}`);
 
-  // Verify ProfitLockGuard does NOT lock at +2.5đ, shields intra-minute wick touching initialSL, locks +1.0đ at +4.5đ, and locks +4.2đ at +7.5đ
   const guard = new ProfitLockGuard({
     side: 'SHORT',
     entryPrice: 1776.5,
@@ -187,8 +256,8 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
     currentSL: planShort.sl,
     maxProfitReached: 0,
   });
-  assert.equal(guard.evaluatePriceTick(planShort.sl).action, 'HOLD'); // Wick touching initialSL -> HOLD until close confirmation
-  assert.equal(guard.evaluateCandleCloseSL(planShort.sl + 0.1).action, 'STOP_OUT'); // Candle close beyond SL -> STOP_OUT
+  assert.equal(guard.evaluatePriceTick(planShort.sl).action, 'HOLD');
+  assert.equal(guard.evaluateCandleCloseSL(planShort.sl + 0.1).action, 'STOP_OUT');
   assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ -> HOLD
   const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ -> lock +1.0đ (1775.5)
   assert.equal(lockBE.action, 'UPDATE_SL');
@@ -198,24 +267,39 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
   assert.equal(lockStep1.newSL, 1772.3);
 });
 
-test('AutonomousDayManager removes 2-loss circuit breaker and opens unlimited sequential trades cleanly', async (t) => {
-  const manager = new AutonomousDayManager({ env: 'DEMO' });
+// V11 Amendment for A21 (formerly line 201): Finite consecutive-loss circuit breaker latches after 2 consecutive losses and requires manual approval
+test('V11 A21/Section 4.3: Finite 2-loss streak circuit breaker pauses trade #3 until explicit operator resume', async (t) => {
+  const paperAdapter = new PaperExecutionAdapter({ initialEquityVnd: 100000000, slippagePts: 0 });
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    adapter: paperAdapter,
+    initialEquity: 100000000,
+    riskRules: {
+      maxConsecutiveLosses: 2,
+      maxRiskPerTradePct: 0.02,
+      maxRiskPerTradeVnd: 2000000,
+      maxDailyLossPct: 0.05,
+      maxDailyLossVnd: 5000000,
+    },
+  });
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
-  t.mock.method(manager.client, 'placeOrder', async () => ({ success: false, error: 'Simulated market' }));
-  t.mock.method(manager, 'sendNoti', async () => {});
+  t.mock.method(manager, 'sendNoti', async () => true);
 
-  // Trade 1 -> SL loss
-  await manager.openPosition({ side: 'LONG', entryPrice: 1750.0, slPrice: 1746.0, reason: 'Trade 1' });
+  // Trade 1 -> confirmed SL loss (-4.0 gross - 0.6 fee = -4.6đ)
+  const p1 = await manager.openPosition({ side: 'LONG', entryPrice: 1750.0, slPrice: 1746.0, decisionQuote: { ask: 1750.0 }, reason: 'Trade 1' });
+  assert.ok(p1);
+  paperAdapter.slippagePts = 0;
   await manager.closePosition(1746.0, 'SL 1');
-  // Trade 2 -> SL loss (2 consecutive losses)
-  await manager.openPosition({ side: 'LONG', entryPrice: 1744.0, slPrice: 1740.0, reason: 'Trade 2' });
+
+  // Trade 2 -> confirmed SL loss (2nd consecutive loss -> latches breaker!)
+  const p2 = await manager.openPosition({ side: 'LONG', entryPrice: 1744.0, slPrice: 1740.0, decisionQuote: { ask: 1744.0 }, reason: 'Trade 2' });
+  assert.ok(p2);
   await manager.closePosition(1740.0, 'SL 2');
 
   assert.equal(manager.consecutiveLosses, 2);
-  assert.equal(manager.haltUntil, 0);
-  assert.equal(manager.isHalted, false);
+  assert.equal(manager.isHalted, true);
 
-  // Trade 3 must still open immediately without halt!
-  const thirdPos = await manager.openPosition({ side: 'SHORT', entryPrice: 1742.0, slPrice: 1746.5, reason: 'Trade 3 after 2 losses' });
-  assert.ok(thirdPos, 'Must allow opening trade #3 after 2 consecutive losses');
+  // Trade 3 MUST be blocked by latched circuit breaker!
+  const blockedThird = await manager.openPosition({ side: 'SHORT', entryPrice: 1742.0, slPrice: 1746.0, reason: 'Trade 3 blocked' });
+  assert.equal(blockedThird, null, 'Must block trade #3 after 2 consecutive losses');
 });

@@ -1,86 +1,200 @@
 /**
- * Entrade Configuration (Product App Entrade - cọc 5%)
- * Kết nối CHÍNH XÁC tới hệ thống Entrade API thật:
- *  - Môi trường DEMO: https://services.entrade.com.vn/papertrade-entrade-api (Trừ thẳng vào 1 TỶ vốn Demo của App)
- *  - Môi trường LIVE: https://services.entrade.com.vn/entrade-api (Đánh bằng tiền thật)
+ * Entrade & V11 Execution Configuration
+ * - DEMO only: https://services.entrade.com.vn/papertrade-entrade-api
+ * - LIVE is hard-disabled in V11 (EXECUTION_MODE=OFF|SHADOW|DEMO, default OFF).
+ * - Zero hardcoded personal credentials, investor IDs, or private chat IDs.
  */
 
 require('dotenv').config();
+const crypto = require('crypto');
+
+const VALID_EXECUTION_MODES = new Set(['OFF', 'SHADOW', 'DEMO']);
+const CHART_ALIASES = new Set(['VN30F1M', 'VN30F2M', 'VN30F1Q', 'VN30F2Q', 'VN30', 'VNINDEX', 'UNKNOWN']);
+const VERIFIED_CONTRACT_RE = /^(?:41I1[A-Z0-9]{5}|VN30F\d{4})$/;
+
+function cleanEnvString(val) {
+  if (val === undefined || val === null) return '';
+  return String(val).trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
+function parseOptionalInt(val) {
+  const cleaned = cleanEnvString(val);
+  if (!cleaned || !/^-?\d+$/.test(cleaned)) return null;
+  const parsed = Number.parseInt(cleaned, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+function parseBoolFlag(val, defaultValue = false) {
+  const cleaned = cleanEnvString(val).toLowerCase();
+  if (!cleaned) return defaultValue;
+  if (['1', 'true', 'yes', 'on'].includes(cleaned)) return true;
+  if (['0', 'false', 'no', 'off'].includes(cleaned)) return false;
+  return defaultValue;
+}
+
+/**
+ * Validates EXECUTION_MODE according to V11 Section 11.1.
+ * Default is OFF. LIVE is explicitly forbidden and fails closed.
+ */
+function validateExecutionMode(rawMode = process.env.EXECUTION_MODE, defaultWhenEmpty = 'OFF') {
+  const normalized = cleanEnvString(rawMode).toUpperCase();
+  if (!normalized) {
+    return { valid: true, mode: defaultWhenEmpty, reasonCode: null };
+  }
+  if (normalized === 'LIVE') {
+    return { valid: false, mode: 'FORBIDDEN_LIVE', reasonCode: 'LIVE_MODE_FORBIDDEN' };
+  }
+  if (!VALID_EXECUTION_MODES.has(normalized)) {
+    return { valid: false, mode: 'OFF', reasonCode: 'UNKNOWN_EXECUTION_MODE' };
+  }
+  return { valid: true, mode: normalized, reasonCode: null };
+}
+
+function getExecutionMode(env = process.env) {
+  if (cleanEnvString(env?.ENTRADE_DEMO_ENABLED).toLowerCase() === 'false') {
+    const check = validateExecutionMode(env?.EXECUTION_MODE, 'OFF');
+    return check.mode === 'FORBIDDEN_LIVE' ? 'FORBIDDEN_LIVE' : 'OFF';
+  }
+  // Default to DEMO for production Render deployment (LIVE remains hard-blocked)
+  return validateExecutionMode(env?.EXECUTION_MODE, 'DEMO').mode;
+}
+
+/**
+ * Resolves V11 & V11.1 feature flags.
+ * Mandatory P0 gates (DATA_GATE, OMS, GEOMETRY, EXIT) CANNOT be disabled in DEMO mode.
+ */
+function resolveFeatureFlags(env = process.env, explicitMode = null) {
+  const mode = explicitMode || getExecutionMode(env);
+  const isDemo = mode === 'DEMO';
+
+  return {
+    V11_DATA_GATE: isDemo ? true : parseBoolFlag(env?.V11_DATA_GATE, true),
+    V11_OMS: isDemo ? true : parseBoolFlag(env?.V11_OMS, true),
+    V11_GEOMETRY: isDemo ? true : parseBoolFlag(env?.V11_GEOMETRY, true),
+    V11_EXIT: isDemo ? true : parseBoolFlag(env?.V11_EXIT, true),
+    V11_ENTRY: parseBoolFlag(env?.V11_ENTRY, false),
+    V11_PATH: parseBoolFlag(env?.V11_PATH, false),
+    V11_REENTRY: parseBoolFlag(env?.V11_REENTRY, false),
+    V111_SHARED_INTELLIGENCE: parseBoolFlag(env?.V111_SHARED_INTELLIGENCE, false),
+    V111_MORNING_PLAN: parseBoolFlag(env?.V111_MORNING_PLAN, false),
+    V111_DYNAMIC_FIBO: parseBoolFlag(env?.V111_DYNAMIC_FIBO, false),
+    V111_PLAN_NOTIFICATIONS: parseBoolFlag(env?.V111_PLAN_NOTIFICATIONS, false),
+    V111_PLAN_EXECUTION_CONTEXT: parseBoolFlag(env?.V111_PLAN_EXECUTION_CONTEXT, false),
+  };
+}
+
+function isFlagEnabled(flagName, env = process.env, explicitMode = null) {
+  const flags = resolveFeatureFlags(env, explicitMode);
+  return Boolean(flags[flagName]);
+}
+
+/**
+ * Verifies that a symbol is an actual HNX derivative contract code (e.g. 41I1GC000 or VN30F2612)
+ * and NOT a chart alias like VN30F1M / VN30F2M (A13, D09).
+ */
+function isBrokerVerifiedContractSymbol(symbol) {
+  if (typeof symbol !== 'string') return false;
+  const normalized = symbol.trim().toUpperCase();
+  if (!normalized || CHART_ALIASES.has(normalized)) return false;
+  return VERIFIED_CONTRACT_RE.test(normalized);
+}
+
+const riskRules = {
+  contractMultiplier: 100000,   // 100.000 VNĐ / điểm VN30F
+  tickSize: 0.1,                // Bước giá hợp đồng VN30F
+  marginPerContract: 35000000,  // Ký quỹ tham chiếu (~18.48%)
+  marginBufferMultiplier: 1.1,  // Đệm an toàn ký quỹ
+  initialRate: 0.1848,
+  maintenanceRate: 0.1771,
+  liquidateRate: 0.1735,
+  tradingFeeRate: 12850,
+  taxFeePerContract: 0.6,       // Thuế phí 2 chiều ước tính ~0.6đ/HĐ
+  expectedAdverseSlippagePts: 0.3,
+
+  // V11 P0 Finite Risk Caps (seed values, configurable via env)
+  maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 1,
+  maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.01,
+  maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 1000000,
+  maxDailyLossPct: Number(process.env.V11_MAX_DAILY_LOSS_PCT) || 0.02,
+  maxDailyLossVnd: Number(process.env.V11_MAX_DAILY_LOSS_VND) || 2000000,
+  maxConsecutiveLosses: parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES) ?? 2,
+  maxOrdersPerMinute: parseOptionalInt(process.env.V11_MAX_ORDERS_PER_MINUTE) || 6,
+
+  // Profit Lock / Trailing steps
+  lockTriggerPoint: 4.5,
+  lockGuaranteedProfit: 1.0,
+  step1_profit: 7.5,
+  step1_lock: 4.2,
+  step2_profit: 9.5,
+  step2_lock: 6.5,
+  step3_profit: 12.0,
+  step3_lock: 8.5,
+  trailingTriggerPoint: 13.0,
+  trailingDistance: 2.8,
+
+  minInitialSL: 3.5,
+  maxInitialSL: 5.8,
+  closeConfirmInitialSL: true,
+  emergencyHardSLBuffer: 1.2,
+};
+
+const strategyRules = {
+  version: 'v11.1-p0',
+  srLookbackDays: 1,
+  basisWeight: 0.08,
+  fibonacciLevels: [0.382, 0.500, 0.618, 0.786],
+  rsiOverbought: 75,
+  rsiOversold: 25,
+};
+
+function computeConfigHash(extra = {}) {
+  const payload = JSON.stringify({ riskRules, strategyRules, ...extra });
+  return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16);
+}
+
+const rawEnvTarget = cleanEnvString(process.env.ENTRADE_ENV || 'DEMO').toUpperCase();
 
 const entradeConfig = {
-  // Môi trường: 'DEMO' (Khuyên dùng trước) hoặc 'LIVE'
-  environment: process.env.ENTRADE_ENV || 'DEMO',
+  // Environment: only DEMO is permitted in V11; LIVE is flagged & blocked by EntradeClient/RiskGate
+  environment: rawEnvTarget || 'DEMO',
+  executionMode: getExecutionMode(),
+  featureFlags: resolveFeatureFlags(),
+  configHash: computeConfigHash(),
 
-  // API Endpoints chính thức của Entrade App
   endpoints: {
     authUrl: 'https://services.entrade.com.vn/entrade-api/v2/auth',
-    
-    // Tách biệt hoàn toàn giữa Demo (PaperTrade) và Real (Live)
     DEMO: {
       baseUrl: 'https://services.entrade.com.vn/papertrade-entrade-api',
       ordersUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/orders',
+      dealsUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/deals',
       accountUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/investors/${investorId}/investor_account`,
       balanceUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/account_balances/${investorId}`,
       marginUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/investors/${investorId}/derivative_margin_portfolios`,
     },
-    LIVE: {
-      baseUrl: 'https://services.entrade.com.vn/entrade-api',
-      ordersUrl: 'https://services.entrade.com.vn/entrade-api/derivative/orders',
-      accountUrl: (investorId) => `https://services.entrade.com.vn/entrade-api/investors/${investorId}/investor_account`,
-      balanceUrl: (investorId) => `https://services.entrade.com.vn/entrade-api/account_balances/${investorId}`,
-      marginUrl: (investorId) => `https://services.entrade.com.vn/entrade-api/investors/${investorId}/derivative_margin_portfolios`,
-    }
   },
 
-  // Thông tin định danh tài khoản Entrade
+  // Zero hardcoded credentials or personal identifiers (A12)
   credentials: {
-    username: (process.env.ENTRADE_USERNAME || 'pdchien97@gmail.com').toString().trim().replace(/^['"]|['"]$/g, ''),
-    password: (process.env.ENTRADE_PASSWORD || '200597Cc$').toString().trim().replace(/^['"]|['"]$/g, ''),
-    investorId: process.env.ENTRADE_INVESTOR_ID ? parseInt(process.env.ENTRADE_INVESTOR_ID) : 1000072805,
-    investorIdFromEnv: Boolean(process.env.ENTRADE_INVESTOR_ID),
-    investorAccountIdDemo: 1000076317,
-    investorAccountIdLive: 1000069866,
-    bankMarginPortfolioId: 34, // Gói ký quỹ phái sinh Entrade
-    ownerName: 'Phạm Đức Chiến',
-    chatIdTradingDemo: process.env.TELEGRAM_CHAT_ID_TRADING_DEMO || '-5509642518',
+    username: cleanEnvString(process.env.ENTRADE_USERNAME),
+    password: cleanEnvString(process.env.ENTRADE_PASSWORD),
+    investorId: parseOptionalInt(process.env.ENTRADE_INVESTOR_ID),
+    investorIdFromEnv: Boolean(cleanEnvString(process.env.ENTRADE_INVESTOR_ID)),
+    investorAccountIdDemo: parseOptionalInt(process.env.ENTRADE_ACCOUNT_ID_DEMO),
+    investorAccountIdLive: null,
+    bankMarginPortfolioId: parseOptionalInt(process.env.ENTRADE_MARGIN_PORTFOLIO_ID) || 34,
+    ownerName: cleanEnvString(process.env.ENTRADE_OWNER_NAME) || null,
+    chatIdTradingDemo: cleanEnvString(process.env.TELEGRAM_CHAT_ID_TRADING_DEMO) || null,
   },
 
-  // Quy tắc Quản trị rủi ro & Khóa Lợi Nhuận Thép (Profit Lock Guard)
-  riskRules: {
-    marginPerContract: 35000000, // Ký quỹ thực tế tỷ lệ 18.48% (~30-40 triệu / 1 HĐ VN30F)
-    initialRate: 0.1848,        // Tỷ lệ ký quỹ ban đầu 18.48% (Gói 34 Entrade)
-    maintenanceRate: 0.1771,    // Tỷ lệ duy trì 17.71%
-    liquidateRate: 0.1735,      // Tỷ lệ giải chấp 17.35%
-    tradingFeeRate: 12850,      // Phí giao dịch sàn 12.850 đ/HĐ
-    taxFeePerContract: 0.6,     // Thuế phí 2 chiều ước tính ~0.6đ/hợp đồng
-    lockTriggerPoint: 4.5,      // Đánh theo vùng/sóng: dời hòa +1.0đ khi lãi đạt +4.5đ (bảo vệ lệnh đã chạy +4.5đ không đảo thành âm)
-    lockGuaranteedProfit: 1.0,  // Dời SL khóa +1.0đ (lãi ròng dương chắc chắn sau phí 0.6đ)
+  riskRules,
+  strategyRules,
 
-    // Các nấc dời SL theo sóng lớn & vùng cấu trúc
-    step1_profit: 7.5,
-    step1_lock: 4.2,
-
-    step2_profit: 9.5,
-    step2_lock: 6.5,
-
-    step3_profit: 12.0,
-    step3_lock: 8.5,
-
-    trailingTriggerPoint: 13.0, // Sóng lớn >= 13đ mới bật Trailing
-    trailingDistance: 2.8,      // Trailing cách đỉnh lãi 2.8đ
-    minInitialSL: 3.5,          // SL tối thiểu 3.5đ (né vùng quét râu 1.5-2.5đ của lái)
-    maxInitialSL: 5.8,          // SL tối đa 5.8đ theo vùng S/R / Fibo / Đỉnh-Đáy 5M-1M
-    closeConfirmInitialSL: true,// Xác nhận cắt SL ban đầu theo đóng nến 1M (chống râu quét ảo)
-    emergencyHardSLBuffer: 1.2, // Cắt khẩn cấp tức thì nếu giật quá SL ban đầu thêm 1.2đ
-  },
-
-  strategyRules: {
-    srLookbackDays: 1,
-    basisWeight: 0.08,
-    fibonacciLevels: [0.382, 0.500, 0.618, 0.786],
-    rsiOverbought: 75,
-    rsiOversold: 25,
-  }
+  validateExecutionMode,
+  getExecutionMode,
+  resolveFeatureFlags,
+  isFlagEnabled,
+  isBrokerVerifiedContractSymbol,
+  computeConfigHash,
 };
 
 module.exports = entradeConfig;

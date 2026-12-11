@@ -1,54 +1,142 @@
 /**
- * Profit Lock Guard Engine
- * Quản trị vị thế phái sinh theo nguyên tắc thép:
- * - Thuế phí: ~0.6đ
- * - Khi lãi đạt +1.0đ: NGAY LẬP TỨC dời SL lên chặn lãi tối thiểu +0.6đ
- *   -> Đảm bảo lệnh đóng lại LUÔN DƯƠNG TIỀN sau thuế phí, tuyệt đối không bị lỗ phí!
+ * Profit Lock Guard Engine (V11 M3 Refactored)
+ * - Pure proposal API (proposePriceTick / proposeCandleClose) for ExitArbiter (no side effects).
+ * - Preserves evaluatePriceTick / evaluateCandleCloseSL compatibility with strict monotonic SL invariant.
+ * - Never claims guaranteed max loss or "100% no loss" (gap/slippage can exceed trigger).
  */
 
 const config = require('./entradeConfig');
+const { EXIT_PRIORITY } = require('../derivatives/execution/exitArbiter');
 
 class ProfitLockGuard {
-  constructor(position) {
-    /**
-     * position: {
-     *   id: string,
-     *   side: 'LONG' | 'SHORT',
-     *   entryPrice: number,
-     *   quantity: number,
-     *   initialSL: number,
-     *   currentSL: number,
-     *   maxProfitReached: number,
-     *   isLocked: boolean
-     * }
-     */
+  constructor(position, customRules = null) {
     this.pos = position;
-    this.rules = config.riskRules;
+    this.rules = { ...config.riskRules, ...(customRules || {}) };
     this.history = [];
   }
 
+  _computeCandidateLock(currentPrice, positionView) {
+    const isLong = positionView.side === 'LONG';
+    const entryPrice = Number(positionView.avgEntryPrice ?? positionView.entryPrice);
+    const currentStop = Number(positionView.hardStop ?? positionView.currentSL);
+    const rawPoints = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
+    const peakProfit = Math.max(Number(positionView.mfe ?? positionView.maxProfitReached ?? 0), rawPoints);
+    const trailingStart = this.rules.trailingTriggerPoint || 13.0;
+
+    let candidateSL = currentStop;
+    let lockReason = '';
+
+    if (peakProfit >= this.rules.lockTriggerPoint && peakProfit < this.rules.step1_profit) {
+      const lockPrice = Number((isLong
+        ? entryPrice + this.rules.lockGuaranteedProfit
+        : entryPrice - this.rules.lockGuaranteedProfit).toFixed(1));
+      if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
+        candidateSL = lockPrice;
+        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Dời SL khóa +${this.rules.lockGuaranteedProfit}đ`;
+      }
+    } else if (peakProfit >= this.rules.step1_profit && peakProfit < this.rules.step2_profit) {
+      const lockPrice = Number((isLong
+        ? entryPrice + this.rules.step1_lock
+        : entryPrice - this.rules.step1_lock).toFixed(1));
+      if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
+        candidateSL = lockPrice;
+        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step1_lock}đ`;
+      }
+    } else if (peakProfit >= this.rules.step2_profit && peakProfit < this.rules.step3_profit) {
+      const lockPrice = Number((isLong
+        ? entryPrice + this.rules.step2_lock
+        : entryPrice - this.rules.step2_lock).toFixed(1));
+      if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
+        candidateSL = lockPrice;
+        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step2_lock}đ`;
+      }
+    } else if (peakProfit >= this.rules.step3_profit && peakProfit < trailingStart) {
+      const lockPrice = Number((isLong
+        ? entryPrice + this.rules.step3_lock
+        : entryPrice - this.rules.step3_lock).toFixed(1));
+      if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
+        candidateSL = lockPrice;
+        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step3_lock}đ`;
+      }
+    } else if (peakProfit >= trailingStart) {
+      // Anchor trailing from peak favorable excursion price so retracement never loosens candidateSL
+      const peakPrice = isLong ? (entryPrice + peakProfit) : (entryPrice - peakProfit);
+      const trailingSL = Number((isLong
+        ? peakPrice - this.rules.trailingDistance
+        : peakPrice + this.rules.trailingDistance).toFixed(1));
+      if (isLong ? trailingSL > candidateSL : trailingSL < candidateSL) {
+        candidateSL = trailingSL;
+        lockReason = `Sóng lớn +${peakProfit.toFixed(1)}đ -> Trailing SL ${candidateSL.toFixed(1)}`;
+      }
+    }
+
+    return {
+      rawPoints,
+      peakProfit,
+      currentStop,
+      candidateSL,
+      isImproved: candidateSL !== currentStop && (isLong ? candidateSL > currentStop : candidateSL < currentStop),
+      lockReason,
+    };
+  }
+
   /**
-   * Cập nhật theo từng tick giá thời gian thực
-   * @param {number} currentPrice - Giá thị trường VN30F hiện tại
-   * @returns {object} { action: 'HOLD' | 'UPDATE_SL' | 'STOP_OUT', newSL: number, reason: string }
+   * Pure V11 proposal generator for ExitArbiter (zero direct state mutation).
+   */
+  proposePriceTick(currentPrice, observedAt = Date.now(), positionOverride = null) {
+    const pos = positionOverride || this.pos;
+    if (!pos || !Number.isFinite(currentPrice)) return null;
+    if (Number.isFinite(pos.firstFillTs) && observedAt < pos.firstFillTs) {
+      return null;
+    }
+
+    const calc = this._computeCandidateLock(currentPrice, pos);
+    if (calc.isImproved) {
+      return {
+        positionId: pos.positionId || pos.id,
+        positionEpoch: pos.epoch ?? 1,
+        observedAt,
+        ruleId: 'PROFIT_LOCK_STEP_TRAIL',
+        priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+        action: 'TIGHTEN_STOP',
+        newHardStop: calc.candidateSL,
+        newSoftStop: calc.candidateSL,
+        triggerPrice: currentPrice,
+        reasonCode: 'PROFIT_LOCK_TIGHTEN_STOP',
+        reasonText: calc.lockReason,
+      };
+    }
+
+    return {
+      positionId: pos.positionId || pos.id,
+      positionEpoch: pos.epoch ?? 1,
+      observedAt,
+      ruleId: 'PROFIT_LOCK_HOLD',
+      priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+      action: 'HOLD',
+      triggerPrice: currentPrice,
+      reasonCode: 'PROFIT_LOCK_HOLD',
+      reasonText: '',
+    };
+  }
+
+  /**
+   * Backwards-compatible evaluator (used by baseline repro S11 & legacy tests).
    */
   evaluatePriceTick(currentPrice) {
     const isLong = this.pos.side === 'LONG';
-    const rawPoints = isLong 
+    const rawPoints = isLong
       ? (currentPrice - this.pos.entryPrice)
       : (this.pos.entryPrice - currentPrice);
 
-    // Cập nhật đỉnh lãi cao nhất từng đạt được
-    if (rawPoints > this.pos.maxProfitReached) {
+    if (rawPoints > (this.pos.maxProfitReached || 0)) {
       this.pos.maxProfitReached = rawPoints;
     }
 
-    // 1. Kiểm tra vi phạm Stoploss hiện tại
-    const hardBuffer = this.rules.emergencyHardSLBuffer || 2.5;
+    const hardBuffer = this.rules.emergencyHardSLBuffer || 1.2;
     const useCloseConfirm = Boolean(this.rules.closeConfirmInitialSL) && !this.pos.isLocked;
 
     if (useCloseConfirm) {
-      // Khi chưa khóa lãi: tránh quét râu intra-minute bằng cách chỉ cắt tức thì nếu giật quá Hard Emergency SL
       const emergencySL = isLong
         ? Number((this.pos.initialSL - hardBuffer).toFixed(1))
         : Number((this.pos.initialSL + hardBuffer).toFixed(1));
@@ -61,7 +149,7 @@ class ProfitLockGuard {
           exitPrice: currentPrice,
           netPoints,
           netAfterFee,
-          reason: `🚨 Cắt khẩn cấp (vượt SL cấu trúc ${this.pos.currentSL.toFixed(1)} -> chạm HardStop ${emergencySL.toFixed(1)})`
+          reason: `🚨 Cắt khẩn cấp (vượt SL cấu trúc ${this.pos.currentSL.toFixed(1)} -> chạm HardStop ${emergencySL.toFixed(1)})`,
         };
       }
     } else {
@@ -70,103 +158,35 @@ class ProfitLockGuard {
         : (currentPrice >= this.pos.currentSL);
 
       if (isStopHit) {
-        const netPoints = isLong ? (this.pos.currentSL - this.pos.entryPrice) : (this.pos.entryPrice - this.pos.currentSL);
+        const netPoints = isLong ? (currentPrice - this.pos.entryPrice) : (this.pos.entryPrice - currentPrice);
         const netAfterFee = netPoints - this.rules.taxFeePerContract;
         return {
           action: 'STOP_OUT',
           exitPrice: currentPrice,
           netPoints,
           netAfterFee,
-          reason: `Chạm SL tại ${this.pos.currentSL.toFixed(1)} (Lãi/lỗ ròng sau phí: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`
+          reason: `Chạm SL tại ${this.pos.currentSL.toFixed(1)} (Khớp ước tính: ${currentPrice.toFixed(1)} | Ròng tạm tính: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`,
         };
       }
     }
 
-    // 2. Thuật toán dời SL theo sóng/vùng (chỉ dời khi vượt ngưỡng >= +4.5đ, không chặn non 1-3đ)
-    let candidateSL = this.pos.currentSL;
-    let lockReason = '';
-    const trailingStart = this.rules.trailingTriggerPoint || 14.0;
-
-    // Nấc 1: Lãi chạm +4.5đ -> Dời hòa vốn +0.8đ (đủ bù phí, giữ lệnh chạy theo plan)
-    if (this.pos.maxProfitReached >= this.rules.lockTriggerPoint && this.pos.maxProfitReached < this.rules.step1_profit) {
-      const lockPrice = isLong 
-        ? (this.pos.entryPrice + this.rules.lockGuaranteedProfit)
-        : (this.pos.entryPrice - this.rules.lockGuaranteedProfit);
-
-      if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
-        candidateSL = lockPrice;
-        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Dời SL hòa vốn +${this.rules.lockGuaranteedProfit}đ`;
-      }
-    }
-
-    // Nấc 2: Lãi chạm +6.5đ -> Khóa +3.0đ
-    else if (this.pos.maxProfitReached >= this.rules.step1_profit && this.pos.maxProfitReached < this.rules.step2_profit) {
-      const lockPrice = isLong 
-        ? (this.pos.entryPrice + this.rules.step1_lock)
-        : (this.pos.entryPrice - this.rules.step1_lock);
-
-      if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
-        candidateSL = lockPrice;
-        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step1_lock}đ`;
-      }
-    }
-
-    // Nấc 3: Lãi chạm +9.5đ -> Khóa +5.5đ
-    else if (this.pos.maxProfitReached >= this.rules.step2_profit && this.pos.maxProfitReached < this.rules.step3_profit) {
-      const lockPrice = isLong 
-        ? (this.pos.entryPrice + this.rules.step2_lock)
-        : (this.pos.entryPrice - this.rules.step2_lock);
-
-      if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
-        candidateSL = lockPrice;
-        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step2_lock}đ`;
-      }
-    }
-
-    // Nấc 4: Lãi chạm +12.5đ -> Khóa +8.0đ
-    else if (this.pos.maxProfitReached >= this.rules.step3_profit && this.pos.maxProfitReached < trailingStart) {
-      const lockPrice = isLong 
-        ? (this.pos.entryPrice + this.rules.step3_lock)
-        : (this.pos.entryPrice - this.rules.step3_lock);
-
-      if (isLong ? (lockPrice > candidateSL) : (lockPrice < candidateSL)) {
-        candidateSL = lockPrice;
-        lockReason = `Lãi +${this.pos.maxProfitReached.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step3_lock}đ`;
-      }
-    }
-
-    // Nấc 5: Sóng lớn >= 14.0đ -> Trailing Stop thoáng cách đỉnh 3.2đ
-    else if (this.pos.maxProfitReached >= trailingStart) {
-      const trailingSL = isLong 
-        ? (currentPrice - this.rules.trailingDistance)
-        : (currentPrice + this.rules.trailingDistance);
-
-      if (isLong ? (trailingSL > candidateSL) : (trailingSL < candidateSL)) {
-        candidateSL = trailingSL;
-        lockReason = `Sóng lớn +${this.pos.maxProfitReached.toFixed(1)}đ -> Trailing SL ${candidateSL.toFixed(1)}`;
-      }
-    }
-
-    // Nếu có dời SL mới
-    if (candidateSL !== this.pos.currentSL) {
+    const calc = this._computeCandidateLock(currentPrice, this.pos);
+    if (calc.isImproved) {
       const oldSL = this.pos.currentSL;
-      this.pos.currentSL = candidateSL;
+      this.pos.currentSL = calc.candidateSL;
       this.pos.isLocked = true;
-      this.history.push({ time: new Date(), oldSL, newSL: candidateSL, reason: lockReason });
+      this.history.push({ time: new Date(), oldSL, newSL: calc.candidateSL, reason: calc.lockReason });
 
       return {
         action: 'UPDATE_SL',
-        newSL: candidateSL,
-        reason: lockReason
+        newSL: calc.candidateSL,
+        reason: calc.lockReason,
       };
     }
 
     return { action: 'HOLD', currentProfit: rawPoints };
   }
 
-  /**
-   * Kiểm tra xác nhận phá vỡ SL cấu trúc theo giá ĐÓNG CỬA nến 1M (chống râu quét SL oan)
-   */
   evaluateCandleCloseSL(closePrice) {
     if (!Number.isFinite(closePrice)) return { action: 'HOLD' };
     const isLong = this.pos.side === 'LONG';
@@ -183,7 +203,7 @@ class ProfitLockGuard {
       exitPrice: closePrice,
       netPoints,
       netAfterFee,
-      reason: `🛑 Đóng nến 1M xác nhận phá SL ${this.pos.currentSL.toFixed(1)} (Close ${closePrice.toFixed(1)} | Ròng: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`
+      reason: `🛑 Đóng nến 1M xác nhận phá SL ${this.pos.currentSL.toFixed(1)} (Close ${closePrice.toFixed(1)} | Ròng tạm tính: ${netAfterFee > 0 ? '+' : ''}${netAfterFee.toFixed(1)}đ)`,
     };
   }
 }

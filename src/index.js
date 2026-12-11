@@ -98,7 +98,11 @@ async function main() {
         `⏰ Báo cáo chính: ${STOCK_HUNTER_CONFIG.market.reports.join(' | ')}\n` +
         `🛡️ Fast Position Guardian: mỗi 45s trong phiên`
       );
-      if (config.telegram.chatIdDerivatives && config.telegram.chatIdDerivatives !== config.telegram.chatId) {
+      if (
+        !config.aiTradingNotifyFillCloseOnly &&
+        config.telegram.chatIdDerivatives &&
+        config.telegram.chatIdDerivatives !== config.telegram.chatId
+      ) {
         await sendDerivativesMessage(`🔮 <b>VN30F Derivatives Engine đã kết nối!</b> (${startupTime})`);
       }
     } catch (e) {
@@ -271,7 +275,9 @@ async function main() {
   for (const expr of intradaySlots) {
     cron.schedule(expr, async () => {
       if (!isCurrentInstanceActive() || !isWeekday()) return;
-      try { await runIntradaySignalJob(); } catch (e) { /* ignore */ }
+      try {
+        await runIntradaySignalJob({ dryRun: Boolean(config.aiTradingNotifyFillCloseOnly) });
+      } catch (e) { /* ignore */ }
     }, { scheduled: true, timezone: config.timezone });
   }
 
@@ -284,8 +290,11 @@ async function main() {
       res.end(JSON.stringify({
         status: 'ok',
         revision: process.env.RENDER_GIT_COMMIT || null,
-        bot: `AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion}`,
+        bot: `AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion} & VN30F V11.1`,
         mode: STOCK_HUNTER_CONFIG.mode,
+        v11ExecutionMode: config.executionMode,
+        entradeDemoEnabled: config.entradeDemoEnabled,
+        aiTradingNotifyFillCloseOnly: config.aiTradingNotifyFillCloseOnly,
         active: isCurrentInstanceActive(),
         uptimeSeconds: uptime,
         universeSize: config.stockSymbols.length,

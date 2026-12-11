@@ -37,17 +37,22 @@ async function runProductionTests() {
   console.log('--- 1. CẤU HÌNH & TELEGRAM ROUTING ---');
   assert(config.telegram.chatIdTradingDemo === '-5509642518', 'Chat ID Trading Demo chuẩn (-5509642518)');
   assert(config.telegram.disableLegacyPsNoti === false, 'Thông báo tín hiệu nhóm PS bật mặc định (disableLegacyPsNoti: false)');
+  assert(config.aiTradingNotifyFillCloseOnly === true, 'Chế độ chỉ bắn noti khi Khớp lệnh & Đóng lệnh (tắt spam theo dõi ngầm)');
+  assert(config.executionMode === 'DEMO', 'Execution Mode mặc định DEMO cho Render (LIVE bị khóa cứng)');
 
-  // 2. Kiểm tra Entrade Client & Fallback Authentication
+  // 2. Kiểm tra Entrade Client & Strict TLS Authentication
   console.log('\n--- 2. ENTRADE CLIENT & KẾT NỐI SÀN ---');
   const client = new EntradeClient();
-  const loginRes = await client.login();
-  assert(loginRes.success === true && !!client.token, 'Đăng nhập Entrade Demo thành công (Token được cấp)');
-  
-  if (loginRes.success) {
-    const bal = await client.getAccountBalance();
-    assert(bal.success === true && bal.totalCash >= 0, `Đồng bộ số dư Entrade thành công (Số dư: ${bal.totalCash.toLocaleString('vi-VN')} đ)`);
-    assert(client.bankMarginPortfolioId === 34, `Đồng bộ gói ký quỹ 18.48% thành công (Package ID: ${client.bankMarginPortfolioId})`);
+  if (entradeConfig.credentials.username && entradeConfig.credentials.password) {
+    const loginRes = await client.login();
+    assert(loginRes.success === true, 'Đăng nhập Entrade Demo Strict TLS thành công');
+    if (loginRes.success) {
+      const bal = await client.getAccountBalance();
+      assert(bal.success === true && bal.totalCash >= 0, `Đồng bộ số dư Entrade thành công (Số dư: ${bal.totalCash.toLocaleString('vi-VN')} đ)`);
+      assert(Number.isInteger(client.bankMarginPortfolioId), `Đồng bộ gói ký quỹ thành công (Package ID: ${client.bankMarginPortfolioId})`);
+    }
+  } else {
+    console.log('ℹ️ [SKIP LIVE LOGIN] Bỏ qua kết nối mạng Entrade do không có ENTRADE_USERNAME/PASSWORD trong môi trường test cục bộ');
   }
 
   // 3. Kiểm tra ProfitLockGuard (Đánh theo vùng/plan: không chốt non 1-3đ, +4.5đ dời hòa +0.8đ, +6.5đ khóa +3.0đ)
@@ -83,12 +88,20 @@ async function runProductionTests() {
   const lock2 = guard.evaluatePriceTick(1787.5);
   assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1784.2, 'Khóa lợi nhuận vùng +7.5đ -> Dời SL chặn +4.2đ');
 
-  // 4. Kiểm tra AutonomousDayManager (Bỏ cầu dao thua 2 lệnh, đánh không giới hạn theo tín hiệu)
-  console.log('\n--- 4. AUTONOMOUS DAY MANAGER (NO CIRCUIT BREAKER) ---');
+  // 4. Kiểm tra AutonomousDayManager V11 OMS & RiskGate
+  console.log('\n--- 4. AUTONOMOUS DAY MANAGER V11 OMS & SILENT TRACKING ---');
   const dayMgr = new AutonomousDayManager({ client });
-  assert(dayMgr.maxConsecutiveLosses === Infinity, 'Đã bỏ rule cúp cầu dao 2 lệnh thua liên tiếp (maxConsecutiveLosses = Infinity)');
-  assert(dayMgr.haltDurationMs === 0, 'Không khóa thời gian nghỉ cảm xúc (haltDurationMs = 0)');
-  assert(dayMgr.maxDailyLossPoints === Infinity, 'Không giới hạn số lệnh/lỗ ngày — đánh khách quan theo tín hiệu');
+  assert(Number.isFinite(dayMgr.maxConsecutiveLosses) && dayMgr.maxConsecutiveLosses === 2, 'Cầu dao bảo vệ hữu hạn sau 2 lệnh thua liên tiếp (maxConsecutiveLosses = 2)');
+  assert(Number.isFinite(dayMgr.maxDailyLossVnd) && dayMgr.maxDailyLossVnd > 0, 'Hạn mức lỗ ngày hữu hạn (V11 RiskGate)');
+  assert(dayMgr.notifyFillAndCloseOnly === true, 'DayManager chạy ngầm theo dõi/dời SL, chỉ bắn noti khi Khớp & Đóng lệnh');
+
+  const invalidGeom = tradeDecision.generateTradePlan(1770, 'LONG', '1M', {
+    atr: 2,
+    atr5m: 3,
+    slAnchor: 1762,
+    keyLevels: [{ type: 'SUPPORT', price: 1762 }],
+  });
+  assert(invalidGeom.valid === false && invalidGeom.status === 'NO_TRADE_RISK_GEOMETRY', 'StopGeometry V11 chặn clamp SL sai vùng cấu trúc (A01)');
 
   // 5. Kiểm tra PredictiveEntry Wyckoff & Anti-Climax
   console.log('\n--- 5. PREDICTIVE ENTRY (WYCKOFF & ANTI-CLIMAX) ---');

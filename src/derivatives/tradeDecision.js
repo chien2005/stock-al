@@ -922,9 +922,13 @@ function calculateConfidence(params) {
 }
 
 // ─── ZONE & PLAN-BASED TRADE PLAN GENERATOR (S/R, Fibo & Swing Structure) ──────────
+const { computeStopGeometry } = require('./execution/stopGeometry');
+
 /**
- * Lập Plan giao dịch thoáng theo Vùng Hỗ trợ/Kháng cự, Fibo và Cấu trúc Đỉnh/Đáy.
- * Bỏ kiểu SL 1.2-1.8đ & TP ngắn 2-3đ dễ bị râu nến quét oan.
+ * Lập Plan giao dịch theo Vùng Hỗ trợ/Kháng cự, Fibo và Cấu trúc Đỉnh/Đáy (V11 M3 Hardened).
+ * - Tuyệt đối KHÔNG clamp SL vào bên trong vùng invalidation để vừa budget (A01, S01, S02).
+ * - Nếu khoảng cách tới خارج invalidation vượt maxSlPoints -> trả về NO_TRADE_RISK_GEOMETRY.
+ * - Dùng barrier mục tiêu thật, không cắt cụt TP2 bằng min(8.5, dist) (A17).
  */
 function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
   const {
@@ -938,124 +942,77 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
     fiboZones = null,
     slAnchor = null,
     liquidityMode = 'SCALP',
-    setupType = 'STANDARD',
+    minSlPoints = 3.5,
+    maxSlPoints = 5.8,
+    enforceMinStopPoints = true,
+    allowAtrFallback = true,
+    enforceBarrierRoom = false,
+    minRoomPts = 2.5,
+    minRoomToRiskRatio = 0.8,
+    quantity = 1,
   } = options;
 
   const isLong = direction === 'LONG';
-  const MIN_ZONE_SL = 3.5;
-  const MAX_ZONE_SL = 5.8;
-  const buffer = Math.max(1.6, parseFloat((Math.max(atr, (atr5m || atr) * 0.5) * 0.95).toFixed(1)));
+  const geom = computeStopGeometry({
+    entry,
+    direction,
+    atr,
+    atr5m,
+    sl: options.sl ?? null,
+    slDistance: options.slDistance ?? null,
+    slAnchor,
+    swingHighs,
+    swingLows,
+    swingHighs5m,
+    swingLows5m,
+    keyLevels,
+    minStopPoints: minSlPoints,
+    maxStopPoints: maxSlPoints,
+    enforceMinStopPoints,
+    allowAtrFallback,
+  });
 
-  // 1. Xác định điểm đặt Stoploss theo vùng cấu trúc (Ưu tiên Swing 5M -> Anchor mẫu hình -> Swing 1M -> Fibo/S-R + sweep buffer)
-  let slDistance = options.slDistance ? parseFloat(Math.abs(options.slDistance).toFixed(1)) : null;
-  let slReason = 'Theo biên độ ATR/vùng cấu trúc';
-
-  if (!slDistance && options.sl) {
-    slDistance = parseFloat(Math.abs(entry - options.sl).toFixed(1));
-    slReason = 'Theo điểm vô hiệu setup';
+  if (!geom.valid) {
+    return {
+      valid: false,
+      rejected: true,
+      status: geom.status || 'NO_TRADE_RISK_GEOMETRY',
+      reasonCode: geom.reasonCode,
+      entry: Number.isFinite(entry) ? parseFloat(entry.toFixed(1)) : entry,
+      direction,
+      invalidationPrice: geom.invalidationPrice ?? null,
+      requiredHardStop: geom.requiredHardStop ?? null,
+      requiredStopPoints: geom.requiredStopPoints ?? null,
+      maxStopPoints: geom.maxStopPoints ?? maxSlPoints,
+      sl: null,
+      softStop: null,
+      hardStop: null,
+      tp1: null,
+      tp2: null,
+      slDistance: null,
+      tp1Distance: null,
+      tp2Distance: null,
+      slReason: geom.slReason || geom.reasonCode,
+    };
   }
 
-  // Ưu tiên đỉnh/đáy 5M để né quét râu 1M
-  if (!slDistance) {
-    if (isLong && Array.isArray(swingLows5m) && swingLows5m.length > 0) {
-      const sw5 = swingLows5m.filter(p => p < entry - 0.8).sort((a, b) => b - a);
-      for (const sw of sw5) {
-        const dist = parseFloat((entry - sw + buffer).toFixed(1));
-        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
-          slDistance = dist;
-          slReason = `Dưới Swing Low 5M ${sw.toFixed(1)} (+${buffer}đ đệm quét râu)`;
-          break;
-        }
-      }
-    } else if (!isLong && Array.isArray(swingHighs5m) && swingHighs5m.length > 0) {
-      const sh5 = swingHighs5m.filter(p => p > entry + 0.8).sort((a, b) => a - b);
-      for (const sw of sh5) {
-        const dist = parseFloat((sw - entry + buffer).toFixed(1));
-        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
-          slDistance = dist;
-          slReason = `Trên Swing High 5M ${sw.toFixed(1)} (+${buffer}đ đệm quét râu)`;
-          break;
-        }
-      }
-    }
-  }
+  const entryRounded = geom.entry;
+  const sl = geom.hardStop;
+  const slDistance = geom.stopPoints;
+  const slReason = geom.slReason;
 
-  if (!slDistance && Number.isFinite(slAnchor)) {
-    const rawAnchorDist = isLong ? (entry - slAnchor + buffer) : (slAnchor - entry + buffer);
-    if (rawAnchorDist >= MIN_ZONE_SL && rawAnchorDist <= MAX_ZONE_SL) {
-      slDistance = parseFloat(rawAnchorDist.toFixed(1));
-      slReason = `Ngoài mốc cấu trúc ${slAnchor.toFixed(1)} (+${buffer}đ)`;
-    }
-  }
-
-  if (!slDistance) {
-    if (isLong && Array.isArray(swingLows) && swingLows.length > 0) {
-      const belowSwings = swingLows.filter(p => p < entry - 0.5).sort((a, b) => b - a);
-      for (const sw of belowSwings) {
-        const dist = parseFloat((entry - sw + buffer).toFixed(1));
-        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
-          slDistance = dist;
-          slReason = `Dưới Swing Low 1M ${sw.toFixed(1)} (+${buffer}đ)`;
-          break;
-        }
-      }
-    } else if (!isLong && Array.isArray(swingHighs) && swingHighs.length > 0) {
-      const aboveSwings = swingHighs.filter(p => p > entry + 0.5).sort((a, b) => a - b);
-      for (const sw of aboveSwings) {
-        const dist = parseFloat((sw - entry + buffer).toFixed(1));
-        if (dist >= MIN_ZONE_SL && dist <= MAX_ZONE_SL) {
-          slDistance = dist;
-          slReason = `Trên Swing High 1M ${sw.toFixed(1)} (+${buffer}đ)`;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!slDistance && Array.isArray(keyLevels) && keyLevels.length > 0) {
-    if (isLong) {
-      const nearestSupport = keyLevels
-        .filter(l => (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price < entry - 0.8)
-        .sort((a, b) => b.price - a.price)[0];
-      if (nearestSupport) {
-        slDistance = parseFloat((entry - nearestSupport.price + buffer).toFixed(1));
-        slReason = `Dưới vùng ${nearestSupport.label || nearestSupport.price}`;
-      }
-    } else {
-      const nearestResist = keyLevels
-        .filter(l => (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price > entry + 0.8)
-        .sort((a, b) => a.price - b.price)[0];
-      if (nearestResist) {
-        slDistance = parseFloat((nearestResist.price - entry + buffer).toFixed(1));
-        slReason = `Trên vùng ${nearestResist.label || nearestResist.price}`;
-      }
-    }
-  }
-
-  if (!slDistance) {
-    slDistance = parseFloat(Math.min(5.5, Math.max(3.6, atr * 1.7)).toFixed(1));
-  }
-  slDistance = parseFloat(Math.max(MIN_ZONE_SL, Math.min(MAX_ZONE_SL, slDistance)).toFixed(1));
-
-  // 2. Xác định TP1 & TP2 theo vùng Hỗ trợ / Kháng cự / Fibo / Fibo Extension (khớp biên sóng thực chiến 5–9.5đ)
-  const minTP1Dist = parseFloat(Math.max(4.5, slDistance * 1.2).toFixed(1));
-  const minTP2Dist = parseFloat(Math.max(8.5, Math.min(9.5, slDistance * 1.6)).toFixed(1));
-
-  let tp1Distance = minTP1Dist;
-  let tp2Distance = minTP2Dist;
-
-  // Chỉnh sửa khoảng SL/TP khi setup pullback có độ rủi ro rõ ràng
-  if (setupType === 'TREND_PULLBACK' && slDistance > 5.8) {
-    slDistance = 5.5;
-  }
-
+  // 2. Thu thập các cản cấu trúc đối diện thật sự (A17, E01)
   const targetPool = [];
+  const opposingBarriers = [];
   if (Array.isArray(keyLevels)) {
     for (const l of keyLevels) {
-      if (isLong && (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price > entry) {
+      if (!Number.isFinite(l?.price)) continue;
+      if (isLong && (l.type === 'RESISTANCE' || l.type === 'VAH' || l.type === 'FIBO_RESISTANCE') && l.price > entryRounded) {
         targetPool.push(l.price);
-      } else if (!isLong && (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price < entry) {
+        opposingBarriers.push(Number.isFinite(l.lo) ? l.lo : l.price);
+      } else if (!isLong && (l.type === 'SUPPORT' || l.type === 'VAL' || l.type === 'FIBO_SUPPORT') && l.price < entryRounded) {
         targetPool.push(l.price);
+        opposingBarriers.push(Number.isFinite(l.hi) ? l.hi : l.price);
       }
     }
   }
@@ -1064,40 +1021,93 @@ function generateTradePlan(entry, direction, timeframe = '1M', options = {}) {
       fiboZones.low, fiboZones.f618, fiboZones.f500, fiboZones.f382, fiboZones.high,
       fiboZones.ext1272Up, fiboZones.ext1618Up, fiboZones.ext1272Down, fiboZones.ext1618Down,
     ]) {
-      if (fp && ((isLong && fp > entry) || (!isLong && fp < entry))) targetPool.push(fp);
+      if (Number.isFinite(fp) && ((isLong && fp > entryRounded) || (!isLong && fp < entryRounded))) {
+        targetPool.push(fp);
+      }
     }
+  }
+
+  const sortedOpposing = [...new Set(opposingBarriers.map(p => Number(p.toFixed(1))))]
+    .sort((a, b) => (isLong ? a - b : b - a));
+  const nearestOpposingBarrier = sortedOpposing.length > 0 ? sortedOpposing[0] : null;
+  const roomToFirstBarrier = nearestOpposingBarrier !== null
+    ? parseFloat(Math.abs(nearestOpposingBarrier - entryRounded).toFixed(1))
+    : null;
+
+  if (
+    enforceBarrierRoom &&
+    roomToFirstBarrier !== null &&
+    (roomToFirstBarrier < minRoomPts || (roomToFirstBarrier / slDistance) < minRoomToRiskRatio)
+  ) {
+    return {
+      valid: false,
+      rejected: true,
+      status: 'NO_TRADE_INSUFFICIENT_ROOM',
+      reasonCode: 'INSUFFICIENT_ROOM_TO_OPPOSING_BARRIER',
+      entry: entryRounded,
+      direction,
+      sl,
+      softStop: geom.softStop,
+      hardStop: geom.hardStop,
+      slDistance,
+      nearestOpposingBarrier,
+      roomToFirstBarrier,
+      tp1: null,
+      tp2: null,
+      tp1Distance: null,
+      tp2Distance: null,
+      slReason,
+    };
   }
 
   const sortedTargets = [...new Set(targetPool.map(p => Number(p.toFixed(1))))]
     .sort((a, b) => (isLong ? a - b : b - a));
 
-  const t1Cand = sortedTargets.find(p => Math.abs(p - entry) >= minTP1Dist);
+  const minTP1Dist = parseFloat(Math.max(4.5, slDistance * 1.1).toFixed(1));
+  const minTP2Dist = parseFloat(Math.max(8.5, slDistance * 1.6).toFixed(1));
+
+  let tp1Distance = minTP1Dist;
+  let tp2Distance = minTP2Dist;
+
+  // Use real target barrier price rather than arbitrary truncation (A17)
+  const t1Cand = sortedTargets.find(p => Math.abs(p - entryRounded) >= minTP1Dist);
   if (t1Cand !== undefined) {
-    tp1Distance = parseFloat(Math.min(minTP1Dist + 1.5, Math.abs(t1Cand - entry)).toFixed(1));
+    tp1Distance = parseFloat(Math.abs(t1Cand - entryRounded).toFixed(1));
   }
-  const t2Cand = sortedTargets.find(p => Math.abs(p - entry) >= Math.max(minTP2Dist, tp1Distance + 2.0));
+  const t2Cand = sortedTargets.find(p => Math.abs(p - entryRounded) >= Math.max(minTP2Dist, tp1Distance + 1.5));
   if (t2Cand !== undefined) {
-    tp2Distance = parseFloat(Math.min(8.5, Math.abs(t2Cand - entry)).toFixed(1));
+    tp2Distance = parseFloat(Math.abs(t2Cand - entryRounded).toFixed(1));
+  } else if (tp2Distance <= tp1Distance) {
+    tp2Distance = parseFloat((tp1Distance + 2.5).toFixed(1));
   }
 
-  const sl = isLong ? parseFloat((entry - slDistance).toFixed(1)) : parseFloat((entry + slDistance).toFixed(1));
-  const tp1 = isLong ? parseFloat((entry + tp1Distance).toFixed(1)) : parseFloat((entry - tp1Distance).toFixed(1));
-  const tp2 = isLong ? parseFloat((entry + tp2Distance).toFixed(1)) : parseFloat((entry - tp2Distance).toFixed(1));
+  const tp1 = isLong ? parseFloat((entryRounded + tp1Distance).toFixed(1)) : parseFloat((entryRounded - tp1Distance).toFixed(1));
+  const tp2 = isLong ? parseFloat((entryRounded + tp2Distance).toFixed(1)) : parseFloat((entryRounded - tp2Distance).toFixed(1));
 
   return {
-    entry: parseFloat(entry.toFixed(1)),
+    valid: true,
+    rejected: false,
+    status: 'OK',
+    entry: entryRounded,
     sl,
+    softStop: geom.softStop,
+    hardStop: geom.hardStop,
+    invalidationPrice: geom.invalidationPrice,
+    anchorSource: geom.anchorSource,
     tp1,
     tp2,
     slDistance,
     tp1Distance,
     tp2Distance,
+    nearestOpposingBarrier,
+    roomToFirstBarrier,
+    realTargetBarriers: sortedTargets,
     slReason,
     rr1: `1:${(tp1Distance / slDistance).toFixed(1)}`,
     rr2: `1:${(tp2Distance / slDistance).toFixed(1)}`,
     liquidityMode,
-    scaleOutPct: 50,
-    note: `Đánh theo vùng S/R & Fibo (${slReason}); dời hòa vốn khi chạm TP1 (+${tp1Distance}đ) hoặc +4.5đ`,
+    scaleOutPct: Number.isInteger(quantity) && quantity >= 2 ? 50 : 0,
+    note: `Đánh theo vùng S/R & Fibo (${slReason}); dời SL khi đạt +4.5đ`,
   };
 }
 

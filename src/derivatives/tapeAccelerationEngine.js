@@ -30,7 +30,13 @@
  */
 
 const { config, isCurrentInstanceActive } = require('../config');
-const { sendDerivativesMessage } = require('../telegramService');
+const { sendDerivativesMessage: _rawSendDerivativesMessage } = require('../telegramService');
+
+// Chạy ngầm không bắn noti theo dõi gây spam khi aiTradingNotifyFillCloseOnly = true
+async function sendDerivativesMessage(msg, opts) {
+  if (config.aiTradingNotifyFillCloseOnly) return false;
+  return _rawSendDerivativesMessage(msg, opts);
+}
 
 // ─── THRESHOLDS & CONSTANTS ──────────────────────────────────
 const SURGE_MIN_VOL = 1400;              // Vol tối thiểu đầu nến để tính surge

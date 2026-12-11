@@ -5,32 +5,30 @@ const EntradeClient = require('../../../src/entrade/entradeClient');
 const orderFlowTracker = require('../../../src/derivatives/orderFlowTracker');
 const intradaySignalEngine = require('../../../src/derivatives/intradaySignalEngine');
 
-test('EntradeClient automatically falls back to insecure TLS agent on certificate error', async () => {
-  const client = new EntradeClient({ username: 'demo', password: 'secret', env: 'DEMO' });
-  const originalHttp = client._http.bind(client);
-
-  let callCount = 0;
-  // Simulate axios throwing UNABLE_TO_VERIFY_LEAF_SIGNATURE on strict TLS, then succeeding with httpsAgent
+test('EntradeClient fails closed on TLS certificate error and blocks insecure TLS / LIVE mode (V11 A12/O14)', async (t) => {
   const axios = require('axios');
-  const origAxios = axios;
-  assert.equal(typeof originalHttp, 'function');
+  const certErr = new Error('unable to verify the first certificate');
+  certErr.code = 'UNABLE_TO_VERIFY_LEAF_SIGNATURE';
+  const postMock = t.mock.method(axios, 'post', async () => {
+    throw certErr;
+  });
 
-  // Direct unit check on TLS error detection + flag toggle
-  client._useInsecureTls = false;
-  let attempts = 0;
-  client._http = async (reqCfg) => {
-    attempts++;
-    if (attempts === 1 && !client._useInsecureTls) {
-      client._useInsecureTls = true;
-      return { data: { token: 'mock.eyJpbnZlc3RvcklkIjoxMDAwMDcyODA1fQ==.sig' } };
-    }
-    return { data: { data: [] } };
-  };
-
+  const client = new EntradeClient({ username: 'demo', password: 'secret', env: 'DEMO' });
   const loginRes = await client.login();
-  assert.equal(loginRes.success, true);
-  assert.equal(client._useInsecureTls, true);
-  assert.equal(origAxios !== null, true);
+  assert.equal(loginRes.success, false);
+  assert.equal(loginRes.isTlsError, true);
+  // Must attempt strictly ONCE and fail closed — never retry with rejectUnauthorized:false!
+  assert.equal(postMock.mock.callCount(), 1);
+
+  const insecureClient = new EntradeClient({ username: 'demo', password: 'secret', env: 'DEMO', insecureTls: true });
+  const insecureRes = await insecureClient.login();
+  assert.equal(insecureRes.success, false);
+  assert.equal(insecureRes.code, 'UNSAFE_TLS_FORBIDDEN');
+
+  const liveClient = new EntradeClient({ username: 'demo', password: 'secret', env: 'LIVE' });
+  const liveRes = await liveClient.placeOrder({ symbol: '41I1GC000', side: 'LONG', quantity: 1, orderType: 'MTL' });
+  assert.equal(liveRes.success, false);
+  assert.equal(liveRes.code, 'LIVE_MODE_FORBIDDEN');
 });
 
 test('orderFlowTracker parses VPS g1-g6 resting orderbook and computes delta across notifications', () => {

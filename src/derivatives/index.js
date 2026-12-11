@@ -58,21 +58,19 @@ async function runAIDerivativesJob(session) {
       dataFetcher.fetchRealtimeVNINDEXPrice(),
     ]);
 
-    const lastKnown = dataFetcher.getLastKnownPrices ? dataFetcher.getLastKnownPrices() : {};
-    const f1mPrice = (futuresPrice && futuresPrice.price) || lastKnown.f1m;
-    const vn30PriceVal = (vn30Price && vn30Price.price) || lastKnown.vn30;
-    const vnindexVal = (vnindexPrice && vnindexPrice.price) || lastKnown.vnindex;
+    const f1mPrice = (futuresPrice && futuresPrice.isTradable !== false && Number.isFinite(futuresPrice.price))
+      ? futuresPrice.price
+      : ((futuresPrice && Number.isFinite(futuresPrice.price)) ? futuresPrice.price : null);
+    const vn30PriceVal = (vn30Price && Number.isFinite(vn30Price.price)) ? vn30Price.price : null;
+    const vnindexVal = (vnindexPrice && Number.isFinite(vnindexPrice.price)) ? vnindexPrice.price : null;
+    const dataQualityTag = futuresPrice?.qualityState || (futuresPrice?.isTradable ? 'FRESH_ESTIMATED' : 'DEGRADED');
 
-    // Volume Scalper state
+    // Volume Scalper state (advisory projection)
     const scalperState = volumeScalper.getState();
     const posInfo = scalperState.position !== 'NONE'
       ? `${scalperState.position} @ ${scalperState.entryPrice} (Entry: ${scalperState.entryTime})`
       : 'NONE (Đứng ngoài)';
 
-    const tradeCount = scalperState.tradeLog.length;
-    const dayPnl = scalperState.tradeLog.reduce((s, t) => s + t.pnl, 0);
-
-    // Tổng vol và last 10 candles
     const last10Candles = scalperState.processedCandles.slice(-10);
     const candleSummary = last10Candles.map(c =>
       `${c.time}: ${c.isGreen ? '🟢' : '🔴'} Vol:${c.volume} O:${c.open.toFixed(1)} C:${c.close.toFixed(1)}`
@@ -86,29 +84,32 @@ async function runAIDerivativesJob(session) {
     const genAI = new GoogleGenerativeAI(apiKey);
     const model = genAI.getGenerativeModel({ model: 'gemini-flash-latest' });
 
-    const prompt = `Phân tích VN30F1M (${dataFetcher.vnNow()}):
+    const oiSummary = oiData
+      ? `OI ${oiData.totalOI?.toLocaleString() || 'N/A'} | Vol ${oiData.totalVolume?.toLocaleString() || 'N/A'} | NN Mua ${oiData.foreignBuy?.toLocaleString() ?? 'N/A'} / Bán ${oiData.foreignSell?.toLocaleString() ?? 'N/A'}`
+      : 'N/A';
 
-GIÁ: F1M ${f1mPrice || 'N/A'} | VN30 ${vn30PriceVal || 'N/A'} | VNINDEX ${vnindexVal || 'N/A'} | Basis ${context?.basis ? `${context.basis.basis >= 0 ? '+' : ''}${context.basis.basis}đ` : 'N/A'}
+    const prompt = `Tóm tắt bối cảnh VN30F1M (${dataFetcher.vnNow()} | DQ: ${dataQualityTag}):
+
+GIÁ QUAN SÁT: F1M ${f1mPrice ?? 'N/A'} | VN30 ${vn30PriceVal ?? 'N/A'} | VNINDEX ${vnindexVal ?? 'N/A'} | Basis ${context?.basis ? `${context.basis.basis >= 0 ? '+' : ''}${context.basis.basis}đ` : 'N/A'}
 BỐI CẢNH: ${contextSummary || 'N/A'}
-VỊ THẾ HIỆN TẠI: ${posInfo} (${tradeCount} lệnh | PnL ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ)
-DÒNG TIỀN: OI ${oiData.totalOI?.toLocaleString() || 'N/A'} | Vol ${oiData.totalVolume?.toLocaleString() || 'N/A'} | NN Mua ${oiData.foreignBuy?.toLocaleString()} / Bán ${oiData.foreignSell?.toLocaleString()} / Net ${oiData.foreignNet >= 0 ? '+' : ''}${oiData.foreignNet?.toLocaleString()} HĐ
-10 NẾN 1P:
+DÒNG TIỀN: ${oiSummary}
+10 NẾN 1P ĐÃ ĐÓNG:
 ${candleSummary || 'N/A'}
 
-YÊU CẦU (ngắn gọn, tập trung số liệu, không viết văn giải thích dài):
-1. Quyết định: LONG / SHORT / ĐỨNG NGOÀI (% tin cậy)
-2. Entry / SL (≤2.5-3đ) / TP1 / TP2
-3. Hỗ trợ / Kháng cự gần nhất
-Định dạng HTML Telegram (<b>, <i>, bullet), tối đa 600 ký tự.`;
+YÊU CẦU (chỉ diễn giải số liệu đã cung cấp, tuyệt đối KHÔNG tự bịa giá, KHÔNG bịa xác suất %, KHÔNG ép SL cố định 2.5-3đ):
+1. Xu hướng & kịch bản tham khảo: WATCH LONG / WATCH SHORT / ĐỨNG NGOÀI (nêu điều kiện xác nhận)
+2. Vùng chờ phản ứng, mốc vô hiệu cấu trúc (structural invalidation) & vùng cản mục tiêu theo dữ liệu trên
+3. Điều kiện đứng ngoài (NO_TRADE) nếu room hẹp hoặc dữ liệu suy giảm
+Định dạng HTML Telegram (<b>, <i>, bullet), tối đa 600 ký tự. Báo cáo tham khảo, không phải lệnh thực thi.`;
 
     const result = await model.generateContent(prompt);
     let aiText = result.response.text().replace(/```html/gi, '').replace(/```/g, '').trim();
 
-    let msg = `🤖 <b>CHIẾN LƯỢC ${sessionLabel}</b> (${dataFetcher.vnNow()})\n`;
+    let msg = `🤖 <b>BÁO CÁO THAM KHẢO ${sessionLabel}</b> (${dataFetcher.vnNow()} | DQ: ${dataQualityTag})\n`;
     msg += `${aiText}\n`;
-    msg += `• Vị thế: ${posInfo} | PnL: ${dayPnl >= 0 ? '+' : ''}${dayPnl.toFixed(1)}đ`;
+    msg += `<i>Lưu ý: Báo cáo chỉ tóm tắt dữ liệu quan sát; thực thi phụ thuộc trigger & RiskGate.</i>`;
 
-    await sendDerivativesMessage(msg);
+    await sendDerivativesMessage(msg, { skipOrderFlow: true });
     console.log(`   ✅ AI Derivatives [${session}] hoàn thành`);
   } catch (err) {
     console.error(`   ❌ AI Derivatives [${session}] lỗi:`, err.message);
@@ -215,10 +216,10 @@ async function runEveningPlanJob() {
   return eveningPlanEngine.runEveningPlanJob();
 }
 
-// ─── INTRADAY SIGNAL JOB (15p/lần trong phiên) ──────────────
-async function runIntradaySignalJob() {
+// ─── INTRADAY SIGNAL JOB (chạy ngầm khi dryRun=true) ──────────────
+async function runIntradaySignalJob(options = null) {
   if (!isCurrentInstanceActive()) return;
-  return intradaySignalEngine.runIntradaySignal();
+  return intradaySignalEngine.runIntradaySignal(options);
 }
 
 // ─── V10.0 ALERT RUNTIME & PPFE ──────────────────────────────

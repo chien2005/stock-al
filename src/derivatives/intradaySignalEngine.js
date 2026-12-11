@@ -419,7 +419,10 @@ async function runIntradaySignal(triggerContext = null) {
   try {
     _signalCount++;
 
-    // 1. Lấy toàn bộ dữ liệu song song
+    // 1. Lấy toàn bộ dữ liệu song song (hoặc nhận injected snapshot/flow cho replay & test — A24, A25, N01)
+    const hasInjectedFlow = Boolean(triggerContext && Object.prototype.hasOwnProperty.call(triggerContext, 'rawSsiFlow'));
+    const injectedData = triggerContext?.snapshotData || null;
+
     const [
       m15Data,
       m5Data,
@@ -429,20 +432,42 @@ async function runIntradaySignal(triggerContext = null) {
       vnindexPrice,
       oiData,
       liquidityInfo,
-    ] = await Promise.all([
-      dataFetcher.fetchOHLCV('VN30F1M', '15', 3).catch(e => null),
-      dataFetcher.fetchIntraday5m('VN30F1M').catch(e => null),
-      dataFetcher.fetchIntraday1m('VN30F1M').catch(e => null),
-      dataFetcher.fetchRealtimeFuturesPrice().catch(e => null),
-      dataFetcher.fetchRealtimeVN30Price().catch(e => null),
-      dataFetcher.fetchRealtimeVNINDEXPrice().catch(e => null),
-      dataFetcher.fetchDerivativesOIData().catch(e => null),
-      calculateMarketLiquiditySpeed().catch(e => null),
-    ]);
+      fetchedSsiFlow,
+    ] = injectedData
+      ? [
+          injectedData.m15Data ?? null,
+          injectedData.m5Data ?? null,
+          injectedData.m1Data ?? null,
+          injectedData.futuresPrice ?? null,
+          injectedData.vn30Price ?? null,
+          injectedData.vnindexPrice ?? null,
+          injectedData.oiData ?? null,
+          injectedData.liquidityInfo ?? null,
+          hasInjectedFlow ? triggerContext.rawSsiFlow : (injectedData.rawSsiFlow ?? null),
+        ]
+      : await Promise.all([
+          dataFetcher.fetchOHLCV('VN30F1M', '15', 3).catch(() => null),
+          dataFetcher.fetchIntraday5m('VN30F1M').catch(() => null),
+          dataFetcher.fetchIntraday1m('VN30F1M').catch(() => null),
+          dataFetcher.fetchRealtimeFuturesPrice().catch(() => null),
+          dataFetcher.fetchRealtimeVN30Price().catch(() => null),
+          dataFetcher.fetchRealtimeVNINDEXPrice().catch(() => null),
+          dataFetcher.fetchDerivativesOIData().catch(() => null),
+          calculateMarketLiquiditySpeed().catch(() => null),
+          hasInjectedFlow
+            ? Promise.resolve(triggerContext.rawSsiFlow)
+            : orderFlowTracker.fetchSSIMatchedFlow('VN30F1M').catch(() => null),
+        ]);
 
-    const lastKnown = dataFetcher.getLastKnownPrices ? dataFetcher.getLastKnownPrices() : {};
-    const f1mPrice = (futuresPrice && futuresPrice.price) || (m5Data?.c ? m5Data.c[m5Data.c.length - 1] : lastKnown.f1m);
-    const vn30PriceVal = (vn30Price && vn30Price.price) || lastKnown.vn30;
+    const rawSsiFlow = hasInjectedFlow ? (triggerContext.rawSsiFlow ?? null) : (fetchedSsiFlow ?? null);
+    const snapshotAsOf = startTime;
+
+    const f1mPrice = (futuresPrice && Number.isFinite(futuresPrice.price) && futuresPrice.price > 0)
+      ? futuresPrice.price
+      : (m5Data?.c?.length ? m5Data.c[m5Data.c.length - 1] : null);
+    const vn30PriceVal = (vn30Price && Number.isFinite(vn30Price.price) && vn30Price.price > 0)
+      ? vn30Price.price
+      : null;
 
     // 2. Phân tích Fibonacci & Cung cầu
     const fibo = fibonacciLiquidityEngine.calculateDynamicFibonacci(m5Data, m1Data, f1mPrice);
@@ -456,44 +481,58 @@ async function runIntradaySignal(triggerContext = null) {
     const m1Analysis = analyze1mTimeframe(m1Data, m5Analysis.entrySignal);
     const structureInfo = analyzeMarketStructureFromCandles(m5Data, m15Data);
 
-    // 4. Smart Money
-    const foreignBuy = oiData && Number.isFinite(oiData.foreignBuy) ? oiData.foreignBuy : 0;
-    const foreignSell = oiData && Number.isFinite(oiData.foreignSell) ? oiData.foreignSell : 0;
-    const foreignNet = oiData && Number.isFinite(oiData.foreignNet) ? oiData.foreignNet : (foreignBuy - foreignSell);
-    const totalVolume = oiData && Number.isFinite(oiData.totalVolume) && oiData.totalVolume > 0 ? oiData.totalVolume : 1;
+    // 4. Smart Money (A25: null cho dữ liệu thiếu, không dùng mẫu số giả = 1)
+    const hasValidOiVolume = Boolean(oiData && Number.isFinite(oiData.totalVolume) && oiData.totalVolume > 0);
+    const hasForeignFlow = Boolean(oiData && (Number.isFinite(oiData.foreignBuy) || Number.isFinite(oiData.foreignSell) || Number.isFinite(oiData.foreignNet)));
+    const foreignBuy = hasForeignFlow && Number.isFinite(oiData.foreignBuy) ? oiData.foreignBuy : null;
+    const foreignSell = hasForeignFlow && Number.isFinite(oiData.foreignSell) ? oiData.foreignSell : null;
+    const foreignNet = hasForeignFlow
+      ? (Number.isFinite(oiData.foreignNet) ? oiData.foreignNet : ((foreignBuy || 0) - (foreignSell || 0)))
+      : null;
 
     const vnTime = dataFetcher.getVnTime();
     const todayStr = `${vnTime.getDate()}/${vnTime.getMonth() + 1}/${vnTime.getFullYear()}`;
     const foreignStore = oiEstimator.loadForeignOIData ? oiEstimator.loadForeignOIData() : { history: [] };
     const existingToday = (foreignStore.history || []).find(h => h.date === todayStr);
     const tuDoanhNet = existingToday ? (existingToday.tuDoanhOvernight || 0) : 0;
-    const tdEst = oiEstimator.estimateTuDoanh(foreignNet, tuDoanhNet);
-    const effectiveTD = tuDoanhNet !== 0 ? tuDoanhNet : tdEst.value;
-    const smartMoneyNet = foreignNet + effectiveTD;
-    const crowdNet = -smartMoneyNet;
+    const tdEst = oiEstimator.estimateTuDoanh(foreignNet || 0, tuDoanhNet);
+    const effectiveTD = hasForeignFlow ? (tuDoanhNet !== 0 ? tuDoanhNet : tdEst.value) : null;
+    const smartMoneyNet = hasForeignFlow && effectiveTD !== null ? (foreignNet + effectiveTD) : null;
+    const crowdNet = smartMoneyNet !== null ? -smartMoneyNet : null;
 
-    const totalVolSafe = Math.max(1, totalVolume);
     const smartMoneyInfo = {
-      foreignBuy,
-      foreignSell,
-      foreignNet,
-      effectiveTD,
-      tdIsEstimated: tdEst.isEstimated,
-      smartMoneyNet,
-      crowdNet,
-      foreignPct: ((Math.abs(foreignNet) / totalVolSafe) * 100).toFixed(1),
-      tdPct: ((Math.abs(effectiveTD) / totalVolSafe) * 100).toFixed(1),
-      smartMoneyPct: ((Math.abs(smartMoneyNet) / totalVolSafe) * 100).toFixed(1),
+      asOf: oiData?.asOf || snapshotAsOf,
+      source: hasForeignFlow ? 'OI_FOREIGN_FEED' : 'UNAVAILABLE',
+      quality: hasForeignFlow && hasValidOiVolume ? 'ESTIMATED_INTRADAY' : 'UNAVAILABLE',
+      foreignBuy: foreignBuy ?? 0,
+      foreignSell: foreignSell ?? 0,
+      foreignNet: foreignNet ?? 0,
+      effectiveTD: effectiveTD ?? 0,
+      tdIsEstimated: Boolean(tdEst.isEstimated),
+      smartMoneyNet: smartMoneyNet ?? 0,
+      crowdNet: crowdNet ?? 0,
+      foreignPct: hasValidOiVolume && foreignNet !== null ? ((Math.abs(foreignNet) / oiData.totalVolume) * 100).toFixed(1) : null,
+      tdPct: hasValidOiVolume && effectiveTD !== null ? ((Math.abs(effectiveTD) / oiData.totalVolume) * 100).toFixed(1) : null,
+      smartMoneyPct: hasValidOiVolume && smartMoneyNet !== null ? ((Math.abs(smartMoneyNet) / oiData.totalVolume) * 100).toFixed(1) : null,
     };
 
     const contextInfo = marketContext.buildMarketContext(f1mPrice, vn30PriceVal, oiData);
 
-    // 4b. SSI Matched Flow & VPS Resting Orderbook + Delta
+    // 4b. SSI Matched Flow & VPS Resting Orderbook — separate asOf & quality, never merge incompatible timestamps (N01, N02)
     const hh = String(vnTime.getHours()).padStart(2, '0');
     const mm = String(vnTime.getMinutes()).padStart(2, '0');
     const timeLabel = `${hh}:${mm}`;
+    const ssiAsOf = rawSsiFlow?.asOf ?? rawSsiFlow?.receivedTs ?? snapshotAsOf;
+    const vpsAsOf = futuresPrice?.receivedTs ?? snapshotAsOf;
+    const timestampsCompatible = Math.abs(ssiAsOf - vpsAsOf) <= 10000;
+
     let orderbook = futuresPrice?.orderbook || null;
-    if ((!orderbook || !orderbook.hasTotalDepth) && rawSsiFlow && (rawSsiFlow.totalBidQty > 0 || rawSsiFlow.totalAskQty > 0)) {
+    if (
+      (!orderbook || !orderbook.hasTotalDepth) &&
+      rawSsiFlow &&
+      timestampsCompatible &&
+      (rawSsiFlow.totalBidQty > 0 || rawSsiFlow.totalAskQty > 0)
+    ) {
       const bidVol = rawSsiFlow.totalBidQty;
       const askVol = rawSsiFlow.totalAskQty;
       const totalPending = bidVol + askVol;
@@ -508,14 +547,47 @@ async function runIntradaySignal(triggerContext = null) {
       };
     }
 
-    const effectiveFlow = rawSsiFlow || orderFlowTracker.estimateMatchedFlowFromCandles(
-      m1Data,
-      futuresPrice?.lot || oiData?.f1mVolume || 0
-    );
-    const ssiFlowInfo = orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr);
-    const vpsOrderbookInfo = orderFlowTracker.analyzeVPSOrderbook(orderbook, timeLabel, todayStr);
+    const hasValidM1ForProxy = Boolean(m1Data && Array.isArray(m1Data.c) && m1Data.c.length > 0);
+    const proxyLot = futuresPrice?.lot || oiData?.f1mVolume || 0;
+    const proxyFlow = (!rawSsiFlow && hasValidM1ForProxy && proxyLot > 0)
+      ? orderFlowTracker.estimateMatchedFlowFromCandles(m1Data, proxyLot)
+      : null;
+    const effectiveFlow = rawSsiFlow || proxyFlow;
+    const flowQuality = rawSsiFlow
+      ? 'SSI_MATCHED'
+      : (proxyFlow ? 'CANDLE_PROXY' : 'UNAVAILABLE');
 
-    // 5. Format & Gửi Telegram
+    const ssiFlowInfo = effectiveFlow
+      ? {
+          ...orderFlowTracker.analyzeSSIMatchedFlow(effectiveFlow, timeLabel, todayStr),
+          asOf: ssiAsOf,
+          quality: flowQuality,
+          isProxy: !rawSsiFlow,
+        }
+      : {
+          available: false,
+          asOf: ssiAsOf,
+          quality: 'UNAVAILABLE',
+          isProxy: false,
+          longVol: null,
+          shortVol: null,
+        };
+
+    const vpsOrderbookInfo = orderbook
+      ? {
+          ...orderFlowTracker.analyzeVPSOrderbook(orderbook, timeLabel, todayStr),
+          asOf: vpsAsOf,
+          quality: futuresPrice?.isTradable === false ? 'DEGRADED' : 'L1_RESTING_BOOK',
+          timestampsCompatibleWithFlow: timestampsCompatible,
+        }
+      : {
+          available: false,
+          asOf: vpsAsOf,
+          quality: 'UNAVAILABLE',
+          timestampsCompatibleWithFlow: timestampsCompatible,
+        };
+
+    // 5. Format & Gửi Telegram (frozen snapshot, sender không fetch lại — A30, N06)
     const msg = formatRadarNotification({
       f1mPrice,
       vn30Price: vn30PriceVal,
@@ -537,7 +609,9 @@ async function runIntradaySignal(triggerContext = null) {
       triggerContext,
     });
 
-    await sendDerivativesMessage(msg);
+    if (!triggerContext?.dryRun) {
+      await sendDerivativesMessage(msg, { skipOrderFlow: true });
+    }
 
     const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log(`   ✅ Radar Cung Cầu & Fibo #${_signalCount} hoàn thành [${elapsed}s]`);
@@ -547,6 +621,10 @@ async function runIntradaySignal(triggerContext = null) {
       sdTargets,
       sidewayInfo,
       vsaAction,
+      ssiFlowInfo,
+      vpsOrderbookInfo,
+      smartMoneyInfo,
+      message: msg,
       signalCount: _signalCount,
     };
   } catch (err) {
