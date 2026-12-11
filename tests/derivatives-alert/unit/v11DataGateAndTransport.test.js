@@ -335,7 +335,18 @@ test('N05, N06, N07 (A30/A23): Telegram sender never fetches live flow, blocks u
       '🎯 Vùng cầu D1: 1762.0 - 1765.0',
     ].join('\n');
 
-    const ok = await telegramService.sendDerivativesMessage(leakyReport);
+    // V11.2 Default: PS group Telegram sends are disabled and routed into AI Training Sink (0 HTTP POSTs!)
+    const capturedSamples = [];
+    telegramService.registerPsTrainingSink((sample) => capturedSamples.push(sample));
+    const routedToSink = await telegramService.sendDerivativesMessage(leakyReport);
+    assert.equal(routedToSink, true);
+    assert.equal(sentPayloads.length, 0, 'V11.2: PS group must receive 0 Telegram HTTP calls by default');
+    assert.equal(capturedSamples.length, 1, 'V11.2: PS data must be captured into AI training sink');
+    assert.doesNotMatch(capturedSamples[0].message, /1000076317|1000072805|Tiểu khoản Demo|Vốn thực tế|eyJhbGci/);
+    telegramService.registerPsTrainingSink(null);
+
+    // Explicit forceSendToPs transport test: verifies pure transport (N06) & redaction (N07)
+    const ok = await telegramService.sendDerivativesMessage(leakyReport, { forceSendToPs: true });
     assert.equal(ok, true);
     assert.equal(flowFetchSpy.mock.callCount(), 0, 'N06: Sender must never fetch live orderFlow on send');
     assert.equal(sentPayloads.length, 1);

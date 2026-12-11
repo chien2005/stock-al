@@ -64,6 +64,7 @@ class AutonomousDayManager {
     });
 
     this.profitGuard = null;
+    this.learningBridge = options.learningBridge || null;
   }
 
   // ─── READ-ONLY PROJECTIONS FROM SINGLE OMS STORE ─────────────
@@ -487,8 +488,17 @@ ${sideBanner} [ENTRADE DEMO]
       return trade;
     }
 
-    // Full close confirmed (BẮN NOTI KHỚP ĐÓNG LỆNH)
+    // Full close confirmed (BẮN NOTI KHỚP ĐÓNG LỆNH + kích hoạt L1 Trade-by-Trade Learning bất đồng bộ, L40)
     this.profitGuard = null;
+    if (this.learningBridge && typeof this.learningBridge.onConfirmedTradeClosedAsync === 'function') {
+      this.learningBridge.onConfirmedTradeClosedAsync(trade, {
+        namespace: this.executionMode === 'SHADOW' ? 'SHADOW' : 'DEMO',
+        accountScope: this.oms.positionStore.accountId,
+        positionEpoch: this.oms.positionStore.epoch,
+        isPartial: false,
+        exitWinnerRule: closeMeta.reasonCode || 'EXIT_ARBITER',
+      });
+    }
 
     const isWin = trade.netMoney > 0;
     const resultIcon = isWin ? '🎉 <b>[CLOSE FILLED] CHỐT LÃI</b>' : '🛑 <b>[CLOSE FILLED] CẮT LỖ</b>';

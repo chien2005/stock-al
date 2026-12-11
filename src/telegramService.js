@@ -149,25 +149,48 @@ async function sendTelegramMessage(message) {
   }
 }
 
+let _psTrainingSink = null;
+
+function registerPsTrainingSink(fn) {
+  _psTrainingSink = typeof fn === 'function' ? fn : null;
+}
+
 /**
- * Pure transport for PS group notifications (A30, N06, N07):
+ * Pure transport for PS group notifications (A30, N06, N07, V11.2 AI-Trading-First):
+ * - When config.telegram.disablePsGroupNotifications === true (default in V11.2),
+ *   ALL PS group Telegram sends are suppressed and routed to _psTrainingSink as AI training/context data.
  * - NEVER fetches live order flow or mutates snapshot numbers on send.
- * - Optional pre-frozen flow block (`options.frozenFlowBlock`) may be attached if rendered at snapshot time.
- * - Sanitizes any private account/token fields and blocks unsafe destination configs.
  */
 async function sendDerivativesMessage(message, options = {}) {
   try {
-    const chatId = options.chatId ?? config.telegram.chatIdDerivatives;
-    if (!isSafePsDestination(chatId)) {
-      console.error('❌ [Telegram PS] Blocked unsafe or missing TELEGRAM_CHAT_ID_PS destination.');
-      return false;
-    }
-
     let finalMsg = typeof message === 'string' ? message : String(message ?? '');
     if (options.frozenFlowBlock && typeof options.frozenFlowBlock === 'string') {
       finalMsg = `${finalMsg.trimEnd()}\n${options.frozenFlowBlock}`;
     }
     finalMsg = sanitizePublicPsMessage(finalMsg);
+
+    // V11.2 AI-Trading-First: chuyển toàn bộ dữ liệu PS sang sink training cho AI Trading, không bắn Telegram group PS!
+    if (config.telegram.disablePsGroupNotifications && !options.forceSendToPs) {
+      if (_psTrainingSink) {
+        try {
+          _psTrainingSink({
+            source: options.source || 'PS_INTELLIGENCE',
+            message: finalMsg,
+            capturedAt: Date.now(),
+            meta: options.meta || null,
+          });
+        } catch (sinkErr) {
+          console.warn('⚠️ [PS Training Sink] error:', sinkErr.message);
+        }
+      }
+      return true;
+    }
+
+    const chatId = options.chatId ?? config.telegram.chatIdDerivatives;
+    if (!isSafePsDestination(chatId)) {
+      console.error('❌ [Telegram PS] Blocked unsafe or missing TELEGRAM_CHAT_ID_PS destination.');
+      return false;
+    }
 
     await sendToChat(chatId, finalMsg, options);
     return true;
@@ -288,6 +311,7 @@ module.exports = {
   sendToChat,
   sendTelegramMessage,
   sendDerivativesMessage,
+  registerPsTrainingSink,
   sendTradingDemoMessage,
   sanitizePublicPsMessage,
   isSafePsDestination,

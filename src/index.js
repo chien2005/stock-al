@@ -41,6 +41,7 @@ const {
   startDerivativeAlerts,
   stopDerivativeAlerts,
 } = require('./derivatives');
+const { initMarketKnowledgeBridge, getMarketKnowledgeBridge } = require('./derivatives/learning');
 
 const startedAt = new Date();
 const lastJobRun = {};
@@ -202,7 +203,11 @@ async function main() {
   syncActiveState();
   setInterval(syncActiveState, 5 * 60 * 1000);
 
-  // ─── 6. DERIVATIVES VN30F ENGINE (AI TRADING & V10 PPFE) ──
+  // ─── 6. DERIVATIVES VN30F ENGINE (V11.2 AI TRADING + KNOWLEDGE BRIDGE) ──
+  // Gộp toàn bộ nguồn dữ liệu PS (OI, Evening Plan, Radar Fibo, Flow) vào ExperienceLedger & KnowledgeStore, không bắn noti group PS
+  const knowledgeBridge = initMarketKnowledgeBridge();
+  const { getDayManager } = require('./derivatives/volumeScalper');
+  getDayManager().learningBridge = knowledgeBridge;
   startVolumeScalper();
   startDerivativeAlerts();
 
@@ -295,6 +300,8 @@ async function main() {
         v11ExecutionMode: config.executionMode,
         entradeDemoEnabled: config.entradeDemoEnabled,
         aiTradingNotifyFillCloseOnly: config.aiTradingNotifyFillCloseOnly,
+        disablePsGroupNotifications: config.telegram.disablePsGroupNotifications,
+        v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),
         uptimeSeconds: uptime,
         universeSize: config.stockSymbols.length,

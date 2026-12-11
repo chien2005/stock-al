@@ -40,7 +40,8 @@ const config = {
       .split(',').map(id => id.trim()).filter(id => /^\d+$/.test(id)),
     chatIdDerivatives: (process.env.TELEGRAM_CHAT_ID_PS || '-1004377440384').toString().trim().replace(/^['"]|['"]$/g, '') || '-1004377440384', // Nhóm Phái sinh (Ps)
     chatIdTradingDemo: (process.env.TELEGRAM_CHAT_ID_TRADING_DEMO || '-5509642518').toString().trim().replace(/^['"]|['"]$/g, '') || '-5509642518', // Nhóm Trading Demo riêng biệt
-    disableLegacyPsNoti: false, // Giữ tương thích cấu hình nhóm PS
+    disablePsGroupNotifications: process.env.DISABLE_PS_GROUP_NOTIFICATIONS !== 'false', // Mặc định true: tắt toàn bộ noti group PS, chuyển data làm đầu vào training AI Trading
+    disableLegacyPsNoti: false, // Giữ tương thích cấu hình cũ
   },
 
   // Google Gemini Keys - ALL FREE (fallback khi OpenRouter lỗi)

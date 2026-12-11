@@ -43,6 +43,8 @@ services:
         value: "true"
       - key: AI_TRADING_NOTIFY_FILL_CLOSE_ONLY
         value: "true"
+      - key: DISABLE_PS_GROUP_NOTIFICATIONS
+        value: "true"
       - key: V11_DATA_GATE
         value: "true"
       - key: V11_OMS
@@ -51,6 +53,18 @@ services:
         value: "true"
       - key: V11_EXIT
         value: "true"
+      - key: V112_ENVIRONMENT
+        value: "true"
+      - key: V112_BEHAVIOR
+        value: "true"
+      - key: V112_EXPERIENCE_LEDGER
+        value: "true"
+      - key: V112_KNOWLEDGE
+        value: "true"
+      - key: V112_LEARNING_OVERLAY
+        value: "false"
+      - key: V112_TRAINER
+        value: "false"
       - key: TELEGRAM_BOT_TOKEN_AI2
         sync: false
       - key: TELEGRAM_BOT_TOKEN_AI3

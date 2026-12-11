@@ -80,6 +80,16 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V111_DYNAMIC_FIBO: parseBoolFlag(env?.V111_DYNAMIC_FIBO, false),
     V111_PLAN_NOTIFICATIONS: parseBoolFlag(env?.V111_PLAN_NOTIFICATIONS, false),
     V111_PLAN_EXECUTION_CONTEXT: parseBoolFlag(env?.V111_PLAN_EXECUTION_CONTEXT, false),
+    // V11.2 Adaptive Playbook, Trade-by-Trade Learning & Continuous Market Memory (Section 15.14)
+    V112_ENVIRONMENT: parseBoolFlag(env?.V112_ENVIRONMENT, false),
+    V112_BEHAVIOR: parseBoolFlag(env?.V112_BEHAVIOR, false),
+    V112_POLICY_SELECTOR: parseBoolFlag(env?.V112_POLICY_SELECTOR, false),
+    V112_POSITION_POLICY: parseBoolFlag(env?.V112_POSITION_POLICY, false),
+    V112_EXPERIENCE_LEDGER: parseBoolFlag(env?.V112_EXPERIENCE_LEDGER, false),
+    V112_KNOWLEDGE: parseBoolFlag(env?.V112_KNOWLEDGE, false),
+    V112_LEARNING_OVERLAY: parseBoolFlag(env?.V112_LEARNING_OVERLAY, false),
+    V112_TRAINER: parseBoolFlag(env?.V112_TRAINER, false),
+    V112_PS_LEARNING_REPORT: parseBoolFlag(env?.V112_PS_LEARNING_REPORT, false),
   };
 }
 
