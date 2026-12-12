@@ -66,9 +66,17 @@ const STOCK_HUNTER_CONFIG = {
     targetMax: 150,
     supportedExchanges: ['HOSE', 'HNX'],
     minPriceVnd: 5000,
-    minMedianMatchedValue20dVnd: 20_000_000_000, // 20 tỷ VND/phiên
-    tierBMinPriceVnd: 10000,
-    tierBMinMedianValue20dVnd: 25_000_000_000,   // Tier B auto-screened cần >= 25 tỷ/phiên
+    // V3.1 Adaptive Liquidity: Không cố định cứng 20-25 tỷ -> tự động co giãn theo trung vị thanh khoản thị trường + MA9/MA20/MA50 của từng mã
+    absoluteMinMatchedValueVnd: 3_000_000_000,    // Sàn chống bo cung tuyệt đối: 3 tỷ/phiên
+    dynamicLiqRatioOfUniverseMedian: 0.22,        // 22% trung vị GTGD 20 phiên toàn rổ
+    dynamicLiqFloorVnd: 4_000_000_000,            // Sàn động khi TT siêu cạn: 4 tỷ/phiên
+    dynamicLiqCapVnd: 20_000_000_000,             // Trần động khi TT bùng nổ: 20 tỷ/phiên
+    minMedianMatchedValue20dVnd: 10_000_000_000,  // Fallback mặc định khi đánh giá đơn lẻ 1 mã không có bối cảnh toàn rổ
+    tierBMinPriceVnd: 7000,
+    tierBDynamicLiqRatio: 0.25,                   // 25% trung vị GTGD 20 phiên toàn rổ
+    tierBDynamicLiqFloorVnd: 5_000_000_000,       // Sàn động Tier B khi TT cạn: 5 tỷ/phiên
+    tierBDynamicLiqCapVnd: 25_000_000_000,        // Trần động Tier B khi TT sôi động: 25 tỷ/phiên
+    tierBMinMedianValue20dVnd: 10_000_000_000,    // Fallback đơn lẻ cho Tier B
     tierBMinDailyBars: 120,
     minMarketCapVnd: 3_000_000_000_000,          // 3,000 tỷ VND
     minQualityScore: 65,

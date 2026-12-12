@@ -691,6 +691,52 @@ test('V30-16', '09:30 Early-Session Guard & Compact Buy Alert: Trước 09:45 h�
   assert(!compactMsg.includes('DANH SÁCH TRÁNH XA'));
 });
 
+test('V30-17', 'Adaptive Liquidity Gate: Thị trường cạn (median 20 tỷ) tự hạ ngưỡng động -> mã tốt 8-10 tỷ (hoặc MA9 > 1.15*MA20) vẫn PASS; hàng bo cung 1.5 tỷ vẫn bị chặn', () => {
+  const dryCtx = {
+    universeMedianVal20Vnd: 20_000_000_000,
+    dynamicMinValVnd: 4_400_000_000,      // 22% của 20 tỷ
+    dynamicTierBMinValVnd: 5_000_000_000, // 25% của 20 tỷ
+  };
+  // Mã midcap tốt thanh khoản 9 tỷ/phiên khi TT cạn -> PHẢI ĐẠT Tier B
+  const bars9B = makeDailyBars({ count: 130, startPrice: 30000, step: 0, volume: 300000 }); // 30k * 300k = 9 tỷ
+  const gate9B = sh.universe.evaluateInstrumentGates(
+    { symbol: 'HAH', sector: 'Cảng biển', sectorCode: 'SEAPORT', exchange: 'HOSE', riskCluster: 'EXPORT_LOGISTICS' },
+    bars9B,
+    { priceVnd: 30000, exchange: 'HOSE', spreadPct: 0.3, isLimitDownLocked: false, quality: 'VALID' },
+    { verified: false, status: 'ACTIVE', qualityScore: null, qualityCoverage: 0 },
+    dryCtx
+  );
+  assert.strictEqual(gate9B.eligibleForBuy, true);
+  assert.strictEqual(gate9B.qualityState, 'QUALITY_TIER_B');
+
+  // Mã thanh khoản thấp 4 tỷ nhưng MA9 tăng mạnh > 1.15 * MA20 (tiền đang vào) -> PHẢI ĐẠT
+  const barsRising = makeDailyBars({ count: 130, startPrice: 20000, step: 0, volume: 180000 }); // 3.6 tỷ
+  for (let i = barsRising.length - 9; i < barsRising.length; i++) {
+    barsRising[i].volume = 260000; // 5.2 tỷ -> MA9/MA20 > 1.25
+    barsRising[i].matchedValueVnd = barsRising[i].close * barsRising[i].volume;
+  }
+  const gateRising = sh.universe.evaluateInstrumentGates(
+    { symbol: 'PC1', sector: 'Hạ tầng', sectorCode: 'INFRASTRUCTURE', exchange: 'HOSE', riskCluster: 'PUBLIC_INVESTMENT' },
+    barsRising,
+    { priceVnd: 20000, exchange: 'HOSE', spreadPct: 0.3, isLimitDownLocked: false, quality: 'VALID' },
+    { verified: false, status: 'ACTIVE', qualityScore: null, qualityCoverage: 0 },
+    { dynamicMinValVnd: 8_000_000_000, dynamicTierBMinValVnd: 10_000_000_000 }
+  );
+  assert.strictEqual(gateRising.eligibleForBuy, true);
+
+  // Mã bo cung 1.5 tỷ/phiên (< sàn 3 tỷ) -> LUÔN BỊ CHẶN U04
+  const barsDead = makeDailyBars({ count: 130, startPrice: 15000, step: 0, volume: 100000 }); // 1.5 tỷ
+  const gateDead = sh.universe.evaluateInstrumentGates(
+    { symbol: 'DEAD', sector: 'Khác', sectorCode: 'OTHER', exchange: 'HOSE', riskCluster: 'OTHER' },
+    barsDead,
+    { priceVnd: 15000, exchange: 'HOSE', spreadPct: 0.5, isLimitDownLocked: false, quality: 'VALID' },
+    { verified: false, status: 'ACTIVE', qualityScore: null, qualityCoverage: 0 },
+    dryCtx
+  );
+  assert.strictEqual(gateDead.eligibleForBuy, false);
+  assert(gateDead.failReasons.some(r => r.startsWith('U04_LOW_LIQUIDITY')));
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
 console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V3.0: ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');

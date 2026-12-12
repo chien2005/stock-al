@@ -208,7 +208,7 @@ flowchart TD
 1. **Tôn trọng `requireVerifiedQualityProfile` & Phân tầng Quality (`universe.js`, `decisionEngine.js`, `avoidList.js`):**
    - Sửa `universe.js` để phân loại rõ 3 trạng thái chất lượng:
      - **`QUALITY_TIER_A` (Verified):** Có trong `QUALITY_PROFILES` với `qualityScore >= 65` (36 mã VN30/đầu ngành) → không giới hạn sizing, cộng +2 điểm chất lượng.
-     - **`QUALITY_TIER_B` (Auto-Screened Liquid):** Chưa có hồ sơ BCTC thủ công nhưng đạt đủ cứng: sàn HOSE/HNX, `status === 'ACTIVE'`, `medianValue20 >= 25 tỷ/phiên`, `price >= 10,000đ`, lịch sử `>= 120 phiên` → **ĐƯỢC PHÉP BUY** khi `requireVerifiedQualityProfile === false` (mở khóa ~80 mã Midcap/Leader như `SHB, LPB, VND, FTS, BSI, HSG, NKG, DGW, CMG, BSR, KBC, IDC, SZC, POW, PC1, HHV, VCG, CTD, DBC, VHC...`), nhưng áp trần tỷ trọng thận trọng hơn (`maxSymbolExposure = 0.25` thay vì `0.35`).
+     - **`QUALITY_TIER_B` (Auto-Screened Adaptive Liquid):** Chưa có hồ sơ BCTC thủ công nhưng đạt chuẩn **thanh khoản động theo chu kỳ thị trường & MA9/MA20/MA50** (`dynamicTierBMinVal = clamp(uniMedianVal20 * 0.25, 5 tỷ, 25 tỷ)`, hoặc `>= 3 tỷ` kèm thanh khoản đang cải thiện `MA9 >= 1.15 * MA20` / dòng tiền phiên vượt ngưỡng động), `price >= 7,000đ`, lịch sử `>= 120 phiên` → **ĐƯỢC PHÉP BUY** khi `requireVerifiedQualityProfile === false`, áp trần tỷ trọng thận trọng `maxSymbolExposure = 0.25`. Tránh hoàn toàn tình trạng thị trường cạn tiền bị loại hết cổ phiếu dẫn dắt (DGC, HAH, CTR, FTS, BSI, SZC, VHC, PC1...).
      - **`QUALITY_FAIL` / `QUALITY_BLOCKED`:** Mã có `status` cảnh báo/kiểm soát (`HBC`) hoặc `qualityScore < 65` (`NVL`) hoặc dưới ngưỡng thanh khoản → khóa BUY và đưa vào `AvoidList`.
    - Cập nhật `decisionEngine.js:317`:
      ```js
