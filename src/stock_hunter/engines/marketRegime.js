@@ -1,14 +1,16 @@
 /**
- * AI STOCK HUNTER - Market Regime & Breadth Engine
- * Tuân thủ Master Plan V2.0 Section 8:
+ * AI STOCK HUNTER V3.0 - Market Regime & Breadth Engine
  * - Tách rạch ròi Market Regime (8 trạng thái) và Liquidity Label (DRY/LOW/NORMAL/HIGH)
  * - Fail-closed -> UNKNOWN khi thiếu benchmark hoặc coverage < 90% (Test D07, M06)
- * - Phát hiện Index Concentration (trụ kéo xanh nhưng đa số mã đỏ, Test M01)
- * - Hysteresis: chống nhảy regime qua lại vì 1 nến nhiễu (Test M04), nhưng PANIC hạ ngay
+ * - V3.0 (Fix P1-04):
+ *   + Lọc nến VNINDEX đã đóng (< hôm nay) trước khi tính MA20/MA50/ATR/MedianVol
+ *   + Cấm fallback sang volume cả ngày hôm qua chia elapsedWeight khi `vnindexLive` lỗi lúc sáng!
+ *   + Bổ sung thanh khoản khớp lệnh sạch từ tổng 131 mã Universe & tổng khối ngoại toàn sàn
+ *   + Gắn Macro 08:00 & VN30F Cross-Market Context vào snapshot Market Regime
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
-const { getSessionElapsedWeight } = require('../core/calendar');
+const { getSessionElapsedWeight, toVnComponents, sessionAt, isMarketOpenForOrder } = require('../core/calendar');
 const { computeSMASeries, computeMASlopePct, computeWilderATR, median } = require('./features');
 
 const REGIME_EXPOSURE_CAPS = {
@@ -31,7 +33,7 @@ function classifyLiquidityLabel(liquidityRatio) {
 }
 
 /**
- * Tính độ rộng (Breadth) trên tập Universe cố định
+ * Tính độ rộng (Breadth), thanh khoản khớp lệnh sạch & tổng khối ngoại trên tập Universe
  */
 function computeUniverseBreadth(featureList = [], expectedUniverseCount = 0) {
   const valid = featureList.filter(f => f && Number.isFinite(f.currentPrice) && f.currentPrice > 0);
@@ -47,6 +49,10 @@ function computeUniverseBreadth(featureList = [], expectedUniverseCount = 0) {
   let aboveMA50 = 0;
   let ma50ValidCount = 0;
   let limitDownCount = 0;
+  let universeMatchedValueVnd = 0;
+  let universeMedianVal20Vnd = 0;
+  let marketForeignNetVnd = 0;
+  let foreignCount = 0;
   const returns = [];
 
   for (const f of valid) {
@@ -65,6 +71,17 @@ function computeUniverseBreadth(featureList = [], expectedUniverseCount = 0) {
       if (f.currentPrice >= f.daily.ma50) aboveMA50++;
     }
     if (chg <= -6.5) limitDownCount++;
+
+    if (Number.isFinite(f.matchedValueVnd) && f.matchedValueVnd > 0) {
+      universeMatchedValueVnd += f.matchedValueVnd;
+    }
+    if (Number.isFinite(f.daily?.medianVal20) && f.daily.medianVal20 > 0) {
+      universeMedianVal20Vnd += f.daily.medianVal20;
+    }
+    if (Number.isFinite(f.foreignNetValueVnd)) {
+      marketForeignNetVnd += f.foreignNetValueVnd;
+      foreignCount++;
+    }
   }
 
   const decPlusAdv = advancing + declining;
@@ -85,6 +102,9 @@ function computeUniverseBreadth(featureList = [], expectedUniverseCount = 0) {
     pctAboveMA50,
     limitDownCount,
     medianReturnPct,
+    universeMatchedValueVnd: Math.round(universeMatchedValueVnd),
+    universeMedianVal20Vnd: Math.round(universeMedianVal20Vnd),
+    marketForeignNetBil: foreignCount > 0 ? parseFloat((marketForeignNetVnd / 1e9).toFixed(1)) : null,
   };
 }
 
@@ -98,12 +118,13 @@ function classifyMarketRegime({
   featureList = [],
   expectedUniverseCount = 0,
   priorRegimeState = null,
+  macroContext = null,
+  derivContext = null,
   asOf = new Date(),
 }) {
   const cfg = STOCK_HUNTER_CONFIG.market;
   const breadth = computeUniverseBreadth(featureList, expectedUniverseCount);
 
-  // Check D07 / M06: thiếu dữ liệu benchmark hoặc coverage breadth < 90% -> UNKNOWN (Fail-closed)
   if (!Array.isArray(vnindexBars) || vnindexBars.length < 50 || breadth.coverage < cfg.minMarketCoverage) {
     return {
       asOf: asOf.toISOString(),
@@ -116,6 +137,8 @@ function classifyMarketRegime({
       breadth,
       vnindex: vnindexLive || null,
       liquidityRatio: null,
+      macroContext,
+      derivContext,
       reasonCodes: [
         !Array.isArray(vnindexBars) || vnindexBars.length < 50 ? 'BENCHMARK_HISTORY_INSUFFICIENT' : null,
         breadth.coverage < cfg.minMarketCoverage ? `BREADTH_COVERAGE_LOW_${(breadth.coverage * 100).toFixed(1)}%` : null,
@@ -124,35 +147,47 @@ function classifyMarketRegime({
     };
   }
 
-  const closes = vnindexBars.map(b => b.close);
+  const vnNow = toVnComponents(asOf);
+  const session = sessionAt(asOf, 'HOSE');
+  const isIntradayOpen = isMarketOpenForOrder(session) || session === 'LUNCH_BREAK';
+
+  // V3.0 (Fix P1-04): Lọc nến VNINDEX đã đóng (< hôm nay) nếu đủ 50 nến
+  const strictlyClosedVni = vnindexBars.filter(b => !b.dateStr || b.dateStr < vnNow.dateStr);
+  const closedVniBars = strictlyClosedVni.length >= 50 ? strictlyClosedVni : vnindexBars;
+
+  const closes = closedVniBars.map(b => b.close);
   const ma20Series = computeSMASeries(closes, 20);
   const ma50Series = computeSMASeries(closes, 50);
   const ma20 = ma20Series[ma20Series.length - 1];
   const ma50 = ma50Series[ma50Series.length - 1];
   const slopeMA20 = computeMASlopePct(ma20Series, 5);
-  const atrVni = computeWilderATR(vnindexBars, 14);
+  const atrVni = computeWilderATR(closedVniBars, 14);
 
-  const lastClosedVni = vnindexBars[vnindexBars.length - 1];
+  const lastClosedVni = closedVniBars[closedVniBars.length - 1];
   const currentIndex = vnindexLive?.index > 0 ? vnindexLive.index : lastClosedVni.close;
   const indexChangePct = vnindexLive?.changePct ?? (
-    vnindexBars.length >= 2
-      ? parseFloat((((currentIndex - vnindexBars[vnindexBars.length - 2].close) / vnindexBars[vnindexBars.length - 2].close) * 100).toFixed(2))
+    closedVniBars.length >= 2
+      ? parseFloat((((currentIndex - closedVniBars[closedVniBars.length - 2].close) / closedVniBars[closedVniBars.length - 2].close) * 100).toFixed(2))
       : 0
   );
 
-  // Tính Liquidity Ratio theo cùng thời điểm (Time-of-day normalized, Test F03)
-  // Lưu ý: VNINDEX history có `close` là điểm số (không phải VND), nên phải so khớp `volumeShares` với median `volume` của VNINDEX!
-  const histVols = vnindexBars.slice(-21, -1).map(b => b.volume).filter(v => v > 0);
+  // V3.0 (Fix P1-04): Tính Liquidity Ratio chuẩn theo cùng giờ — KHÔNG lấy volume cả ngày hôm qua chia elapsedWeight lúc sáng!
+  const histVols = closedVniBars.slice(-20).map(b => b.volume).filter(v => v > 0);
   const medVniVol = median(histVols);
   const elapsedWeight = getSessionElapsedWeight(asOf);
   let liquidityRatio = null;
+
   if (medVniVol && medVniVol > 0) {
-    const currentVniVol = (vnindexLive && Number.isFinite(vnindexLive.volumeShares) && vnindexLive.volumeShares > 0)
-      ? vnindexLive.volumeShares
-      : lastClosedVni.volume;
-    if (currentVniVol > 0) {
-      const expectedAtTime = medVniVol * elapsedWeight;
-      liquidityRatio = parseFloat((currentVniVol / expectedAtTime).toFixed(2));
+    if (vnindexLive && Number.isFinite(vnindexLive.volumeShares) && vnindexLive.volumeShares > 0) {
+      const expectedAtTime = medVniVol * Math.max(0.05, elapsedWeight);
+      liquidityRatio = parseFloat((vnindexLive.volumeShares / expectedAtTime).toFixed(2));
+    } else if (!isIntradayOpen && lastClosedVni.volume > 0) {
+      // Sau đóng cửa hoặc cuối tuần/backtest EOD: so sánh full-day với full-day median
+      liquidityRatio = parseFloat((lastClosedVni.volume / medVniVol).toFixed(2));
+    } else if (isIntradayOpen && breadth.universeMatchedValueVnd > 0 && breadth.universeMedianVal20Vnd > 0) {
+      // Fallback sạch trong phiên từ tổng GT khớp lệnh 131 mã (loại trừ thỏa thuận!)
+      const expectedUniVal = breadth.universeMedianVal20Vnd * Math.max(0.05, elapsedWeight);
+      liquidityRatio = parseFloat((breadth.universeMatchedValueVnd / expectedUniVal).toFixed(2));
     }
   }
   const liquidityLabel = classifyLiquidityLabel(liquidityRatio);
@@ -160,17 +195,15 @@ function classifyMarketRegime({
   // Phát hiện Index Concentration (trụ kéo xanh nhưng đa số mã đỏ, Test M01)
   const concentrationFlag = indexChangePct >= 0.25 && breadth.advanceRatio !== null && breadth.advanceRatio < 0.42;
 
-  // Biên độ dao động 20 phiên của VN-Index (phân biệt RANGE_WIDE vs RANGE_NARROW)
-  const last20 = vnindexBars.slice(-20);
+  const last20 = closedVniBars.slice(-20);
   const max20 = Math.max(...last20.map(b => b.high));
   const min20 = Math.min(...last20.map(b => b.low));
   const range20Pct = min20 > 0 ? ((max20 - min20) / min20) * 100 : 0;
 
-  // ── RULE RESOLUTION ORDER (Section 8.4) ──
+  // ── RULE RESOLUTION ORDER ──
   const reasonCodes = [];
   let candidateRegime = 'RANGE_NARROW';
 
-  // 1. PANIC check (Test M02, M03)
   const isPanic =
     (indexChangePct <= -2.0 && breadth.advanceRatio !== null && breadth.advanceRatio <= 0.20) ||
     (breadth.limitDownCount >= Math.max(8, Math.round(breadth.validCount * 0.08))) ||
@@ -180,7 +213,6 @@ function classifyMarketRegime({
     candidateRegime = 'PANIC';
     reasonCodes.push('SYSTEMIC_SELLOFF_PANIC');
   } else if (
-    // 2. RECOVERY check
     (priorRegimeState?.baseRegime === 'DOWNTREND' || priorRegimeState?.baseRegime === 'PANIC') &&
     currentIndex > ma20 &&
     breadth.advanceRatio !== null && breadth.advanceRatio >= 0.58 &&
@@ -189,7 +221,6 @@ function classifyMarketRegime({
     candidateRegime = 'RECOVERY';
     reasonCodes.push('RECLAIM_AFTER_DOWNTREND');
   } else if (
-    // 3. UPTREND_STRONG
     currentIndex > ma20 &&
     ma20 > ma50 &&
     slopeMA20 !== null && slopeMA20 > 0.15 &&
@@ -200,7 +231,6 @@ function classifyMarketRegime({
     candidateRegime = 'UPTREND_STRONG';
     reasonCodes.push('TREND_AND_BREADTH_ALIGNED');
   } else if (
-    // 4. UPTREND_WEAK
     currentIndex > ma20 &&
     (ma20 >= ma50 * 0.99) &&
     (breadth.pctAboveMA20 === null || breadth.pctAboveMA20 >= 42)
@@ -209,7 +239,6 @@ function classifyMarketRegime({
     if (concentrationFlag) reasonCodes.push('INDEX_CONCENTRATION_PILLARS_PULL');
     if (liquidityLabel === 'DRY' || liquidityLabel === 'LOW') reasonCodes.push(`LIQUIDITY_${liquidityLabel}`);
   } else if (
-    // 5. DOWNTREND
     currentIndex < ma20 &&
     (slopeMA20 !== null && slopeMA20 < -0.25) &&
     (breadth.pctAboveMA20 === null || breadth.pctAboveMA20 < 45)
@@ -217,13 +246,22 @@ function classifyMarketRegime({
     candidateRegime = 'DOWNTREND';
     reasonCodes.push('INDEX_BELOW_FALLING_MA20');
   } else {
-    // 6. RANGE_WIDE vs RANGE_NARROW (phải có dao động quanh MA20)
     candidateRegime = range20Pct >= 4.0 ? 'RANGE_WIDE' : 'RANGE_NARROW';
     reasonCodes.push(range20Pct >= 4.0 ? 'SIDEWAY_WIDE_BAND' : 'SIDEWAY_COMPRESSED');
   }
 
-  // ── HYSTERESIS (Chống giật regime vì 1 bar nhiễu, Test M04) ──
-  // PANIC hạ ngay lập tức; các chuyển đổi khác cần xác nhận 2 chu kỳ liên tiếp nếu prior khác candidate
+  // Cảnh báo thêm từ Smart Money / Macro / VN30F
+  if (breadth.marketForeignNetBil !== null && breadth.marketForeignNetBil <= -800) {
+    reasonCodes.push(`FOREIGN_MARKET_HEAVY_SELL_${breadth.marketForeignNetBil}B`);
+  }
+  if (macroContext?.flags?.length) {
+    reasonCodes.push(...macroContext.flags);
+  }
+  if (derivContext?.derivLeadDownRisk) {
+    reasonCodes.push('DERIV_LEAD_DOWN_RISK');
+  }
+
+  // ── HYSTERESIS (Test M04) ──
   let finalRegime = candidateRegime;
   let pendingTransition = null;
 
@@ -241,7 +279,7 @@ function classifyMarketRegime({
     }
   }
 
-  const confidence = breadth.coverage >= 0.97 && liquidityRatio !== null
+  const confidence = breadth.coverage >= 0.95 && liquidityRatio !== null
     ? (concentrationFlag ? 'MEDIUM' : 'HIGH')
     : 'MEDIUM';
 
@@ -266,6 +304,8 @@ function classifyMarketRegime({
       range20Pct: parseFloat(range20Pct.toFixed(2)),
     },
     marketLiquidity,
+    macroContext,
+    derivContext,
     reasonCodes,
     pendingTransition,
   };

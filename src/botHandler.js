@@ -20,11 +20,25 @@ const { config } = require('./config');
 const {
   runStockHunterScan,
   getLedgerService,
+  getStateStore,
+  getShadowTracker,
+  getLastScanResult,
   marketDataProvider,
+  smartMoneyProvider,
+  features,
+  zones,
+  supplyDemand,
+  journalSyncService,
   notifierService,
   getInstrumentMeta,
 } = require('./stock_hunter');
 const { isLotSettledAt } = require('./stock_hunter/core/calendar');
+const {
+  fetchGlobalIndicesSimple,
+  fetchUsBigTechStocks,
+  fetchGoldPrices,
+  buildDailyGlobalSummaryMessage,
+} = require('./globalMarketService');
 
 let bot = null;
 
@@ -68,8 +82,15 @@ function startBotHandler() {
     bot.onText(/^\/quet/i, handleScanCommand);
     bot.onText(/^\/mua\s+(.+)/i, handleBuyFillCommand);
     bot.onText(/^\/ban\s+(.+)/i, handleSellFillCommand);
+    bot.onText(/^\/sl\s+(.+)/i, handleUpdateStopCommand);
     bot.onText(/^\/xacnhanhang\s+(.+)/i, handleConfirmBrokerCommand);
     bot.onText(/^\/danhmuc/i, handlePortfolioCommand);
+    bot.onText(/^\/nganh/i, handleSectorCommand);
+    bot.onText(/^\/kietban/i, handleSpecialWatchCommand);
+    bot.onText(/^\/thongke/i, handleStatsCommand);
+    bot.onText(/^\/global/i, handleGlobalCommand);
+    bot.onText(/^\/phantich\s+(.+)/i, handleAnalyzeSymbolCommand);
+    bot.onText(/^\/resetkill/i, handleResetKillCommand);
     bot.onText(/^\/(oi|vithe|ps)\b/i, handleOICommand);
     bot.onText(/^\/(atc|preatc|pre_atc)\b/i, handlePreATCCommand);
     bot.onText(/^\/(overnight|ato|postatc|post_atc|quadem)\b/i, handlePostATCCommand);
@@ -103,20 +124,26 @@ async function handleStartCommand(msg) {
 
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
-  const help = `📖 <b>AI STOCK HUNTER v2.0 (T+ CƠ SỞ) & VN30F</b>\n\n` +
+  const help = `📖 <b>AI STOCK HUNTER v3.0 (T+ CƠ SỞ) &amp; VN30F</b>\n\n` +
     `<b>📌 Lệnh Cơ sở T+:</b>\n` +
     `<code>/quet</code> - Quét toàn bộ Universe (131 mã) ngay\n` +
     `<code>/gia VCB,FPT</code> - Xem giá realtime + spread\n` +
+    `<code>/phantich FPT</code> - Phân tích nhanh 1 mã (Đa khung + NN + Kiệt bán)\n` +
+    `<code>/nganh</code> - Xếp hạng luân chuyển 16 nhóm ngành\n` +
+    `<code>/kietban</code> - Danh sách Săn đáy &amp; Kiệt bán (B1–B5)\n` +
+    `<code>/global</code> - Báo cáo TTCK Quốc tế + Big Tech Mỹ + Giá Vàng\n` +
     `<code>/mua VCB 200 62.5 60.0</code> - Ghi nhận mua (MÃ SL GIÁ_NGHÌN [SL_NGHÌN])\n` +
     `<code>/ban VCB 200 66.0</code> - Ghi nhận bán FIFO (MÃ SL GIÁ_NGHÌN)\n` +
-    `<code>/danhmuc</code> - Xem NAV, tiền mặt, lô T+2 & Stop\n\n` +
+    `<code>/sl VCB 63.0</code> - Nâng Stop Loss thủ công (không hạ thấp hơn SL cũ)\n` +
+    `<code>/danhmuc</code> | <code>/thongke</code> | <code>/resetkill</code>\n\n` +
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
-    `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) & đang kê (VPS) + Δ\n` +
+    `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) &amp; đang kê (VPS) + Δ\n` +
     `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
     `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
     `<code>/oi</code> | <code>/atc</code> | <code>/overnight</code>\n\n` +
     `<b>⏰ Lịch báo cáo T+ tự động:</b>\n` +
-    `• 09:30 | 11:30 | 13:30 | 14:00 | 14:46 (T2-T6)\n` +
+    `• 08:00 Quốc tế + Big Tech + Vàng (Hàng ngày)\n` +
+    `• 09:30 | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)\n` +
     `• Quét ngầm 15p/lần + Guardian 45s cho vị thế đang giữ`;
 
   await bot.sendMessage(chatId, help, { parse_mode: 'HTML' });
@@ -192,6 +219,14 @@ async function handleBuyFillCommand(msg, match) {
     return;
   }
 
+  journalSyncService.syncFillToJournalAsync('BUY', {
+    symbol: res.lot.symbol,
+    qty: res.lot.qty,
+    priceVnd: res.lot.entryPriceVnd,
+    stopVnd: res.lot.stopVnd,
+    settleDate: res.lot.settleDate,
+  });
+
   await bot.sendMessage(
     chatId,
     `✅ <b>ĐÃ GHI NHẬN MUA ${res.lot.symbol}</b>\n` +
@@ -229,6 +264,14 @@ async function handleSellFillCommand(msg, match) {
     await bot.sendMessage(chatId, `❌ Không ghi nhận được lệnh bán: <code>${res.reason}</code> (Khả dụng: ${res.available ?? 0} cp)`, { parse_mode: 'HTML' });
     return;
   }
+
+  journalSyncService.syncFillToJournalAsync('SELL', {
+    symbol,
+    qty: res.qtySold,
+    priceVnd,
+    netPnlVnd: res.totalNetPnl,
+    settleDate: res.settleDate,
+  });
 
   await bot.sendMessage(
     chatId,
@@ -277,6 +320,169 @@ async function handlePortfolioCommand(msg) {
   }
 
   await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+}
+
+async function handleUpdateStopCommand(msg, match) {
+  if (!canAccessPortfolio(msg)) return;
+  const chatId = msg.chat.id;
+  const parts = match[1].trim().split(/\s+/);
+  if (parts.length < 2) {
+    await bot.sendMessage(chatId, '⚠️ Cú pháp: <code>/sl VCB 63.0</code> (giá nghìn đ)', { parse_mode: 'HTML' });
+    return;
+  }
+  const symbol = parts[0].toUpperCase();
+  const rawStop = parseFloat(parts[1]);
+  const stopVnd = rawStop < 1000 ? Math.round(rawStop * 1000) : Math.round(rawStop);
+  const ledger = getLedgerService();
+  const res = ledger.updateSymbolStop(symbol, stopVnd);
+  if (!res.ok) {
+    await bot.sendMessage(chatId, `❌ Không nâng được SL cho <b>${symbol}</b>: <code>${res.reason}</code>`, { parse_mode: 'HTML' });
+    return;
+  }
+  await bot.sendMessage(chatId, `✅ Đã nâng Stop Loss cho <b>${symbol}</b> lên <b>${notifierService.fmtK(res.newStopVnd)}</b> (${res.updatedLots} lô).`, { parse_mode: 'HTML' });
+}
+
+async function handleResetKillCommand(msg) {
+  if (!canAccessPortfolio(msg)) return;
+  const chatId = msg.chat.id;
+  const ledger = getLedgerService();
+  const res = ledger.resetKillSwitch(`TG_USER_${msg.from.id}`);
+  await bot.sendMessage(
+    chatId,
+    `🔓 <b>ĐÃ MỞ KHÓA KILL SWITCH</b>\n• Đỉnh NAV tham chiếu mới: <b>${(res.newNavPeakVnd / 1e6).toFixed(2)} tr</b>`,
+    { parse_mode: 'HTML' }
+  );
+}
+
+async function handleSectorCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    let scanRes = getLastScanResult();
+    if (!scanRes) {
+      await bot.sendMessage(chatId, '⏳ Chưa có dữ liệu ngành trong phiên, đang quét nhanh...');
+      scanRes = await runStockHunterScan({ isMainReport: false, sendTelegram: false });
+    }
+    const sectors = scanRes.sectorRotation || [];
+    const lines = [`🗺️ <b>XẾP HẠNG LUÂN CHUYỂN 16 NGÀNH (V3.0)</b>`, ''];
+    for (const s of sectors) {
+      const icon = s.state === 'LEADING' ? '🟢' : s.state === 'IMPROVING' ? '🔵' : s.state === 'DISTRIBUTION_RISK' ? '🔴' : s.state === 'LAGGING' ? '🟠' : '🟡';
+      lines.push(`${icon} <b>${s.sector}</b> (${s.score}đ | ${s.state}): RS20 ${s.avgRs20 >= 0 ? '+' : ''}${s.avgRs20} | RS5 ${s.avgRs5 >= 0 ? '+' : ''}${s.avgRs5} | &gt;MA20: ${s.breadthMA20Pct}%`);
+    }
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi xem ngành: ${e.message}`);
+  }
+}
+
+async function handleSpecialWatchCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const state = getStateStore().getState();
+    const active = Object.values(state.specialWatchBySymbol || {})
+      .filter(ep => ep && !['B7_FAILED', 'B7_EXPIRED'].includes(ep.state))
+      .sort((a, b) => (b.exhaustionScore || 0) - (a.exhaustionScore || 0));
+
+    if (active.length === 0) {
+      await bot.sendMessage(chatId, '👀 Hiện chưa có mã nào trong danh sách Săn Đáy / Kiệt Bán (B1–B5).');
+      return;
+    }
+    const lines = [`👀 <b>DANH SÁCH SĂN ĐÁY &amp; KIỆT BÁN (${active.length} mã)</b>`, ''];
+    for (const sw of active.slice(0, 15)) {
+      const stVi = notifierService.SPECIAL_WATCH_LABELS[sw.state] || sw.state;
+      lines.push(`• <b>${sw.symbol}</b> — ${stVi} | Kiệt bán: <b>${sw.exhaustionScore ?? 0}/8</b> | RSI: ${sw.rsi14 ?? 'N/A'} | Đáy: ${notifierService.fmtK(sw.climaxLow)} | Vượt: ${notifierService.fmtK(sw.reclaimLevel)}`);
+    }
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi xem Kiệt bán: ${e.message}`);
+  }
+}
+
+async function handleStatsCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const ledgerStats = getLedgerService().getPerformanceStats();
+    const shadowStats = getShadowTracker().getSummary();
+    const lines = [
+      `📈 <b>THỐNG KÊ HIỆU SUẤT T+ (V3.0)</b>`,
+      '',
+      `<b>💼 Sổ Lệnh Thực Tế (Ledger):</b>`,
+      `• Tổng lệnh đã đóng: <b>${ledgerStats.totalTrades}</b> (${ledgerStats.winCount} thắng / ${ledgerStats.lossCount} thua)`,
+      `• Winrate: <b>${ledgerStats.winratePct}%</b> | Profit Factor: <b>${ledgerStats.profitFactor ?? 'N/A'}</b>`,
+      `• TB Thắng: <b>+${ledgerStats.avgWinPct}%</b> | TB Thua: <b>${ledgerStats.avgLossPct}%</b>`,
+      `• Tổng PnL ròng: <b>${ledgerStats.totalNetPnlVnd >= 0 ? '+' : ''}${ledgerStats.totalNetPnlVnd.toLocaleString('vi-VN')} đ</b>`,
+      '',
+      `<b>🧪 Shadow Paper Auto-Tracker (Tín hiệu Bot):</b>`,
+      `• Đang mở: <b>${shadowStats.openCount}</b> | Đã đóng: <b>${shadowStats.closedCount}</b>`,
+      `• Winrate: <b>${shadowStats.winratePct}%</b> | PF: <b>${shadowStats.profitFactor ?? 'N/A'}</b> | TB ròng: <b>${shadowStats.avgNetPct >= 0 ? '+' : ''}${shadowStats.avgNetPct}%</b>`,
+    ];
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi thống kê: ${e.message}`);
+  }
+}
+
+async function handleGlobalCommand(msg) {
+  const chatId = msg.chat.id;
+  await bot.sendMessage(chatId, '🌍 Đang cập nhật TTCK Quốc tế + Big Tech Mỹ + Giá Vàng...');
+  try {
+    const now = new Date().toLocaleString('vi-VN', { timeZone: config.timezone });
+    const [indices, usBigTech, goldData] = await Promise.all([
+      fetchGlobalIndicesSimple(),
+      fetchUsBigTechStocks(),
+      fetchGoldPrices(),
+    ]);
+    const report = buildDailyGlobalSummaryMessage(indices, goldData, now, usBigTech);
+    await bot.sendMessage(chatId, report, { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi lấy dữ liệu quốc tế: ${e.message}`);
+  }
+}
+
+async function handleAnalyzeSymbolCommand(msg, match) {
+  const chatId = msg.chat.id;
+  const sym = match[1].trim().toUpperCase().split(/\s+/)[0];
+  if (!sym) return;
+  try {
+    const meta = getInstrumentMeta(sym);
+    const cache = marketDataProvider.loadDailyCache();
+    let dBars = cache.barsBySymbol?.[sym] || [];
+    if (dBars.length < 30) {
+      dBars = await marketDataProvider.fetchTvHistory(sym, 'D', 250, 'THOUSAND_VND', meta.exchange);
+    }
+    const quotes = await marketDataProvider.fetchRealtimeBatch([sym], { [sym]: meta.exchange });
+    const quote = quotes.get(sym);
+    const smCache = smartMoneyProvider.loadSmartMoneyCache();
+
+    const feat = features.computeSymbolFeatures({
+      symbol: sym,
+      dailyBars: dBars,
+      weeklyBars: marketDataProvider.aggregateTimeframeBars(dBars, '1W'),
+      monthlyBars: marketDataProvider.aggregateTimeframeBars(dBars, '1M'),
+      benchmarkDailyBars: cache.barsBySymbol?.VNINDEX || [],
+      quote,
+    });
+    const z = zones.buildPriceZones(feat, meta.exchange);
+    const sm = smartMoneyProvider.computeSmartMoneyProfile({
+      symbol: sym,
+      historyRows: smCache.foreignBySymbol?.[sym] || [],
+      quote,
+      feature: feat,
+    });
+    const sd = supplyDemand.analyzeSupplyDemand({ feature: feat, zones: z, smartMoney: sm });
+
+    const lines = [
+      `🔎 <b>PHÂN TÍCH NHANH ${sym} (${meta.sector} | ${meta.exchange})</b>`,
+      `• Giá: <b>${notifierService.fmtK(feat.currentPrice)}</b> (${notifierService.fmtSignedPct(feat.changePct)}) | RVOL: <b>${feat.daily.rvolPartial ?? 'N/A'}x</b>`,
+      `• EMA10: ${notifierService.fmtK(feat.daily.ema10)} | MA20: ${notifierService.fmtK(feat.daily.ma20)} | MA50: ${notifierService.fmtK(feat.daily.ma50)} | RSI14: <b>${feat.daily.rsi14 ?? 'N/A'}</b>`,
+      `• Cấu trúc: <b>${z.structure}</b> | Tuần: <b>${feat.weekly.trend}</b> | RS20: <b>${feat.rs20 ?? 'N/A'}</b>`,
+      `• Hỗ trợ gần: <b>${notifierService.fmtK(z.nearestSupport?.center)}</b> | Kháng cự gần: <b>${notifierService.fmtK(z.nearestResistance?.center)}</b>`,
+      `• Cung-Cầu: <b>${sd.state}</b> (Cầu ${sd.demandScore}/27 | Kiệt bán <b>${sd.sellingExhaustion?.score ?? 0}/8</b>)`,
+      `• Smart Money: <b>${sm.pattern}</b> | NN hôm nay: ${sm.foreignNetTodayBil ?? 'N/A'} tỷ | NN 5p: ${sm.foreignNet5dBil ?? 'N/A'} tỷ${sm.isForeignDumpVeto ? ' ⚠️ <b>VETO NGOẠI XẢ</b>' : ''}`,
+    ];
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi phân tích ${sym}: ${e.message}`);
+  }
 }
 
 async function handleOICommand(msg) {

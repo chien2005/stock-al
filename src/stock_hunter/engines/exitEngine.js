@@ -1,19 +1,41 @@
 /**
- * AI STOCK HUNTER - Exit & Position Guardian Engine
- * Tuân thủ Master Plan V2.0 Section 19:
- * - Chạy độc lập với Universe/Entry (kể cả mã bị loại khỏi Universe vẫn giám sát, Test P10, E10)
- * - Priority P0 -> P6:
- *   P0: Data stale / halted -> DATA_RISK_ALERT
- *   P1: Hard Stop Hit (intrabar hoặc close) -> EXIT / EXIT_PENDING_LOCKED / EXIT_UNFILLED_LIMIT_DOWN
- *   P2: Thesis Invalidation (Failed breakout / Gãy cấu trúc ngay cả khi mới lãi +1%, Test E05)
- *   P3: Time-stop (19 phiên / <1 tháng hoặc hết hạn setup) -> EXIT / TIME_STOP_BLOCKED
- *   P4: Supply warning (Buying climax / Upper wick tại cản nhưng giữ HL -> PROTECT, Test E07)
- *   P5/P6: Trailing Stop tăng đơn điệu (chỉ tăng hoặc giữ) & HOLD gồng lãi (+5..15%+) (Test E06, E08)
+ * AI STOCK HUNTER V3.0 - Exit & Position Guardian Engine
+ * Nâng cấp V3.0:
+ * - Fix P0-02: Trên ngày mua T+0, KHÔNG lấy `quote.lowVnd` cả phiên (trước giờ mua) làm trigger cắt lỗ oan!
+ *   Chỉ dùng `price` và các nến 15m đóng cửa SAU `buyTimestamp`!
+ * - Bổ sung kiểm tra `maxHoldCalendarDays` (29 ngày lịch) bên cạnh `maxHoldSessions` (19 phiên)
+ * - Bổ sung Chốt Lời Từng Phần (`PARTIAL_TP1` 50% khối lượng khả dụng cho vị thế >= 200 cp) + nâng SL về +0.8%
+ * - Tinh chỉnh P2 Thesis Invalidation tránh bị rung lắc đầu sáng 09:30 quét non
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
-const { countTradingSessionsBetween, isLotSettledAt, toVnComponents } = require('../core/calendar');
+const { countTradingSessionsBetween, calendarDaysBetween, isLotSettledAt, toVnComponents } = require('../core/calendar');
 const { roundToTick, getTickSize } = require('../core/tickRules');
+
+function computeEffectivePostBuyLow(activeLots, quote, feature, currentVnDate) {
+  const price = quote.priceVnd;
+  const fullDayLow = quote.lowVnd > 0 ? Math.min(quote.lowVnd, price) : price;
+  const allBoughtToday = activeLots.every(l => l.buyDate === currentVnDate);
+  if (!allBoughtToday) {
+    return fullDayLow;
+  }
+
+  // Ngày mua T+0: chỉ xét giá hiện tại và đáy của các nến 15m đóng sau buyTimestamp
+  let postBuyLow = price;
+  const buyMsList = activeLots
+    .map(l => (l.buyTimestamp ? new Date(l.buyTimestamp).getTime() : NaN))
+    .filter(Number.isFinite);
+
+  if (buyMsList.length > 0 && Array.isArray(feature?.m15?.closedBars)) {
+    const earliestBuyMs = Math.min(...buyMsList);
+    for (const b of feature.m15.closedBars) {
+      if (b.dateStr === currentVnDate && (b.timestamp * 1000) >= earliestBuyMs && b.low > 0) {
+        postBuyLow = Math.min(postBuyLow, b.low);
+      }
+    }
+  }
+  return postBuyLow;
+}
 
 function evaluateExitForSymbol({
   symbol,
@@ -37,7 +59,7 @@ function evaluateExitForSymbol({
   ), 0);
   const lockedQty = totalQty - availableQty;
 
-  // P0: Mất dữ liệu vị thế hoặc dữ liệu cũ -> Không được phát HOLD giả! (Case H, Test P11)
+  // P0: Mất dữ liệu vị thế hoặc dữ liệu cũ
   if (dataStatus !== 'VALID' || !quote || !Number.isFinite(quote.priceVnd) || quote.priceVnd <= 0) {
     return {
       symbol,
@@ -51,15 +73,18 @@ function evaluateExitForSymbol({
     };
   }
 
+  const cfgR = STOCK_HUNTER_CONFIG.risk;
+  const vnNow = toVnComponents(asOf);
+  const currentVnDate = vnNow.dateStr;
   const price = quote.priceVnd;
-  const lowIntrabar = quote.lowVnd > 0 ? Math.min(quote.lowVnd, price) : price;
+  const effectiveLow = computeEffectivePostBuyLow(activeLots, quote, feature, currentVnDate);
   const avgEntry = activeLots.reduce((s, l) => s + l.entryPriceVnd * l.qty, 0) / totalQty;
   const grossPnlPct = parseFloat((((price - avgEntry) / avgEntry) * 100).toFixed(2));
   const highestStop = Math.max(...activeLots.map(l => l.stopVnd || 0));
 
-  // Kiểm tra P1: Hard Stop Hit (Intrabar low chạm/thủng stop HOẶC trước đó đã bị xuyên SL stopBreached=true, V2.1!)
+  // P1: Hard Stop Hit (Fix P0-02: dùng effectiveLow thay vì full-day low trên ngày mua T+0!)
   const alreadyBreached = activeLots.some(l => l.stopBreached === true);
-  const isHardStopHit = alreadyBreached || price <= highestStop || lowIntrabar <= highestStop;
+  const isHardStopHit = alreadyBreached || price <= highestStop || effectiveLow <= highestStop;
   if (isHardStopHit) {
     if (quote.isLimitDownLocked) {
       return {
@@ -111,12 +136,12 @@ function evaluateExitForSymbol({
     };
   }
 
-  // P2: Thesis Invalidation (Failed breakout xác nhận / Gãy cấu trúc / Áp lực bán mạnh ngay vùng vô hiệu)
-  // Test E05 / Case F: dù đang lời 1% nhưng luận điểm mua gãy -> EXIT!
+  // P2: Thesis Invalidation (Test E05 / Case F: dù lãi 1% nhưng FAILED_BREAKOUT / gãy cấu trúc rõ -> EXIT!)
   const cues = supplyDemand?.cues || [];
+  const isEarlyNoise = vnNow.hhmm >= 915 && vnNow.hhmm < 945;
   const thesisBroken =
     cues.includes('FAILED_BREAKOUT') ||
-    (supplyDemand?.state === 'SUPPLY_PRESSURE' && cues.includes('SUPPLY_PRESSURE_15M')) ||
+    (!isEarlyNoise && supplyDemand?.state === 'SUPPLY_PRESSURE' && cues.includes('SUPPLY_PRESSURE_15M') && cues.includes('SUPPLY_PRESSURE_D')) ||
     (feature?.daily?.ma20 && price < feature.daily.ma20 * 0.985 && supplyDemand?.state === 'SUPPLY_PRESSURE') ||
     (marketRegime?.regime === 'PANIC' && supplyDemand?.state === 'SUPPLY_PRESSURE');
 
@@ -137,14 +162,15 @@ function evaluateExitForSymbol({
     };
   }
 
-  // P3: Time-Stop (19 phiên / < 1 tháng, Test E09)
+  // P3: Time-Stop (19 phiên HOẶC 29 ngày lịch, Test E09)
   const oldestBuyDate = activeLots.map(l => l.buyDate).sort()[0];
-  const currentVnDate = toVnComponents(asOf).dateStr;
   const sessionsHeld = oldestBuyDate ? countTradingSessionsBetween(oldestBuyDate, currentVnDate) : 0;
-  const maxSessions = STOCK_HUNTER_CONFIG.risk.maxHoldSessions;
+  const calendarDaysHeld = oldestBuyDate ? calendarDaysBetween(oldestBuyDate, currentVnDate) : 0;
+  const maxSessions = cfgR.maxHoldSessions;
+  const maxCalDays = cfgR.maxHoldCalendarDays || 29;
   const isReversalTimeout = activeLots.some(l => l.strategyId === 'S05' || l.strategyId === 'S06') && sessionsHeld >= 5 && grossPnlPct < 1.5;
 
-  if (sessionsHeld >= maxSessions || isReversalTimeout) {
+  if (sessionsHeld >= maxSessions || calendarDaysHeld >= maxCalDays || isReversalTimeout) {
     if (quote.isLimitDownLocked) {
       return {
         symbol,
@@ -158,8 +184,9 @@ function evaluateExitForSymbol({
         plannedStopVnd: highestStop,
         grossPnlPct,
         sessionsHeld,
+        calendarDaysHeld,
         reasonCodes: ['TIME_STOP_REACHED', 'LIMIT_DOWN_BLOCKED'],
-        note: `Đã giữ ${sessionsHeld} phiên (chạm giới hạn T+), đang kẹt sàn chưa thoát được.`,
+        note: `Đã giữ ${sessionsHeld} phiên / ${calendarDaysHeld} ngày (chạm giới hạn T+), đang kẹt sàn chưa thoát được.`,
       };
     }
     return {
@@ -174,41 +201,70 @@ function evaluateExitForSymbol({
       plannedStopVnd: highestStop,
       grossPnlPct,
       sessionsHeld,
-      reasonCodes: [sessionsHeld >= maxSessions ? 'MAX_HOLD_19_SESSIONS' : 'REVERSAL_STAGNATION_TIMEOUT'],
-      note: `Chạm Time-Stop (${sessionsHeld} phiên, lãi/lỗ ${grossPnlPct}%). Đóng vị thế, không biến T+ thành kẹp dài hạn.`,
+      calendarDaysHeld,
+      reasonCodes: [
+        sessionsHeld >= maxSessions ? 'MAX_HOLD_19_SESSIONS'
+          : calendarDaysHeld >= maxCalDays ? 'MAX_HOLD_29_CALENDAR_DAYS'
+            : 'REVERSAL_STAGNATION_TIMEOUT',
+      ],
+      note: `Chạm Time-Stop (${sessionsHeld} phiên / ${calendarDaysHeld} ngày, lãi/lỗ ${grossPnlPct}%). Đóng vị thế, không biến T+ thành kẹp dài hạn.`,
     };
   }
 
-  // Tính Trailing Stop đề xuất (CHỈ TĂNG HOẶC GIỮ, KHÔNG BAO GIỜ GIẢM - Test E08)
+  // Tính Trailing Stop đề xuất (CHỈ TĂNG HOẶC GIỮ, KHÔNG BAO GIỜ GIẢM)
   const atrD = feature?.daily?.atr14 || (price * 0.025);
   const exchange = activeLots[0].exchange || 'HOSE';
   const tick = getTickSize(price, exchange);
   let proposedTrailStop = highestStop;
 
-  // 1) Theo confirmed higher low gần nhất
   if (zones?.latestSwingLow?.price && zones.latestSwingLow.price > avgEntry) {
     const hlTrail = roundToTick(zones.latestSwingLow.price - 2 * tick, exchange, 'floor');
-    if (hlTrail < price && hlTrail > proposedTrailStop) {
-      proposedTrailStop = hlTrail;
-    }
+    if (hlTrail < price && hlTrail > proposedTrailStop) proposedTrailStop = hlTrail;
   }
-  // 2) Khi lãi >= +4.5%: khóa tối thiểu hòa vốn + 0.5% chi phí
   if (grossPnlPct >= 4.5) {
     const beLock = roundToTick(avgEntry * 1.005, exchange, 'ceil');
-    if (beLock < price && beLock > proposedTrailStop) {
-      proposedTrailStop = beLock;
-    }
+    if (beLock < price && beLock > proposedTrailStop) proposedTrailStop = beLock;
   }
-  // 3) Khi lãi >= +8%: ATR trail từ high watermark
   const highestHigh = Math.max(price, ...activeLots.map(l => l.highWatermarkVnd || price));
   if (grossPnlPct >= 8.0) {
     const atrTrail = roundToTick(highestHigh - 2.2 * atrD, exchange, 'floor');
-    if (atrTrail < price && atrTrail > proposedTrailStop) {
-      proposedTrailStop = atrTrail;
-    }
+    if (atrTrail < price && atrTrail > proposedTrailStop) proposedTrailStop = atrTrail;
   }
 
-  // P4: Supply Warning tại vùng cản / Buying Climax nhưng cấu trúc chính chưa gãy -> PROTECT (Test E07)
+  // V3.0 P4a: Partial Take-Profit TP1 (Chốt 50% cho vị thế >= 200 cp khả dụng khi đạt TP1 hoặc >= +6%)
+  const tpRef1List = activeLots.map(l => l.tpRef1).filter(v => Number.isFinite(v) && v > avgEntry);
+  const targetTp1 = tpRef1List.length > 0 ? Math.min(...tpRef1List) : null;
+  const anyPartialTaken = activeLots.some(l => l.partialTp1Taken === true);
+  const hitTp1 = (targetTp1 && price >= targetTp1) || grossPnlPct >= (cfgR.partialTp1MinGrossPct || 6.0);
+
+  if (hitTp1 && !anyPartialTaken && availableQty >= cfgR.lotSize * 2) {
+    const partialSellQty = Math.max(
+      cfgR.lotSize,
+      Math.floor((availableQty * (cfgR.partialTp1SellRatio || 0.5)) / cfgR.lotSize) * cfgR.lotSize
+    );
+    const tp1StopLock = roundToTick(avgEntry * 1.008, exchange, 'ceil');
+    const finalTrail = tp1StopLock < price ? Math.max(proposedTrailStop, tp1StopLock) : proposedTrailStop;
+
+    return {
+      symbol,
+      priority: 'P4',
+      action: 'PARTIAL_TP1',
+      totalQty,
+      availableQty,
+      lockedQty,
+      partialSellQty,
+      avgEntryVnd: Math.round(avgEntry),
+      observedPriceVnd: price,
+      plannedStopVnd: highestStop,
+      proposedTrailStopVnd: finalTrail > highestStop ? finalTrail : null,
+      grossPnlPct,
+      sessionsHeld,
+      reasonCodes: ['TP1_PARTIAL_TAKE_PROFIT'],
+      note: `Đạt mục tiêu TP1 (+${grossPnlPct}%): Đề xuất chốt trước 50% (${partialSellQty} cp) bỏ túi, nâng SL phần còn lại lên ${finalTrail.toLocaleString('vi-VN')}đ để gồng sóng.`,
+    };
+  }
+
+  // P4b: Supply Warning tại vùng cản -> PROTECT
   if (
     supplyDemand?.state === 'SUPPLY_WARNING' ||
     cues.includes('SUPPLY_AT_RESISTANCE') ||
@@ -233,7 +289,7 @@ function evaluateExitForSymbol({
     };
   }
 
-  // P5 / P6: Cầu còn khỏe, giữ gồng lãi không giới hạn % cứng (Test E06)
+  // P6: HOLD gồng lãi
   return {
     symbol,
     priority: 'P6',
@@ -252,4 +308,4 @@ function evaluateExitForSymbol({
   };
 }
 
-module.exports = { evaluateExitForSymbol };
+module.exports = { evaluateExitForSymbol, computeEffectivePostBuyLow };

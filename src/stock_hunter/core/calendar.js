@@ -6,19 +6,30 @@
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 
+const VN_FORMATTER_CACHE = new Map();
+
+function getVnFormatter(tz) {
+  let fmt = VN_FORMATTER_CACHE.get(tz);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    });
+    VN_FORMATTER_CACHE.set(tz, fmt);
+  }
+  return fmt;
+}
+
 function toVnComponents(dateInput = new Date()) {
   const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone: STOCK_HUNTER_CONFIG.market.timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  });
+  const fmt = getVnFormatter(STOCK_HUNTER_CONFIG.market.timezone);
   const parts = {};
   for (const p of fmt.formatToParts(d)) {
     if (p.type !== 'literal') parts[p.type] = p.value;
@@ -43,8 +54,42 @@ function toVnComponents(dateInput = new Date()) {
   };
 }
 
+const ISO_WEEK_CACHE = new Map();
+
+function getIsoWeekKey(dateInput = new Date()) {
+  const dateStr = typeof dateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
+    ? dateInput
+    : toVnComponents(dateInput).dateStr;
+  const cached = ISO_WEEK_CACHE.get(dateStr);
+  if (cached) return cached;
+  const d = new Date(`${dateStr}T12:00:00+07:00`);
+  const dayNum = (d.getUTCDay() + 6) % 7; // Mon=0..Sun=6
+  const thursday = new Date(d.getTime() + (3 - dayNum) * 86400000);
+  const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((thursday - yearStart) / 86400000) + 1) / 7);
+  const key = `${thursday.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+  if (ISO_WEEK_CACHE.size < 5000) ISO_WEEK_CACHE.set(dateStr, key);
+  return key;
+}
+
+function calendarDaysBetween(fromDateInput, toDateInput) {
+  const fromStr = typeof fromDateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(fromDateInput)
+    ? fromDateInput
+    : toVnComponents(fromDateInput).dateStr;
+  const toStr = typeof toDateInput === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(toDateInput)
+    ? toDateInput
+    : toVnComponents(toDateInput).dateStr;
+  if (toStr <= fromStr) return 0;
+  const fromMs = new Date(`${fromStr}T12:00:00+07:00`).getTime();
+  const toMs = new Date(`${toStr}T12:00:00+07:00`).getTime();
+  return Math.max(0, Math.round((toMs - fromMs) / 86400000));
+}
+
 function isHoliday(dateStr, holidays = STOCK_HUNTER_CONFIG.market.holidays) {
-  return Array.isArray(holidays) && holidays.includes(dateStr);
+  if (Array.isArray(holidays)) return holidays.includes(dateStr);
+  const year = parseInt(String(dateStr).slice(0, 4), 10);
+  const byYear = STOCK_HUNTER_CONFIG.market.holidaysByYear?.[year];
+  return Array.isArray(byYear) && byYear.includes(dateStr);
 }
 
 function isTradingDay(dateInput = new Date(), holidays = STOCK_HUNTER_CONFIG.market.holidays) {
@@ -187,6 +232,8 @@ function getSessionElapsedWeight(timestamp = new Date()) {
 
 module.exports = {
   toVnComponents,
+  getIsoWeekKey,
+  calendarDaysBetween,
   isHoliday,
   isTradingDay,
   sessionAt,

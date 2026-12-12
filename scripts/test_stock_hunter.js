@@ -229,7 +229,7 @@ test('R01-R05-R06-R07-R12', 'Tính stop chính xác, sizing lô 100 từ 60tr, c
   const pnl = sh.riskEngine.calculateNetPnL({ buyPriceVnd: 20000, sellPriceVnd: 20200, qty: 500 });
   assert.strictEqual(pnl.netPnlVnd, 59750); // +0.60% ròng, KHÔNG phải +1%
 
-  // R05: 60tr, risk 0.5% = 300k, risk/cp = 900 -> 333 -> làm tròn xuống 300 cp (nếu stress cho phép)
+  // R05: 60tr, risk 0.5% = 300k, risk/cp = 900 -> 333 -> làm tròn xuống 300 cp (kiểm tra với override 0.5%)
   const dummyCand = {
     symbol: 'DEMO',
     riskCluster: 'TECH_GROWTH',
@@ -242,7 +242,8 @@ test('R01-R05-R06-R07-R12', 'Tính stop chính xác, sizing lô 100 từ 60tr, c
     [dummyCand],
     { availableCashVnd: 60000000, positionLots: [], navPeakVnd: 60000000 },
     new Map(),
-    { regime: 'UPTREND_STRONG', exposureCap: 1.0 }
+    { regime: 'UPTREND_STRONG', exposureCap: 1.0 },
+    { riskPerTrade: 0.005 }
   );
   assert.strictEqual(alloc.allocated[0].recommendedQty, 300);
 
@@ -382,8 +383,316 @@ test('V21-02', 'SL đã bị xuyên -> lưu stopBreached=true, giá hồi lên t
   try { fs.unlinkSync(tmpPath); } catch (e) { /* ignore */ }
 });
 
+// ── 10. V3.0 UPGRADE INVARIANTS (V30-01 .. V30-16) ──
+test('V30-01', 'Universe Tier B: Midcap thanh khoản >= 25 tỷ (chưa có qualityProfile) đạt QUALITY_TIER_B, không bị A11_QUALITY_UNKNOWN', () => {
+  const bars = makeDailyBars({ count: 140, startPrice: 25000, step: 20, volume: 1500000 });
+  const gate = sh.universe.evaluateInstrumentGates(
+    { symbol: 'FTS', sector: 'Chứng khoán', sectorCode: 'SECURITIES', exchange: 'HOSE', riskCluster: 'FINANCE_CREDIT' },
+    bars,
+    { priceVnd: 28000, exchange: 'HOSE', spreadPct: 0.2, isLimitDownLocked: false, quality: 'VALID' },
+    { verified: false, status: 'ACTIVE', qualityScore: null, qualityCoverage: 0 }
+  );
+  assert.strictEqual(gate.eligibleForBuy, true);
+  assert.strictEqual(gate.qualityState, 'QUALITY_TIER_B');
+  assert.strictEqual(gate.qualityTier, 'TIER_B');
+  const av = sh.avoidList.evaluateAvoidReasons({ symbol: 'FTS', universeGate: gate, feature: { currentPrice: 28000, daily: {} }, dataStatus: 'VALID' });
+  assert.strictEqual(av, null);
+});
+
+test('V30-02', 'Universe Hard Block: HBC (WARNING) và NVL (qualityScore=45 < 65) luôn bị khóa BUY', () => {
+  const bars = makeDailyBars({ count: 140, startPrice: 12000, step: 10, volume: 5000000 });
+  const uni = sh.universe.buildActiveUniverse({ HBC: bars, NVL: bars, FPT: bars });
+  assert.strictEqual(uni.eligibleMap.has('HBC'), false);
+  assert.strictEqual(uni.eligibleMap.has('NVL'), false);
+  assert.strictEqual(uni.eligibleMap.has('FPT'), true);
+});
+
+test('V30-03', 'Exit T+0 Fix P0-02: Mua 14:00 trên nến rút chân (low sáng < SL) KHÔNG bị cắt lỗ oan P1', () => {
+  const lotToday = [{
+    lotId: 'LOT_T0', symbol: 'DEMO', exchange: 'HOSE', qty: 300, entryPriceVnd: 20000, stopVnd: 19200,
+    buyDate: '2026-11-25', buyTimestamp: '2026-11-25T14:00:00+07:00', settleDate: '2026-11-27',
+  }];
+  const res = sh.exitEngine.evaluateExitForSymbol({
+    symbol: 'DEMO',
+    lots: lotToday,
+    quote: { priceVnd: 20100, lowVnd: 18900, quality: 'VALID' }, // Low buổi sáng 18.9 < SL 19.2!
+    asOf: new Date('2026-11-25T14:05:00+07:00'),
+  });
+  assert.strictEqual(res.action, 'HOLD');
+});
+
+test('V30-04', 'Exit T+1: Sang phiên hôm sau lowVnd <= SL phải kích hoạt P1 đúng kỷ luật', () => {
+  const lotPrev = [{
+    lotId: 'LOT_T1', symbol: 'DEMO', exchange: 'HOSE', qty: 300, entryPriceVnd: 20000, stopVnd: 19200,
+    buyDate: '2026-11-24', buyTimestamp: '2026-11-24T14:00:00+07:00', settleDate: '2026-11-26',
+  }];
+  const res = sh.exitEngine.evaluateExitForSymbol({
+    symbol: 'DEMO',
+    lots: lotPrev,
+    quote: { priceVnd: 19400, lowVnd: 19150, quality: 'VALID' },
+    asOf: new Date('2026-11-25T10:30:00+07:00'),
+  });
+  assert.strictEqual(res.priority, 'P1');
+  assert.strictEqual(res.action, 'EXIT_PENDING_LOCKED');
+});
+
+test('V30-05', 'Fix P0-03 isFinalBar 15m: nến mở lúc 10:00 chưa đóng tại 10:05 (final=false), đóng tại 10:15:01 (final=true); loại ATC 14:30', () => {
+  const ts1000 = Math.floor(new Date('2026-11-25T10:00:00+07:00').getTime() / 1000);
+  const ts1430 = Math.floor(new Date('2026-11-25T14:30:00+07:00').getTime() / 1000);
+  const raw = { t: [ts1000, ts1430], o: [20, 20.5], h: [20.5, 20.6], l: [19.9, 20.4], c: [20.4, 20.5], v: [100000, 200000] };
+
+  const at1005 = sh.marketDataProvider.normalizeTradingViewBars('DEMO', raw, '15m', 'THOUSAND_VND', 'HOSE', 'VPS', new Date('2026-11-25T10:05:00+07:00').getTime());
+  assert.strictEqual(at1005.bars.length, 1); // Nến ATC 14:30 đã bị loại
+  assert.strictEqual(at1005.bars[0].final, false);
+
+  const at1015 = sh.marketDataProvider.normalizeTradingViewBars('DEMO', raw, '15m', 'THOUSAND_VND', 'HOSE', 'VPS', new Date('2026-11-25T10:15:01+07:00').getTime());
+  assert.strictEqual(at1015.bars[0].final, true);
+});
+
+test('V30-06', 'Fix P0-04 RS Date Alignment: Cổ phiếu và VNINDEX cùng giảm -3% hôm nay -> RS5/RS20 đồng bộ = 0% không lệch ngày', () => {
+  const sBars = makeDailyBars({ count: 30, startPrice: 20000, step: 0, startDate: '2026-09-01' });
+  const bBars = makeDailyBars({ count: 30, startPrice: 5000, step: 0, startDate: '2026-09-01' }).map(b => ({ ...b, open: 1200, high: 1210, low: 1190, close: 1200 }));
+  const asOf = new Date('2026-11-25T14:00:00+07:00');
+  const feat = sh.features.computeSymbolFeatures({
+    symbol: 'DEMO',
+    dailyBars: sBars,
+    benchmarkDailyBars: bBars,
+    vnindexLive: { index: 1200 * 0.97, changePct: -3.0 },
+    quote: { priceVnd: 20000 * 0.97, openVnd: 20000, highVnd: 20000, lowVnd: 19400, volumeShares: 1000000, changePct: -3.0 },
+    asOf,
+  });
+  assert.strictEqual(feat.rs5, 0);
+  assert.strictEqual(feat.rs20, 0);
+});
+
+test('V30-07', 'Fix P0-05 Strategy S02 Breakout: Vượt đỉnh nhưng RVOL yếu (0.5x) KHÔNG được CONFIRMED', () => {
+  const closed = makeDailyBars({ count: 30, startPrice: 20000, step: 10, volume: 1000000 });
+  const max15 = Math.max(...closed.slice(-15).map(b => b.high));
+  const setups = sh.strategies.evaluateStrategies({
+    symbol: 'DEMO',
+    feature: {
+      currentPrice: max15 + 200,
+      daily: {
+        closedBars: closed, ma20: 20100, ma50: 19500, ma20SlopePct: 0.4, atr14: 600, rvolPartial: 0.5,
+        currentBar: { open: max15, high: max15 + 250, low: max15 - 50, close: max15 + 200 },
+        currentMetrics: { clv: 0.85, upperWickRatio: 0.15, returnPct: 2.0 },
+      },
+      m15: { rvol15: 0.6 },
+    },
+    zones: { structure: 'HH_HL' },
+    supplyDemand: { state: 'DEMAND_CANDIDATE', cues: [] },
+    marketRegime: { regime: 'UPTREND_STRONG', liquidityLabel: 'NORMAL' },
+    sectorState: { state: 'LEADING' },
+    asOf: new Date('2026-11-25T14:00:00+07:00'),
+  });
+  assert.strictEqual(setups.some(s => s.strategyId === 'S02' && s.status === 'CONFIRMED'), false);
+});
+
+test('V30-08', 'Fix P1-06 Strategy S06 Spring: Uptrend Spring mở khóa CONFIRMED kể cả khi reversalLiveEnabled=false', () => {
+  const closed = makeDailyBars({ count: 30, startPrice: 20000, step: 50, volume: 1000000 });
+  const setups = sh.strategies.evaluateStrategies({
+    symbol: 'DEMO',
+    feature: {
+      currentPrice: 21500,
+      daily: {
+        closedBars: closed, ma20: 21000, ma50: 20200, ma20SlopePct: 0.5, atr14: 500, rsi14: 52,
+        currentBar: { open: 21200, high: 21600, low: 20600, close: 21500 },
+        currentMetrics: { clv: 0.90, lowerWickRatio: 0.60, returnPct: 1.2 },
+      },
+    },
+    zones: { structure: 'HH_HL', nearestSupport: { low: 20800, center: 21000, high: 21200 } },
+    supplyDemand: { state: 'DEMAND_CANDIDATE', cues: ['FAILED_BREAKDOWN_SPRING'] },
+    marketRegime: { regime: 'UPTREND_STRONG', liquidityLabel: 'NORMAL' },
+    asOf: new Date('2026-11-25T14:00:00+07:00'),
+  });
+  const s06 = setups.find(s => s.strategyId === 'S06');
+  assert(s06 && s06.status === 'CONFIRMED', 'Uptrend Spring phải CONFIRMED');
+});
+
+test('V30-09', 'Fix P1-06 SpecialWatch: Đáy 2 mất 6 phiên sau B2 vẫn chuyển thành công B2->B3->B4->B5_CONFIRMED (không bị timeout 3p)', () => {
+  const downBars = makeDailyBars({ count: 30, startPrice: 30000, step: -300, volume: 1000000 });
+  const baseFeat = (price, low, high, rvol = 0.65) => ({
+    symbol: 'BOT', currentPrice: price,
+    daily: {
+      closedCount: 30, closedBars: downBars, ema10: 20200, ma20: 22500, ma50: 25000, rsi14: 28, drawdown60D: -30, low20D: 18000, rvolPartial: rvol,
+      currentBar: { open: price - 100, high, low, close: price, volume: 700000 },
+      currentMetrics: { clv: 0.8, lowerWickRatio: 0.45, upperWickRatio: 0.1, range: high - low, returnPct: 2.0 },
+    },
+  });
+  const ep2 = sh.specialWatch.evaluateSpecialWatch({
+    symbol: 'BOT', feature: baseFeat(19500, 18000, 19800, 2.3), zones: { structure: 'LH_LL' },
+    supplyDemand: { state: 'ABSORPTION_WATCH', cues: ['SELLING_CLIMAX_CANDIDATE'] },
+    asOf: new Date('2026-11-12T14:00:00+07:00'),
+  });
+  assert.strictEqual(ep2.state, 'B2_CLIMAX_OR_SPRING');
+  assert(ep2.reclaimLevel <= 20500, `reclaimLevel phải thực tế, nhận ${ep2.reclaimLevel}`);
+
+  // 4 phiên sau (18/11): giữ trên đáy 18000 với vol cạn -> B3
+  const ep3 = sh.specialWatch.evaluateSpecialWatch({
+    symbol: 'BOT', feature: baseFeat(19200, 18400, 19400, 0.60), zones: { structure: 'LH_LL' },
+    supplyDemand: { state: 'BALANCED', cues: [] }, priorEpisode: ep2,
+    asOf: new Date('2026-11-18T14:00:00+07:00'),
+  });
+  assert.strictEqual(ep3.state, 'B3_STABILIZING');
+
+  // 5 phiên sau (19/11): vượt reclaimLevel -> B4
+  const ep4 = sh.specialWatch.evaluateSpecialWatch({
+    symbol: 'BOT', feature: baseFeat(ep2.reclaimLevel + 200, 19000, ep2.reclaimLevel + 300, 1.4), zones: { structure: 'TRANSITION' },
+    supplyDemand: { state: 'DEMAND_CANDIDATE', cues: ['SUCCESSFUL_SUPPLY_TEST'] }, priorEpisode: ep3,
+    asOf: new Date('2026-11-19T14:00:00+07:00'),
+  });
+  assert.strictEqual(ep4.state, 'B4_RECLAIM');
+
+  // 6 phiên sau (20/11): DEMAND_CONFIRMED -> B5_CONFIRMED!
+  const ep5 = sh.specialWatch.evaluateSpecialWatch({
+    symbol: 'BOT', feature: baseFeat(ep2.reclaimLevel + 500, 19600, ep2.reclaimLevel + 600, 1.6), zones: { structure: 'TRANSITION' },
+    supplyDemand: { state: 'DEMAND_CONFIRMED', cues: ['DEMAND_IMPULSE_15M'] }, priorEpisode: ep4,
+    asOf: new Date('2026-11-20T14:00:00+07:00'),
+  });
+  assert.strictEqual(ep5.state, 'B5_CONFIRMED');
+});
+
+test('V30-10', 'Smart Money Veto A12: Khối ngoại bán ròng 6 phiên liên tiếp tổng -150 tỷ -> Veto A12_FOREIGN_DUMP', () => {
+  const hist = [
+    { dateStr: '2026-11-16', netValVnd: -25e9 },
+    { dateStr: '2026-11-17', netValVnd: -30e9 },
+    { dateStr: '2026-11-18', netValVnd: -20e9 },
+    { dateStr: '2026-11-19', netValVnd: -35e9 },
+    { dateStr: '2026-11-20', netValVnd: -40e9 },
+  ];
+  const sm = sh.smartMoneyProvider.computeSmartMoneyProfile({
+    symbol: 'FPT', historyRows: hist,
+    quote: { foreignNetValueVnd: -30e9, matchedValueVnd: 400e9, changePct: -1.5 },
+  });
+  assert.strictEqual(sm.isForeignDumpVeto, true);
+  assert.strictEqual(sm.consecutiveForeignSellDays, 6);
+  const av = sh.avoidList.evaluateAvoidReasons({ symbol: 'FPT', feature: { currentPrice: 45000, daily: {} }, smartMoney: sm, dataStatus: 'VALID' });
+  assert.strictEqual(av.primaryCode, 'A12_FOREIGN_DUMP');
+});
+
+test('V30-11', 'Macro Bridge: US Big Tech giảm -2.5% -> gắn TECH_HEADWIND và hạ nhóm TECH phiên sáng xuống WATCH', () => {
+  const macro = sh.contextBridge.buildMacroContextFromReport({
+    indices: [{ symbol: '.SPX', changePct: -1.6 }, { symbol: '.IXIC', changePct: -2.4 }],
+    usBigTech: [{ symbol: 'NVDA', changePct: -3.2 }, { symbol: 'AAPL', changePct: -2.1 }, { symbol: 'GOOGL', changePct: -2.2 }],
+  });
+  assert(macro.flags.includes('MACRO_RISK_OFF'));
+  assert(macro.flags.includes('TECH_HEADWIND'));
+  const closed = makeDailyBars({ count: 30, startPrice: 40000, step: 100, volume: 1000000 });
+  const setups = sh.strategies.evaluateStrategies({
+    symbol: 'FPT', sectorCode: 'TECH',
+    feature: {
+      currentPrice: 43000,
+      daily: {
+        closedBars: closed, ma20: 42800, ma50: 41000, ma20SlopePct: 0.4, atr14: 800, rvolPartial: 1.5,
+        currentBar: { open: 42600, high: 43100, low: 42500, close: 43000 },
+        currentMetrics: { clv: 0.85, upperWickRatio: 0.1, returnPct: 1.5 },
+      },
+    },
+    zones: { structure: 'HH_HL', nearestSupport: { low: 42200, center: 42600, high: 43000 } },
+    supplyDemand: { state: 'DEMAND_CONFIRMED', cues: ['SUCCESSFUL_SUPPLY_TEST'] },
+    marketRegime: { regime: 'UPTREND_STRONG', liquidityLabel: 'NORMAL', macroContext: macro },
+    asOf: new Date('2026-11-25T10:15:00+07:00'),
+  });
+  assert(setups.every(s => s.status === 'WATCH'), 'Phiên sáng gặp TECH_HEADWIND phải hạ xuống WATCH');
+});
+
+test('V30-12', 'Fix P1-04 MarketRegime: vnindexLive lỗi lúc 09:30 -> liquidityRatio KHÔNG vọt 10x từ volume hôm qua', () => {
+  const vniBars = makeDailyBars({ count: 65, startPrice: 1200, step: 2, volume: 800000000 });
+  const feats = Array.from({ length: 100 }, (_, i) => ({
+    symbol: `M${i}`, currentPrice: 20000, changePct: 0.2, daily: { ma20: 19500, ma50: 19000 },
+  }));
+  const mr = sh.marketRegime.classifyMarketRegime({
+    vnindexBars: vniBars,
+    vnindexLive: null,
+    featureList: feats,
+    expectedUniverseCount: 100,
+    asOf: new Date('2026-11-25T09:30:00+07:00'),
+  });
+  assert.strictEqual(mr.liquidityRatio, null);
+  assert.strictEqual(mr.liquidityLabel, 'UNKNOWN');
+});
+
+test('V30-13', 'Fix P0-06 Tiered Sizing NAV 60tr: Risk 1% (600k) định cỡ được mã VN30 giá 60,000đ (>= 200 cp) thay vì NO_TRADE_SIZE', () => {
+  const bluechip = {
+    symbol: 'FPT', qualityTier: 'TIER_A', riskCluster: 'TECH_GROWTH', medianVol20: 3000000, score: 86,
+    tradePlan: { valid: true, entryWorst: 60000, stopVnd: 57700, netRiskPerShare: 2600, stressedLossPerShare: 8500 },
+  };
+  const alloc = sh.riskEngine.allocatePortfolioCandidates(
+    [bluechip],
+    { availableCashVnd: 60000000, positionLots: [], navPeakVnd: 60000000 },
+    new Map(),
+    { regime: 'UPTREND_STRONG', exposureCap: 1.0 }
+  );
+  assert.strictEqual(alloc.allocated[0].allocationStatus, 'APPROVED_BUY');
+  assert(alloc.allocated[0].recommendedQty >= 200, `Phải mua được >= 200 cp, nhận ${alloc.allocated[0].recommendedQty}`);
+});
+
+test('V30-14', 'Ledger V3.0: Chặn lô lẻ 150cp, reset weeklyStartNavVnd sang tuần mới, syncMarkPrices giúp nâng Trailing Stop thành công', () => {
+  const ledger = new sh.LedgerService(null, 60000000);
+  const odd = ledger.recordBuyFill({ fillId: 'ODD1', symbol: 'VCB', qty: 150, priceVnd: 50000 });
+  assert.strictEqual(odd.ok, false);
+  assert.strictEqual(odd.reason, 'INVALID_LOT_SIZE_MUST_BE_MULTIPLE_OF_100');
+
+  const buy = ledger.recordBuyFill({
+    fillId: 'OK1', symbol: 'VCB', qty: 200, priceVnd: 50000, stopVnd: 48000,
+    buyTimestamp: new Date('2026-11-16T10:00:00+07:00'),
+  });
+  assert.strictEqual(buy.ok, true);
+  ledger.syncMarkPrices(new Map([['VCB', { priceVnd: 53000, quality: 'VALID' }]]));
+  const upStop = ledger.updateLotStop(buy.lot.lotId, 50500);
+  assert.strictEqual(upStop.ok, true);
+
+  // Reset weekly NAV khi sang tuần ISO tiếp theo
+  ledger.updateNavTracking(63000000, new Date('2026-11-23T14:00:00+07:00'));
+  assert.strictEqual(ledger.state.weeklyStartNavVnd, 63000000);
+});
+
+test('V30-15', 'Exit V3.0 Partial TP1: Vị thế 400 cp khả dụng đạt TP1 (+7%) -> đề xuất chốt 50% (200 cp) + nâng SL hòa vốn +0.8%', () => {
+  const lots = [{
+    lotId: 'TP1_LOT', symbol: 'HPG', exchange: 'HOSE', qty: 400, entryPriceVnd: 20000, stopVnd: 19200, tpRef1: 21400,
+    partialTp1Taken: false, buyDate: '2026-11-16', buyTimestamp: '2026-11-16T14:00:00+07:00', settleDate: '2026-11-18',
+  }];
+  const ex = sh.exitEngine.evaluateExitForSymbol({
+    symbol: 'HPG', lots,
+    quote: { priceVnd: 21500, lowVnd: 21000, quality: 'VALID' },
+    asOf: new Date('2026-11-20T14:00:00+07:00'),
+  });
+  assert.strictEqual(ex.action, 'PARTIAL_TP1');
+  assert.strictEqual(ex.partialSellQty, 200);
+  assert(ex.proposedTrailStopVnd >= 20150, `SL khóa lãi phải >= 20150, nhận ${ex.proposedTrailStopVnd}`);
+});
+
+test('V30-16', '09:30 Early-Session Guard & Compact Buy Alert: Trước 09:45 hạ BUY xuống WATCH; formatCompactBuyAlert gọn không dump AvoidList', () => {
+  const closed = makeDailyBars({ count: 30, startPrice: 20000, step: 100, volume: 1000000 });
+  const setups = sh.strategies.evaluateStrategies({
+    symbol: 'HPG', sectorCode: 'STEEL_MAT',
+    feature: {
+      currentPrice: 23000,
+      daily: {
+        closedBars: closed, ma20: 22800, ma50: 21000, ma20SlopePct: 0.5, atr14: 500, rvolPartial: 1.5,
+        currentBar: { open: 22700, high: 23100, low: 22600, close: 23000 },
+        currentMetrics: { clv: 0.85, upperWickRatio: 0.1, returnPct: 1.8 },
+      },
+    },
+    zones: { structure: 'HH_HL', nearestSupport: { low: 22400, center: 22700, high: 23000 } },
+    supplyDemand: { state: 'DEMAND_CONFIRMED', cues: ['SUCCESSFUL_SUPPLY_TEST'] },
+    marketRegime: { regime: 'UPTREND_STRONG', liquidityLabel: 'NORMAL' },
+    asOf: new Date('2026-11-25T09:30:00+07:00'),
+  });
+  assert(setups.every(s => s.status === 'WATCH' && s.reasonCodes.includes('EARLY_SESSION_NOISE_GUARD')));
+
+  const compactMsg = sh.notifierService.formatCompactBuyAlert([{
+    symbol: 'HPG', sector: 'Thép / Vật liệu', qualityTier: 'TIER_A', score: 85, criteriaPct: 90, confidence: 'HIGH',
+    recommendedQty: 300, estimatedCashRequiredVnd: 6900000, riskPctOfNav: 0.9, rvolD: 1.6,
+    reasonCodes: ['DAILY_HH_HL'], missingCriteria: [],
+    tradePlan: { entryZone: { min: 22800, max: 23100 }, stopVnd: 22100, stopDistancePct: 4.3, tpRef1: 25000, rrNet: 1.8 },
+  }], { marketRegime: { regime: 'UPTREND_STRONG', exposureCap: 1.0, vnindex: { index: 1280, changePct: 0.8 } } });
+  assert(compactMsg.includes('TÍN HIỆU MUA MỚI T+'));
+  assert(!compactMsg.includes('DANH SÁCH TRÁNH XA'));
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
-console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER: ${passed} PASSED | ${failed} FAILED`);
+console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V3.0: ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 if (failed > 0) process.exit(1);

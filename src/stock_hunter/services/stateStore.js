@@ -1,7 +1,7 @@
 /**
- * AI STOCK HUNTER - Persistent State & Audit Store
+ * AI STOCK HUNTER V3.0 - Persistent State & Audit Store
  * Lưu trữ trạng thái Regime (hysteresis), Special Watch Episodes (B0-B7),
- * Notification Dedupe Outbox và Audit Log quyết định tại data/sh_state.json.
+ * Supply-Demand state (Fix P1-07), Notification Dedupe Outbox và Audit Log tại data/sh_state.json.
  */
 
 const fs = require('fs');
@@ -12,13 +12,13 @@ const STATE_FILE = path.join(DATA_DIR, 'sh_state.json');
 
 function createDefaultState() {
   return {
-    schemaVersion: '2.0',
+    schemaVersion: '3.0',
     updatedAt: null,
     marketRegime: null,
     specialWatchBySymbol: {},
     supplyDemandBySymbol: {},
-    sentOutbox: {}, // { dedupeKey: timestampMs }
-    recentDecisions: [], // Tối đa 50 bản ghi audit gần nhất
+    sentOutbox: {},
+    recentDecisions: [],
   };
 }
 
@@ -46,7 +46,9 @@ class StateStore {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       this.state.updatedAt = new Date().toISOString();
-      fs.writeFileSync(this.filePath, JSON.stringify(this.state, null, 2), 'utf8');
+      const tmp = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), 'utf8');
+      fs.renameSync(tmp, this.filePath);
     } catch (e) {
       console.error('⚠️ StateStore.save error:', e.message);
     }
@@ -61,6 +63,9 @@ class StateStore {
     if (pipelineResult.nextStateUpdates) {
       this.state.marketRegime = pipelineResult.nextStateUpdates.marketRegime;
       this.state.specialWatchBySymbol = pipelineResult.nextStateUpdates.specialWatchBySymbol;
+      if (pipelineResult.nextStateUpdates.supplyDemandBySymbol) {
+        this.state.supplyDemandBySymbol = pipelineResult.nextStateUpdates.supplyDemandBySymbol;
+      }
     }
 
     const auditEntry = {
@@ -87,7 +92,6 @@ class StateStore {
 
   markSent(dedupeKey, nowMs = Date.now()) {
     this.state.sentOutbox[dedupeKey] = nowMs;
-    // Dọn outbox cũ quá 3 ngày
     const cutoff = nowMs - 3 * 86400 * 1000;
     for (const [k, ts] of Object.entries(this.state.sentOutbox)) {
       if (ts < cutoff) delete this.state.sentOutbox[k];

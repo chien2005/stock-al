@@ -1,9 +1,10 @@
 /**
- * AI STOCK HUNTER - Universe & Quality Gate Engine
+ * AI STOCK HUNTER V3.0 - Universe & 2-Tier Quality Gate Engine
  * Áp dụng Hard Gates U01-U08 để tách rạch ròi:
- * - Eligible Core Universe (đủ điều kiện quét tìm cơ hội MUA)
- * - Rejected / Blocked symbols (ghi rõ reason codes A02/A08/A11...)
- * Lưu ý: Vị thế đang nắm giữ luôn được Exit Guardian theo dõi độc lập dù bị loại khỏi Universe!
+ * - QUALITY_TIER_A (Verified Fundamental): Đã thẩm định BCTC trong qualityProfiles (score >= 65)
+ * - QUALITY_TIER_B (Auto-Screened Liquid): HOSE/HNX, ACTIVE, thanh khoản >= 25 tỷ/phiên, giá >= 10k, >= 120 nến D
+ *   -> Mở khóa BUY khi `requireVerifiedQualityProfile === false` (fix lỗi P0-01 khóa 93/131 mã!)
+ * - QUALITY_FAIL / UNKNOWN: Bị chặn mua và ghi rõ reason codes
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
@@ -27,7 +28,7 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
   const exchange = (realtimeQuote?.exchange || instrument.exchange || 'HOSE').toUpperCase();
   const status = (metadataOverride.status || 'ACTIVE').toUpperCase();
 
-  // U01: Exchange support (HOSE / HNX mặc định; UPCoM tách riêng chính sách)
+  // U01: Exchange support (HOSE / HNX mặc định; UPCoM tách riêng trackOnly)
   if (!cfg.supportedExchanges.includes(exchange)) {
     failReasons.push(`U01_UNSUPPORTED_EXCHANGE_${exchange}`);
   }
@@ -51,7 +52,7 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     failReasons.push(`U04_LOW_LIQUIDITY_${Math.round(medianValue20 / 1e9)}B`);
   }
 
-  // U05: Giá tối thiểu & vốn hóa (nếu có dữ liệu vốn hóa)
+  // U05: Giá tối thiểu & vốn hóa
   const latestPrice = realtimeQuote?.priceVnd || (validBars.length > 0 ? validBars[validBars.length - 1].close : 0);
   if (latestPrice > 0 && latestPrice < cfg.minPriceVnd) {
     failReasons.push(`U05_PENNY_PRICE_${latestPrice}`);
@@ -60,24 +61,46 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     failReasons.push('U05_LOW_MARKET_CAP');
   }
 
-  // U06 / U07: Material risk event & Quality score (nếu có fundamental feed)
+  // U06 / U07: Material risk event & 2-Tier Quality Classification
   if (metadataOverride.materialEventBlock === true) {
     failReasons.push('U07_MATERIAL_EVENT_BLOCK');
   }
+
   let qualityState = 'UNKNOWN';
+  let qualityTier = 'UNVERIFIED';
+
   if (Number.isFinite(metadataOverride.qualityScore) && Number.isFinite(metadataOverride.qualityCoverage)) {
     if (metadataOverride.qualityCoverage < cfg.minQualityCoverage) {
       qualityState = 'QUALITY_COVERAGE_LOW';
+      qualityTier = 'FAIL';
       failReasons.push('U06_QUALITY_COVERAGE_LOW');
     } else if (metadataOverride.qualityScore < cfg.minQualityScore) {
       qualityState = 'QUALITY_FAIL';
+      qualityTier = 'FAIL';
       failReasons.push('U06_QUALITY_SCORE_LOW');
     } else {
-      qualityState = 'QUALITY_PASS';
+      qualityState = 'QUALITY_TIER_A';
+      qualityTier = 'TIER_A';
+    }
+  } else {
+    // V3.0 Tier B Auto-Screened Liquid: Mở khóa các mã Midcap/Leader thanh khoản tốt khi không yêu cầu BCTC thủ công
+    const passesTierB =
+      cfg.supportedExchanges.includes(exchange) &&
+      status === 'ACTIVE' &&
+      validBars.length >= (cfg.tierBMinDailyBars || 120) &&
+      medianValue20 >= (cfg.tierBMinMedianValue20dVnd || 25_000_000_000) &&
+      latestPrice >= (cfg.tierBMinPriceVnd || 10000);
+
+    if (passesTierB) {
+      qualityState = 'QUALITY_TIER_B';
+      qualityTier = 'TIER_B';
+    } else if (cfg.requireVerifiedQualityProfile) {
+      qualityState = 'UNKNOWN';
+      qualityTier = 'UNVERIFIED';
     }
   }
 
-  // U08: Spread quá rộng hoặc sàn mất thanh khoản tại thời điểm xét
+  // U08: Spread quá rộng hoặc sàn mất thanh khoản
   if (realtimeQuote) {
     if (realtimeQuote.isLimitDownLocked) {
       failReasons.push('U08_LIMIT_DOWN_LOCKED');
@@ -87,17 +110,23 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     }
   }
 
+  const qualityPermitted = cfg.requireVerifiedQualityProfile
+    ? qualityState === 'QUALITY_TIER_A'
+    : (qualityState === 'QUALITY_TIER_A' || qualityState === 'QUALITY_TIER_B');
+
   return {
     symbol: instrument.symbol,
     sector: instrument.sector,
     sectorCode: instrument.sectorCode,
     exchange,
+    trackOnly: Boolean(instrument.trackOnly || !cfg.supportedExchanges.includes(exchange)),
     riskCluster: instrument.riskCluster,
-    eligibleForBuy: failReasons.length === 0,
+    eligibleForBuy: failReasons.length === 0 && qualityPermitted,
     failReasons,
     medianValue20Bil: parseFloat((medianValue20 / 1e9).toFixed(2)),
     historyBarsCount: validBars.length,
     qualityState,
+    qualityTier,
   };
 }
 
@@ -107,6 +136,7 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
 function buildActiveUniverse(dailyBarsBySymbol = {}, quotesBySymbol = new Map(), metadataBySymbol = {}) {
   const eligible = [];
   const rejected = [];
+  let tradeableSeedCount = 0;
 
   for (const inst of SEED_INSTRUMENTS) {
     const bars = dailyBarsBySymbol[inst.symbol] || [];
@@ -117,6 +147,7 @@ function buildActiveUniverse(dailyBarsBySymbol = {}, quotesBySymbol = new Map(),
       ...(metadataBySymbol[inst.symbol] || {}),
     };
     const evalRes = evaluateInstrumentGates(inst, bars, quote, meta);
+    if (!evalRes.trackOnly) tradeableSeedCount++;
     if (evalRes.eligibleForBuy) {
       eligible.push(evalRes);
     } else {
@@ -127,8 +158,11 @@ function buildActiveUniverse(dailyBarsBySymbol = {}, quotesBySymbol = new Map(),
   return {
     universeVersion: STOCK_HUNTER_CONFIG.universe.version,
     totalSeed: SEED_INSTRUMENTS.length,
+    tradeableSeedCount,
     eligibleCount: eligible.length,
     rejectedCount: rejected.length,
+    tierACount: eligible.filter(e => e.qualityTier === 'TIER_A').length,
+    tierBCount: eligible.filter(e => e.qualityTier === 'TIER_B').length,
     eligible,
     rejected,
     eligibleMap: new Map(eligible.map(e => [e.symbol, e])),

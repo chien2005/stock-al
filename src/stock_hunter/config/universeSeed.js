@@ -142,11 +142,13 @@ function buildSeedInstruments() {
   const map = new Map();
   for (const group of SEED_GROUPS) {
     for (const symbol of group.symbols) {
+      const exchange = EXCHANGE_OVERRIDES[symbol] || group.exchangeDefault;
       map.set(symbol, {
         symbol,
         sector: group.sector,
         sectorCode: group.sectorCode,
-        exchange: EXCHANGE_OVERRIDES[symbol] || group.exchangeDefault,
+        exchange,
+        trackOnly: exchange === 'UPCOM', // V3.0: Tách riêng 6 mã UPCoM (chỉ theo dõi, không tính vào lỗi coverage HOSE/HNX)
         riskCluster: CLUSTER_OVERRIDES[symbol] || group.riskCluster,
         isSeed: true,
       });

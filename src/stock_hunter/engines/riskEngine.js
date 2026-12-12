@@ -1,10 +1,11 @@
 /**
- * AI STOCK HUNTER - Portfolio Risk & Sizing Engine (Vốn 60 triệu VND)
- * Tuân thủ Master Plan V2.0 Section 17:
- * - Joint allocation (phân bổ đồng thời cash, risk, stress, symbol cap, cluster cap, regime cap)
- * - Làm tròn xuống lô chẵn 100 cp; không đủ 100 cp -> NO_TRADE_SIZE (Tests R05, R06, R07)
- * - Kill switch drawdown >= 8%, daily guard >= 2%, weekly guard >= 4% (Test R10)
- * - Tính PnL ròng chuẩn xác sau phí mua/bán + thuế bán 0.1% (Test R12)
+ * AI STOCK HUNTER V3.0 - Portfolio Risk & Tiered Sizing Engine
+ * Nâng cấp V3.0 (Fix P0-06):
+ * - Tiered Risk Sizing theo quy mô vốn (NAV <= 100tr tối ưu cho lô 100 cp VN30: risk 1.0%, 3 vị thế, cap 40%)
+ * - Tier B symbol cap thận trọng hơn (25% NAV)
+ * - Hỗ trợ `ADVISORY_MIN_LOT_100` cho mã điểm >= 85 khi rủi ro 1 lô <= 1.25% NAV
+ * - Giảm 50% size khi Phái sinh VN30F phát cờ `DERIV_LEAD_DOWN_RISK`
+ * - Tính PnL ròng chuẩn xác sau phí mua/bán + thuế bán 0.1%
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
@@ -43,10 +44,26 @@ function calculateNetPnL({
   };
 }
 
+function getEffectiveRiskLimits(navVnd, riskOverrides = {}) {
+  const cfg = STOCK_HUNTER_CONFIG.risk;
+  const isSmallAccount = navVnd <= (cfg.smallAccountNavThresholdVnd || 100_000_000);
+  return {
+    isSmallAccount,
+    riskPerTrade: riskOverrides.riskPerTrade ?? (isSmallAccount ? cfg.smallAccountRiskPerTrade : cfg.riskPerTrade),
+    reversalRiskPerTrade: riskOverrides.reversalRiskPerTrade ?? (isSmallAccount ? cfg.smallAccountReversalRiskPerTrade : cfg.reversalRiskPerTrade),
+    maxPositions: riskOverrides.maxPositions ?? (isSmallAccount ? cfg.smallAccountMaxPositions : cfg.maxPositions),
+    maxSymbolExposure: riskOverrides.maxSymbolExposure ?? (isSmallAccount ? cfg.smallAccountMaxSymbolExposure : cfg.maxSymbolExposure),
+    tierBMaxSymbolExposure: riskOverrides.tierBMaxSymbolExposure ?? cfg.tierBMaxSymbolExposure,
+    maxClusterExposure: riskOverrides.maxClusterExposure ?? cfg.maxClusterExposure,
+    maxPlannedOpenRisk: riskOverrides.maxPlannedOpenRisk ?? (isSmallAccount ? cfg.smallAccountMaxPlannedOpenRisk : cfg.maxPlannedOpenRisk),
+    maxStressedLoss: riskOverrides.maxStressedLoss ?? cfg.maxStressedLoss,
+  };
+}
+
 /**
  * Tính trạng thái rủi ro hiện tại của danh mục từ Ledger + Giá thị trường
  */
-function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), marketRegime = null) {
+function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), marketRegime = null, riskOverrides = {}) {
   const cfg = STOCK_HUNTER_CONFIG.risk;
   const openLots = (ledgerSnapshot?.positionLots || []).filter(l => l.qty > 0);
   const availableCashVnd = ledgerSnapshot?.availableCashVnd ?? cfg.initialNavVnd;
@@ -78,6 +95,7 @@ function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), m
   }
 
   const navVnd = Math.round(availableCashVnd + markedHoldingsVnd + pendingReceivableVnd - payableVnd);
+  const limits = getEffectiveRiskLimits(navVnd, riskOverrides);
   const navPeakVnd = Math.max(ledgerSnapshot?.navPeakVnd || cfg.initialNavVnd, navVnd);
   const drawdownPct = navPeakVnd > 0 ? (navPeakVnd - navVnd) / navPeakVnd : 0;
 
@@ -92,7 +110,8 @@ function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), m
   const drawdownReviewHit = drawdownPct >= cfg.drawdownReview;
 
   const regimeExposureCap = marketRegime?.exposureCap ?? 0;
-  const maxAllowedHoldingsVnd = navVnd * regimeExposureCap * (drawdownReviewHit ? 0.5 : 1.0);
+  const derivThrottle = marketRegime?.derivContext?.derivLeadDownRisk ? 0.5 : 1.0;
+  const maxAllowedHoldingsVnd = navVnd * regimeExposureCap * (drawdownReviewHit ? 0.5 : 1.0) * derivThrottle;
   const remainingRegimeExposureVnd = Math.max(0, maxAllowedHoldingsVnd - markedHoldingsVnd);
 
   const entryBlocked =
@@ -101,7 +120,7 @@ function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), m
     dailyGuardHit ||
     weeklyGuardHit ||
     regimeExposureCap <= 0 ||
-    activeSymbols.size >= cfg.maxPositions;
+    activeSymbols.size >= limits.maxPositions;
 
   const blockReasons = [];
   if (ledgerSnapshot?.ledgerStale) blockReasons.push('LEDGER_STALE');
@@ -109,12 +128,13 @@ function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), m
   if (dailyGuardHit) blockReasons.push(`DAILY_LOSS_GUARD_${(dailyLossPct * 100).toFixed(2)}%`);
   if (weeklyGuardHit) blockReasons.push(`WEEKLY_LOSS_GUARD_${(weeklyLossPct * 100).toFixed(2)}%`);
   if (regimeExposureCap <= 0) blockReasons.push(`REGIME_${marketRegime?.regime || 'UNKNOWN'}_NO_ENTRY`);
-  if (activeSymbols.size >= cfg.maxPositions) blockReasons.push(`MAX_POSITIONS_${cfg.maxPositions}`);
+  if (activeSymbols.size >= limits.maxPositions) blockReasons.push(`MAX_POSITIONS_${limits.maxPositions}`);
 
   return {
     navVnd,
     navPeakVnd,
     availableCashVnd,
+    pendingReceivableVnd,
     markedHoldingsVnd,
     plannedOpenRiskVnd,
     stressedOpenLossVnd,
@@ -123,29 +143,33 @@ function computePortfolioRiskState(ledgerSnapshot, quotesBySymbol = new Map(), m
     weeklyLossPct: parseFloat((weeklyLossPct * 100).toFixed(2)),
     killSwitchTriggered,
     drawdownReviewHit,
+    derivThrottleApplied: derivThrottle < 1.0,
+    effectiveLimits: limits,
     entryBlocked,
     blockReasons,
     activeSymbols,
     symbolExposureMap,
     clusterExposureMap,
     remainingRegimeExposureVnd,
-    remainingPlannedRiskVnd: Math.max(0, navVnd * cfg.maxPlannedOpenRisk - plannedOpenRiskVnd),
-    remainingStressBudgetVnd: Math.max(0, navVnd * cfg.maxStressedLoss - stressedOpenLossVnd),
+    remainingPlannedRiskVnd: Math.max(0, navVnd * limits.maxPlannedOpenRisk - plannedOpenRiskVnd),
+    remainingStressBudgetVnd: Math.max(0, navVnd * limits.maxStressedLoss - stressedOpenLossVnd),
   };
 }
 
 /**
  * Phân bổ size đồng thời cho danh sách ứng viên đã được sắp xếp theo ưu tiên (Joint Allocation)
  */
-function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesBySymbol = new Map(), marketRegime = null) {
+function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesBySymbol = new Map(), marketRegime = null, riskOverrides = {}) {
   const cfg = STOCK_HUNTER_CONFIG.risk;
-  const state = computePortfolioRiskState(ledgerSnapshot, quotesBySymbol, marketRegime);
+  const state = computePortfolioRiskState(ledgerSnapshot, quotesBySymbol, marketRegime, riskOverrides);
+  const limits = state.effectiveLimits;
+  const derivThrottle = state.derivThrottleApplied ? 0.5 : 1.0;
 
   let remCash = state.availableCashVnd;
   let remPlannedRisk = state.remainingPlannedRiskVnd;
   let remStressBudget = state.remainingStressBudgetVnd;
   let remRegimeExp = state.remainingRegimeExposureVnd;
-  let openPositionSlots = Math.max(0, cfg.maxPositions - state.activeSymbols.size);
+  let openPositionSlots = Math.max(0, limits.maxPositions - state.activeSymbols.size);
 
   const symExp = new Map(state.symbolExposureMap);
   const clusterExp = new Map(state.clusterExposureMap);
@@ -168,7 +192,6 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
       continue;
     }
 
-    // Không mở trùng mã đã đang giữ (MVP không DCA / nhồi thêm tùy tiện, Section 18.3)
     if (state.activeSymbols.has(cand.symbol)) {
       allocated.push({
         ...cand,
@@ -190,7 +213,8 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     }
 
     const cluster = cand.riskCluster || getInstrumentMeta(cand.symbol).riskCluster;
-    const riskPct = (cand.isReversal ? cfg.reversalRiskPerTrade : cfg.riskPerTrade) * (state.drawdownReviewHit ? 0.5 : 1.0);
+    const baseRiskPct = cand.isReversal ? limits.reversalRiskPerTrade : limits.riskPerTrade;
+    const riskPct = baseRiskPct * (state.drawdownReviewHit ? 0.5 : 1.0) * derivThrottle;
     const tradeRiskBudget = Math.min(state.navVnd * riskPct, remPlannedRisk);
 
     const qRisk = Math.floor(tradeRiskBudget / plan.netRiskPerShare);
@@ -198,24 +222,37 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     const worstEntryCashPerShare = plan.entryWorst * (1 + cfg.buyFeeRate);
     const qCash = Math.floor(remCash / worstEntryCashPerShare);
 
-    const symCapRem = Math.max(0, state.navVnd * cfg.maxSymbolExposure - (symExp.get(cand.symbol) || 0));
+    const symbolCapRate = cand.qualityTier === 'TIER_B'
+      ? Math.min(limits.maxSymbolExposure, limits.tierBMaxSymbolExposure)
+      : limits.maxSymbolExposure;
+    const symCapRem = Math.max(0, state.navVnd * symbolCapRate - (symExp.get(cand.symbol) || 0));
     const qSymbol = Math.floor(symCapRem / plan.entryWorst);
 
-    const clusterCapRem = Math.max(0, state.navVnd * cfg.maxClusterExposure - (clusterExp.get(cluster) || 0));
+    const clusterCapRem = Math.max(0, state.navVnd * limits.maxClusterExposure - (clusterExp.get(cluster) || 0));
     const qCluster = Math.floor(clusterCapRem / plan.entryWorst);
 
     const qRegime = Math.floor(remRegimeExp / plan.entryWorst);
 
-    // Thanh khoản: không vượt quá 2% khối lượng trung bình 20 phiên (tránh trượt giá)
     const medVol20 = cand.medianVol20 || 0;
     const qLiquidity = medVol20 > 0 ? Math.floor(medVol20 * 0.02) : Number.MAX_SAFE_INTEGER;
 
     const rawMin = Math.min(qRisk, qStress, qCash, qSymbol, qCluster, qRegime, qLiquidity);
-    const qFinal = Math.floor(Math.max(0, rawMin) / cfg.lotSize) * cfg.lotSize;
+    let qFinal = Math.floor(Math.max(0, rawMin) / cfg.lotSize) * cfg.lotSize;
+    let status = 'APPROVED_BUY';
+
+    // V3.0: Cho phép 1 lô tối thiểu (100 cp) cho kèo chất lượng cao (>= 85đ) nếu chỉ thiếu nhẹ qRisk nhưng rủi ro 1 lô <= 1.25% NAV
+    if (qFinal < cfg.lotSize && qRisk < cfg.lotSize && (cand.score || 0) >= 85) {
+      const nonRiskMin = Math.min(qStress, qCash, qSymbol, qCluster, qRegime, qLiquidity);
+      const oneLotRiskPct = (cfg.lotSize * plan.netRiskPerShare) / Math.max(1, state.navVnd);
+      if (nonRiskMin >= cfg.lotSize && oneLotRiskPct <= (cfg.advisoryMinLotMaxRiskPct || 0.0125)) {
+        qFinal = cfg.lotSize;
+        status = 'ADVISORY_MIN_LOT_100';
+      }
+    }
 
     if (qFinal < cfg.lotSize) {
       const capLimits = [];
-      if (qSymbol < cfg.lotSize) capLimits.push('SYMBOL_CAP_35%_EXCEEDED');
+      if (qSymbol < cfg.lotSize) capLimits.push(`SYMBOL_CAP_${Math.round(symbolCapRate * 100)}%_EXCEEDED`);
       if (qCluster < cfg.lotSize) capLimits.push('CLUSTER_CAP_40%_EXCEEDED');
       if (qCash < cfg.lotSize) capLimits.push('INSUFFICIENT_CASH');
       if (qRisk < cfg.lotSize) capLimits.push('INSUFFICIENT_RISK_BUDGET');
@@ -231,7 +268,6 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
       continue;
     }
 
-    // Reserve ngân sách đồng thời (Test R08, R09)
     const usedCash = Math.round(qFinal * worstEntryCashPerShare);
     const usedVal = qFinal * plan.entryWorst;
     remCash -= usedCash;
@@ -245,7 +281,7 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
 
     allocated.push({
       ...cand,
-      allocationStatus: 'APPROVED_BUY',
+      allocationStatus: status,
       recommendedQty: qFinal,
       estimatedCashRequiredVnd: usedCash,
       plannedRiskVnd: qFinal * plan.netRiskPerShare,
@@ -261,6 +297,7 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
 
 module.exports = {
   calculateNetPnL,
+  getEffectiveRiskLimits,
   computePortfolioRiskState,
   allocatePortfolioCandidates,
 };

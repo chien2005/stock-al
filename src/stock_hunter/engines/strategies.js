@@ -1,32 +1,32 @@
 /**
- * AI STOCK HUNTER - Strategy Library (S01 - S07)
- * Triển khai theo Master Plan V2.0 Section 12:
- * - S01: Trend Pullback / Test cung trong xu hướng tăng
- * - S02: Breakout có cầu xác nhận
- * - S03: Breakout Retest
- * - S04: Wide Range Rebound (biên dưới range rộng)
- * - S05: Confirmed Reversal (chỉ chạy khi Special Watch đạt B5_CONFIRMED)
- * - S06: Spring / Failed Breakdown Reclaim
- * - S07: Compression (nền hẹp - chỉ WATCH, không mua trước khi phá vỡ)
+ * AI STOCK HUNTER V3.0 - Strategy Library (S01 - S07)
+ * Nâng cấp V3.0:
+ * - Fix P0-05: S02 Breakout BẮT BUỘC xác nhận khối lượng (`volConfirmed`) mới được CONFIRMED
+ * - Fix P1-06: S06 Uptrend Spring (`!isBottomSpring`) mở khóa CONFIRMED, không bị khóa bởi `reversalLiveEnabled`
+ * - Bổ sung Early Session No-Chase Guard trước 09:45 (hạ xuống WATCH tránh bull trap đầu sáng)
+ * - Tích hợp Macro 08:00 Guard (`MACRO_RISK_OFF` khóa S02 sáng; `TECH_HEADWIND` hạ nhóm TECH phiên sáng)
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
-const { computeBarMetrics } = require('./features');
+const { toVnComponents, sessionAt } = require('../core/calendar');
 
 function evaluateStrategies({
   symbol,
+  sectorCode = null,
   feature,
   zones,
   supplyDemand,
   marketRegime,
   sectorState,
   specialWatchEpisode = null,
+  asOf = new Date(),
 }) {
   const candidates = [];
   if (!feature || !feature.daily || !zones || !supplyDemand || !marketRegime) {
     return candidates;
   }
 
+  const cfg = STOCK_HUNTER_CONFIG;
   const d = feature.daily;
   const price = feature.currentPrice;
   const curBar = d.currentBar;
@@ -38,6 +38,14 @@ function evaluateStrategies({
   const regime = marketRegime.regime;
   const liqLabel = marketRegime.liquidityLabel;
 
+  const vn = toVnComponents(asOf);
+  const currentSession = sessionAt(asOf, 'HOSE');
+  const isEarlyMorningNoise = currentSession === 'CONTINUOUS_AM' && vn.hhmm < (cfg.market.earlyNoChaseBeforeHhmm || 945);
+  const isMorningSession = currentSession === 'CONTINUOUS_AM' || currentSession === 'ATO';
+  const macroFlags = marketRegime.macroContext?.flags || [];
+  const isMacroRiskOff = macroFlags.includes('MACRO_RISK_OFF');
+  const isTechHeadwind = macroFlags.includes('TECH_HEADWIND') && sectorCode === 'TECH';
+
   const isUptrendDaily =
     zones.structure === 'HH_HL' &&
     ma20 && price >= ma20 * 0.985 &&
@@ -46,7 +54,6 @@ function evaluateStrategies({
   const isDowntrendDaily = zones.structure === 'LH_LL' || (ma20 && ma50 && price < ma20 && ma20 < ma50);
 
   // ── S01: TREND PULLBACK / TEST CUNG TRONG XU HƯỚNG TĂNG ──
-  // Test S02: Không bao giờ kích hoạt S01 nếu cổ phiếu đang LH_LL (chỉ vì giá chạm MA20)
   if (
     isUptrendDaily &&
     !isDowntrendDaily &&
@@ -87,13 +94,14 @@ function evaluateStrategies({
     }
   }
 
-  // ── S02: BREAKOUT CÓ CẦU XÁC NHẬN ──
+  // ── S02: BREAKOUT CÓ CẦU XÁC NHẬN (Fix P0-05: Bắt buộc volConfirmed cho CONFIRMED!) ──
   const priorHigh15 = d.closedBars.length >= 15
     ? Math.max(...d.closedBars.slice(-15).map(b => b.high))
     : d.high20D;
+  const isLeaderInWideRange = regime === 'RANGE_WIDE' && (feature.rs20 ?? 0) >= 3.0 && ma20 && ma50 && price > ma20 && ma20 >= ma50;
   if (
     priorHigh15 &&
-    ['UPTREND_STRONG', 'UPTREND_WEAK', 'RECOVERY'].includes(regime) &&
+    (['UPTREND_STRONG', 'UPTREND_WEAK', 'RECOVERY'].includes(regime) || isLeaderInWideRange) &&
     sectorState?.state !== 'DISTRIBUTION_RISK' &&
     !isDowntrendDaily
   ) {
@@ -101,10 +109,10 @@ function evaluateStrategies({
     const goodClose = (curM?.clv ?? 0) >= 0.68 && (curM?.upperWickRatio ?? 1) <= 0.32;
     const acceptableClose = (curM?.clv ?? 0) >= 0.55 && (curM?.upperWickRatio ?? 1) <= 0.40;
     const volConfirmed = (d.rvolPartial ?? 0) >= 1.4 || (feature.m15?.rvol15 ?? 0) >= 1.5;
-    const tooFarFromBase = (price - priorHigh15) > atrD * STOCK_HUNTER_CONFIG.strategies.maxEntryChaseAtr;
+    const volModerate = (d.rvolPartial ?? 0) >= 1.15 || (feature.m15?.rvol15 ?? 0) >= 1.25;
+    const tooFarFromBase = (price - priorHigh15) > atrD * cfg.strategies.maxEntryChaseAtr;
 
-    if (brokeOut && ((goodClose && volConfirmed) || (acceptableClose && (goodClose || volConfirmed)))) {
-      // Test S04: Thanh khoản thị trường LOW/DRY hoặc UPTREND_WEAK -> Không blanket mua vượt đỉnh, chuyển WATCH_RETEST
+    if (brokeOut && volConfirmed && acceptableClose) {
       if (liqLabel === 'LOW' || liqLabel === 'DRY' || regime === 'UPTREND_WEAK') {
         candidates.push({
           strategyId: 'S02',
@@ -114,8 +122,16 @@ function evaluateStrategies({
           invalidationLevel: priorHigh15 * 0.97,
           reasonCodes: ['BREAKOUT_WEAK_LIQ_WAIT_RETEST'],
         });
+      } else if (isMacroRiskOff && isMorningSession) {
+        candidates.push({
+          strategyId: 'S02',
+          name: 'Breakout (Thận trọng Macro Risk-Off sáng)',
+          status: 'WATCH',
+          triggerLevel: priorHigh15,
+          invalidationLevel: priorHigh15 * 0.97,
+          reasonCodes: ['MACRO_RISK_OFF_MORNING_GUARD'],
+        });
       } else if (tooFarFromBase) {
-        // Test S03: Đuổi quá xa nền -> WATCH / NO CHASE
         candidates.push({
           strategyId: 'S02',
           name: 'Breakout (Đã chạy xa nền - Không đuổi)',
@@ -124,21 +140,39 @@ function evaluateStrategies({
           invalidationLevel: priorHigh15 * 0.97,
           reasonCodes: ['BREAKOUT_OVEREXTENDED_NO_CHASE'],
         });
-      } else {
+      } else if (goodClose) {
         candidates.push({
           strategyId: 'S02',
           name: 'Breakout Xác Nhận Cầu',
           status: 'CONFIRMED',
           triggerLevel: priorHigh15,
-          invalidationLevel: Math.max(priorHigh15 - atrD * 0.6, curBar?.low || priorHigh15 * 0.97),
+          invalidationLevel: Math.min(priorHigh15 - atrD * 0.6, curBar?.low || priorHigh15 * 0.97),
           reasonCodes: ['BREAK_15D_HIGH', 'CLV_STRONG', 'RVOL_CONFIRMED'],
         });
+      } else {
+        candidates.push({
+          strategyId: 'S02',
+          name: 'Breakout (Chờ đóng nến khỏe hơn)',
+          status: 'WATCH',
+          triggerLevel: priorHigh15,
+          invalidationLevel: priorHigh15 * 0.97,
+          reasonCodes: ['BREAK_15D_HIGH', 'RVOL_CONFIRMED'],
+        });
       }
+    } else if (brokeOut && goodClose && volModerate && !volConfirmed) {
+      // Vượt đỉnh nhưng chưa đủ volume xác nhận -> CHỈ đưa vào WATCH, cấm CONFIRMED
+      candidates.push({
+        strategyId: 'S02',
+        name: 'Breakout (Thiếu Volume xác nhận)',
+        status: 'WATCH',
+        triggerLevel: priorHigh15,
+        invalidationLevel: priorHigh15 * 0.97,
+        reasonCodes: ['BREAK_15D_HIGH', 'WAIT_VOLUME_CONFIRM'],
+      });
     }
   }
 
   // ── S03: BREAKOUT RETEST ──
-  // Đã vượt đỉnh 15 phiên trong 1-5 phiên gần đây, nay quay lại test đỉnh cũ không gãy và có cầu bật
   if (d.closedBars.length >= 20 && !isDowntrendDaily && ['UPTREND_STRONG', 'UPTREND_WEAK', 'RECOVERY', 'RANGE_WIDE'].includes(regime)) {
     const baseWindow = d.closedBars.slice(-20, -5);
     const recent5 = d.closedBars.slice(-5);
@@ -165,11 +199,13 @@ function evaluateStrategies({
     }
   }
 
-  // ── S04: WIDE RANGE REBOUND (MUA BIÊN DƯỚI) ──
+  // ── S04: WIDE RANGE REBOUND (MUA BIÊN DƯỚI — chỉ chọn mã giữ RS dương & trên hỗ trợ) ──
   if (
     ['RANGE_WIDE', 'UPTREND_WEAK', 'UPTREND_STRONG'].includes(regime) &&
     (zones.structure === 'RANGE' || zones.structure === 'TRANSITION') &&
-    zones.nearestSupport && zones.nearestResistance
+    zones.nearestSupport && zones.nearestResistance &&
+    (feature.rs20 === null || feature.rs20 >= 0) &&
+    (!ma50 || price >= ma50 * 0.98)
   ) {
     const rangeLow = zones.nearestSupport.center;
     const rangeHigh = zones.nearestResistance.center;
@@ -200,7 +236,7 @@ function evaluateStrategies({
     candidates.push({
       strategyId: 'S05',
       name: 'Confirmed Reversal (Đáy 2 B5)',
-      status: STOCK_HUNTER_CONFIG.strategies.reversalLiveEnabled ? 'CONFIRMED' : 'RESEARCH_ONLY',
+      status: cfg.strategies.reversalLiveEnabled ? 'CONFIRMED' : 'RESEARCH_ONLY',
       isReversal: true,
       triggerLevel: specialWatchEpisode.reclaimLevel || price,
       invalidationLevel: specialWatchEpisode.climaxLow || (price * 0.96),
@@ -208,7 +244,7 @@ function evaluateStrategies({
     });
   }
 
-  // ── S06: SPRING / FAILED BREAKDOWN RECLAIM ──
+  // ── S06: SPRING / FAILED BREAKDOWN RECLAIM (Fix P1-06: Mở khóa Uptrend Spring!) ──
   if (
     cues.includes('FAILED_BREAKDOWN_SPRING') &&
     zones.nearestSupport &&
@@ -219,10 +255,14 @@ function evaluateStrategies({
     const isBottomSpring = isDowntrendDaily || (d.rsi14 !== null && d.rsi14 <= 38);
     const allowed = !isBottomSpring || specialWatchEpisode?.state === 'B5_CONFIRMED';
     if (allowed) {
+      // Uptrend Shakeout Spring (!isBottomSpring) được CONFIRMED luôn; Bottom Spring mới cần reversalLiveEnabled
+      const s06Status = isBottomSpring
+        ? (cfg.strategies.reversalLiveEnabled ? 'CONFIRMED' : 'RESEARCH_ONLY')
+        : 'CONFIRMED';
       candidates.push({
         strategyId: 'S06',
-        name: 'Spring Reclaim (Rũ Nền Thành Công)',
-        status: !STOCK_HUNTER_CONFIG.strategies.reversalLiveEnabled ? 'RESEARCH_ONLY' : 'CONFIRMED',
+        name: isBottomSpring ? 'Spring Reclaim (Đáy)' : 'Spring Reclaim (Rũ Nền Uptrend)',
+        status: s06Status,
         isReversal: isBottomSpring,
         triggerLevel: zones.nearestSupport.low,
         invalidationLevel: curBar?.low || zones.nearestSupport.low * 0.97,
@@ -245,6 +285,17 @@ function evaluateStrategies({
         invalidationLevel: Math.min(...last5.map(b => b.low)),
         reasonCodes: ['VOLATILITY_COMPRESSION', 'LOW_VOLUME_BASE'],
       });
+    }
+  }
+
+  // ── V3.0 GUARDS: 09:30 Early-Session No-Chase & US Big Tech Headwind trên nhóm TECH buổi sáng ──
+  for (const c of candidates) {
+    if (c.status === 'CONFIRMED' && isEarlyMorningNoise) {
+      c.status = 'WATCH';
+      c.reasonCodes = [...(c.reasonCodes || []), 'EARLY_SESSION_NOISE_GUARD'];
+    } else if (c.status === 'CONFIRMED' && isTechHeadwind && isMorningSession) {
+      c.status = 'WATCH';
+      c.reasonCodes = [...(c.reasonCodes || []), 'US_BIG_TECH_HEADWIND'];
     }
   }
 

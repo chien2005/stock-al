@@ -17,6 +17,7 @@ const axios = require('axios');
 let _lastGoodIndices = null;
 let _lastGoodETFs = null;
 let _lastGoodCurrencies = null;
+let _lastGoodUsBigTech = null;
 
 /**
  * Retry wrapper cho Yahoo Finance calls
@@ -58,6 +59,20 @@ const GLOBAL_INDICES = [
   { symbol: '.SETI',     name: 'SET Index',       region: '🇹🇭 Thái Lan',  sector: 'Tổng hợp' },
   { symbol: '.STOXX50E', name: 'Euro Stoxx 50',  region: '🇪🇺 Châu Âu',  sector: 'Tổng hợp' },
   { symbol: '.FTSE',     name: 'FTSE 100',       region: '🇬🇧 Anh',      sector: 'Tổng hợp' },
+];
+
+/**
+ * Cổ phiếu công nghệ lớn hàng đầu Mỹ (Magnificent 7)
+ * Dùng để quan sát tâm lý nhóm công nghệ & tín hiệu điều chỉnh ngắn hạn cho nhóm CNTT/TTCK VN
+ */
+const US_BIG_TECH_STOCKS = [
+  { symbol: 'NVDA',  name: 'Nvidia' },
+  { symbol: 'AAPL',  name: 'Apple' },
+  { symbol: 'MSFT',  name: 'Microsoft' },
+  { symbol: 'GOOGL', name: 'Google' },
+  { symbol: 'AMZN',  name: 'Amazon' },
+  { symbol: 'META',  name: 'Meta' },
+  { symbol: 'TSLA',  name: 'Tesla' },
 ];
 
 /**
@@ -527,6 +542,53 @@ async function fetchGlobalIndicesSimple() {
   return results;
 }
 
+async function fetchUsBigTechStocks() {
+  console.log('\n💻 Đang lấy dữ liệu nhóm Big Tech Mỹ...');
+  const results = [];
+  const symbols = US_BIG_TECH_STOCKS.map(s => s.symbol);
+
+  try {
+    const quotes = await withRetry(() => fetchCNBCQuotes(symbols), 3, 2000);
+    const quotesArray = Array.isArray(quotes) ? quotes : [quotes];
+
+    for (const stock of US_BIG_TECH_STOCKS) {
+      const quote = quotesArray.find(q => q && q.symbol === stock.symbol);
+      if (quote && quote.last !== undefined) {
+        const price = parseFloat(quote.last) || 0;
+        const change = parseFloat(quote.change) || 0;
+        const changePct = parseFloat(quote.change_pct) || 0;
+        results.push({
+          ...stock,
+          price,
+          change,
+          changePct: parseFloat(changePct.toFixed(2)),
+          marketState: quote.market_state || 'REGULAR',
+        });
+        const sign = changePct >= 0 ? '+' : '';
+        const icon = changePct > 0 ? '🟢' : changePct < 0 ? '🔴' : '🟡';
+        console.log(`   ${icon} ${stock.name} (${stock.symbol}): $${price.toLocaleString('en-US', { maximumFractionDigits: 2 })} (${sign}${changePct.toFixed(2)}%)`);
+      } else {
+        results.push({ ...stock, price: 0, change: 0, changePct: 0, error: true });
+        console.log(`   ⚠️  ${stock.name} (${stock.symbol}): Không lấy được dữ liệu`);
+      }
+    }
+  } catch (error) {
+    console.error('   ❌ Lỗi lấy Big Tech Mỹ từ CNBC:', error.message);
+  }
+
+  const successCount = results.filter(r => !r.error).length;
+  console.log(`   ✅ Lấy được ${successCount}/${US_BIG_TECH_STOCKS.length} mã Big Tech Mỹ`);
+
+  if (successCount > 0) {
+    _lastGoodUsBigTech = results;
+  } else if (_lastGoodUsBigTech) {
+    console.log('   💾 Dùng cache Big Tech Mỹ từ lần lấy trước');
+    return _lastGoodUsBigTech;
+  }
+
+  return results;
+}
+
 async function fetchGoldPrices() {
   console.log('\n🥇 Lấy giá vàng...');
   const result = { world: null, vietnam: null };
@@ -634,7 +696,7 @@ async function fetchGoldPrices() {
   return result;
 }
 
-function buildDailyGlobalSummaryMessage(indices, goldData, now) {
+function buildDailyGlobalSummaryMessage(indices, goldData, now, usBigTech = []) {
   let msg = `🌍 <b>BÁO CÁO TTCK QUỐC TẾ & GIÁ VÀNG</b>\n`;
   msg += `🕐 <i>${now}</i>\n`;
   msg += `━━━━━━━━━━━━━━━━━━━━━━\n\n`;
@@ -679,6 +741,34 @@ function buildDailyGlobalSummaryMessage(indices, goldData, now) {
     msg += ` | ${asiaIcon} <b>Châu Á TB:</b> ${asiaAvg >= 0 ? '+' : ''}${asiaAvg.toFixed(2)}%`;
   }
   msg += `\n`;
+
+  const validBigTech = Array.isArray(usBigTech) ? usBigTech.filter(s => !s.error) : [];
+  msg += `\n💻 <b>BIG TECH MỸ (CÔNG NGHỆ ĐẦU NGÀNH):</b>\n`;
+  if (validBigTech.length > 0) {
+    for (const st of validBigTech) {
+      const icon = st.changePct > 0 ? '🟢' : st.changePct < 0 ? '🔴' : '🟡';
+      const sign = st.changePct >= 0 ? '+' : '';
+      msg += `${icon} <b>${st.name} (${st.symbol})</b>: $${st.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${sign}${st.changePct.toFixed(2)}%)\n`;
+    }
+    const techAvg = validBigTech.reduce((sum, s) => sum + s.changePct, 0) / validBigTech.length;
+    const greenCount = validBigTech.filter(s => s.changePct > 0).length;
+    const redCount = validBigTech.filter(s => s.changePct < 0).length;
+    const techIcon = techAvg > 0 ? '🟢' : techAvg < 0 ? '🔴' : '🟡';
+    let vnTechCue = 'Phân hóa → CP công nghệ & VN đi theo dòng tiền riêng';
+    if (techAvg >= 1.5) {
+      vnTechCue = 'Tăng mạnh → Hỗ trợ tích cực nhóm CNTT (FPT, CMG...) & tâm lý ngắn hạn CP VN';
+    } else if (techAvg >= 0.3) {
+      vnTechCue = 'Tích cực → Nhóm công nghệ & CP VN thiên hướng giữ nhịp/tăng nhẹ';
+    } else if (techAvg <= -1.5) {
+      vnTechCue = 'Giảm mạnh → Cảnh báo áp lực điều chỉnh ngắn hạn lên nhóm CNTT (FPT, CMG...) & CP VN';
+    } else if (techAvg <= -0.3) {
+      vnTechCue = 'Suy yếu nhẹ → Nhóm công nghệ & CP VN dễ rung lắc/điều chỉnh ngắn hạn';
+    }
+    msg += `${techIcon} <b>Big Tech TB:</b> ${techAvg >= 0 ? '+' : ''}${techAvg.toFixed(2)}% (${greenCount} tăng / ${redCount} giảm)\n`;
+    msg += `↳ <i>Góc nhìn ngắn hạn: ${vnTechCue}</i>\n`;
+  } else {
+    msg += `⚠️ <i>Dữ liệu Big Tech Mỹ tạm thời không khả dụng.</i>\n`;
+  }
 
   msg += `\n━━━━━━━━━━━━━━━━━━━━━━\n`;
   msg += `🥇 <b>GIÁ VÀNG</b>\n\n`;
@@ -734,12 +824,23 @@ async function runDailyGlobalSummaryReport() {
   const { config } = require('./config');
   const { sendTelegramMessage } = require('./telegramService');
   const now = new Date().toLocaleString('vi-VN', { timeZone: config.timezone });
-  console.log('\n🌍 BÁO CÁO TTCK QUỐC TẾ + GIÁ VÀNG HÀNG NGÀY...');
+  console.log('\n🌍 BÁO CÁO TTCK QUỐC TẾ + BIG TECH MỸ + GIÁ VÀNG HÀNG NGÀY...');
   try {
-    const [indices, goldData] = await Promise.all([fetchGlobalIndicesSimple(), fetchGoldPrices()]);
-    const msg = buildDailyGlobalSummaryMessage(indices, goldData, now);
+    const [indices, usBigTech, goldData] = await Promise.all([
+      fetchGlobalIndicesSimple(),
+      fetchUsBigTechStocks(),
+      fetchGoldPrices(),
+    ]);
+    // V3.0: Lưu Macro + Big Tech Snapshot cho AI Stock Hunter cơ sở sử dụng trong phiên sáng
+    try {
+      const { buildMacroContextFromReport, saveMacroContext } = require('./stock_hunter/services/contextBridge');
+      saveMacroContext(buildMacroContextFromReport({ indices, usBigTech, goldData, asOf: new Date() }));
+    } catch (bridgeErr) {
+      console.warn('   ⚠️ Không lưu được macroContext bridge:', bridgeErr.message);
+    }
+    const msg = buildDailyGlobalSummaryMessage(indices, goldData, now, usBigTech);
     await sendTelegramMessage(msg);
-    console.log('   ✅ Đã gửi báo cáo TTCK quốc tế + giá vàng');
+    console.log('   ✅ Đã gửi báo cáo TTCK quốc tế + Big Tech Mỹ + giá vàng');
   } catch (error) {
     console.error('   ❌ Lỗi báo cáo TTCK quốc tế + vàng:', error.message);
   }
@@ -752,9 +853,11 @@ module.exports = {
   fetchCurrenciesAndCommodities,
   buildGlobalMarketTelegramMessage,
   fetchGlobalIndicesSimple,
+  fetchUsBigTechStocks,
   fetchGoldPrices,
   buildDailyGlobalSummaryMessage,
   runDailyGlobalSummaryReport,
   GLOBAL_INDICES,
+  US_BIG_TECH_STOCKS,
   SECTOR_ETFS,
 };

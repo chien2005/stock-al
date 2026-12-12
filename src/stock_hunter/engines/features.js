@@ -1,10 +1,13 @@
 /**
- * AI STOCK HUNTER - Multi-Timeframe Feature Engine
- * Tuân thủ nghiêm ngặt công thức Master Plan V2.0 Section 10.2:
+ * AI STOCK HUNTER V3.0 - Multi-Timeframe Feature Engine
  * - Zero divide-by-zero (flat bar -> null ratios, Test F01)
  * - Zero look-ahead (ATR_prior, RVOL baseline loại trừ bar hiện tại)
  * - No zero-fill when warmup insufficient (MA/RSI thiếu -> null, Test F04)
  * - Wilder smoothing cho ATR14 & RSI14 (flat series -> 50, Test F05)
+ * - V3.0:
+ *   + Căn chỉnh Relative Strength (RS5/RS20) theo đúng `dateStr` & gắn `vnindexLive` (Fix P0-04)
+ *   + Bổ sung `ema10` khung Ngày (hỗ trợ SpecialWatch reclaimLevel thực tế & Trailing)
+ *   + Truyền `m15.closedBars` đã lọc `final !== false` cho SupplyDemand
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
@@ -143,8 +146,34 @@ function computeWilderRSI(closes, period = 14) {
   return parseFloat((100 - (100 / (1 + rs))).toFixed(2));
 }
 
+function computeWilderRSISeries(closes, period = 14) {
+  if (!Array.isArray(closes) || closes.length < period + 1) return [];
+  const out = new Array(closes.length).fill(null);
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff > 0) gainSum += diff;
+    else if (diff < 0) lossSum -= diff;
+  }
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  const calc = (g, l) => (g === 0 && l === 0 ? 50 : l === 0 ? 100 : parseFloat((100 - 100 / (1 + g / l)).toFixed(2)));
+  out[period] = calc(avgGain, avgLoss);
+
+  for (let i = period + 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    const g = diff > 0 ? diff : 0;
+    const l = diff < 0 ? -diff : 0;
+    avgGain = ((avgGain * (period - 1)) + g) / period;
+    avgLoss = ((avgLoss * (period - 1)) + l) / period;
+    out[i] = calc(avgGain, avgLoss);
+  }
+  return out;
+}
+
 /**
- * V2.1: Tính RVOL15 BẮT BUỘC tối thiểu 15 phiên cùng khung giờ (không fallback sang khung giờ khác)
+ * V2.1/V3.0: Tính RVOL15 BẮT BUỘC tối thiểu 15 phiên cùng khung giờ
  */
 function computeRVOL15(bars15m, historySessions = 20, minSameSlot = STOCK_HUNTER_CONFIG.features.minSameSlot15mSessions || 15) {
   if (!Array.isArray(bars15m) || bars15m.length < minSameSlot) return null;
@@ -186,11 +215,39 @@ function computeDailyRVOL(closedDailyBars, currentDayVolume = null, timestamp = 
 }
 
 /**
- * Tính Relative Strength (RS) = Return cổ phiếu - Return Benchmark (điểm %)
+ * V3.0 (Fix P0-04): Tính Relative Strength (RS) căn chỉnh chính xác theo `dateStr` chung
+ * Tránh lệch ngày khi cổ phiếu dùng giá live hôm nay còn VNINDEX chưa có nến hôm nay hoặc mã bị tạm ngừng GD
  */
 function computeRelativeStrength(symbolDailyBars, benchmarkDailyBars, lookback = 20) {
   if (!Array.isArray(symbolDailyBars) || !Array.isArray(benchmarkDailyBars)) return null;
   if (symbolDailyBars.length <= lookback || benchmarkDailyBars.length <= lookback) return null;
+
+  const hasDates = Boolean(symbolDailyBars[symbolDailyBars.length - 1]?.dateStr && benchmarkDailyBars[benchmarkDailyBars.length - 1]?.dateStr);
+  if (hasDates) {
+    const benchByDate = new Map();
+    for (const b of benchmarkDailyBars) {
+      if (b?.dateStr && Number.isFinite(b.close) && b.close > 0) {
+        benchByDate.set(b.dateStr, b.close);
+      }
+    }
+    const aligned = [];
+    for (const s of symbolDailyBars) {
+      if (s?.dateStr && Number.isFinite(s.close) && s.close > 0 && benchByDate.has(s.dateStr)) {
+        aligned.push({ sClose: s.close, bClose: benchByDate.get(s.dateStr) });
+      }
+    }
+    if (aligned.length > lookback) {
+      const cur = aligned[aligned.length - 1];
+      const prev = aligned[aligned.length - 1 - lookback];
+      if (prev.sClose > 0 && prev.bClose > 0) {
+        const sRet = ((cur.sClose - prev.sClose) / prev.sClose) * 100;
+        const bRet = ((cur.bClose - prev.bClose) / prev.bClose) * 100;
+        return parseFloat((sRet - bRet).toFixed(2));
+      }
+    }
+  }
+
+  // Fallback theo chỉ số mảng khi dữ liệu mock không có dateStr
   const sCur = symbolDailyBars[symbolDailyBars.length - 1].close;
   const sPrev = symbolDailyBars[symbolDailyBars.length - 1 - lookback].close;
   const bCur = benchmarkDailyBars[benchmarkDailyBars.length - 1].close;
@@ -211,6 +268,7 @@ function computeSymbolFeatures({
   monthlyBars = [],
   bars15m = [],
   benchmarkDailyBars = [],
+  vnindexLive = null,
   quote = null,
   asOf = new Date(),
 }) {
@@ -223,17 +281,22 @@ function computeSymbolFeatures({
 
   const baseDaily = closedDaily.length >= 20 ? closedDaily : dailyBars;
   const closesD = baseDaily.map(b => b.close);
+  const ema10SeriesD = computeEMASeries(closesD, 10);
   const ma20SeriesD = computeSMASeries(closesD, 20);
   const ma50SeriesD = computeSMASeries(closesD, 50);
 
+  const ema10D = ema10SeriesD.length > 0 ? ema10SeriesD[ema10SeriesD.length - 1] : null;
   const ma20D = ma20SeriesD.length > 0 ? ma20SeriesD[ma20SeriesD.length - 1] : null;
   const ma50D = ma50SeriesD.length > 0 ? ma50SeriesD[ma50SeriesD.length - 1] : null;
   const ma20SlopeD = computeMASlopePct(ma20SeriesD, 5);
   const ma50SlopeD = computeMASlopePct(ma50SeriesD, 5);
   const atrResultD = computeWilderATR(baseDaily, cfg.atrPeriod);
-  const rsi14D = computeWilderRSI(closesD, cfg.rsiPeriod);
+  const rsiSeriesD = computeWilderRSISeries(closesD, cfg.rsiPeriod);
+  const rsi14D = rsiSeriesD.length > 0 ? rsiSeriesD[rsiSeriesD.length - 1] : computeWilderRSI(closesD, cfg.rsiPeriod);
+  const rsiMin5D = rsiSeriesD.length >= 6
+    ? Math.min(...rsiSeriesD.slice(-6, -1).filter(Number.isFinite))
+    : null;
 
-  // Xây dựng nến intraday tạm thời (current_partial) từ realtime quote nếu đang trong phiên
   let currentPrice = quote?.priceVnd || (dailyBars.length > 0 ? dailyBars[dailyBars.length - 1].close : null);
   let currentBarD = todayBarFromHistory;
   if (quote && quote.priceVnd > 0) {
@@ -245,6 +308,7 @@ function computeSymbolFeatures({
       low: quote.lowVnd || quote.priceVnd,
       close: quote.priceVnd,
       volume: quote.volumeShares || 0,
+      matchedValueVnd: quote.matchedValueVnd || Math.round(quote.priceVnd * (quote.volumeShares || 0)),
       final: false,
       provisional: true,
     };
@@ -254,16 +318,15 @@ function computeSymbolFeatures({
     : (baseDaily.length > 1 ? baseDaily[baseDaily.length - 2].close : null);
   const currentBarMetricsD = currentBarD ? computeBarMetrics(currentBarD, prevCloseD) : null;
 
-  // RVOL ngày dự phóng theo giờ
   const rvolDayPartial = quote
     ? computeDailyRVOL(closedDaily, quote.volumeShares, asOf, cfg.minRvolHistory)
     : computeDailyRVOL(closedDaily, null, asOf, cfg.minRvolHistory);
 
-  // Median Volume 20 phiên gần nhất
   const volHist20 = closedDaily.slice(-20).map(b => b.volume);
   const medianVol20D = volHist20.length >= cfg.minRvolHistory ? median(volHist20) : null;
+  const valHist20 = closedDaily.slice(-20).map(b => b.matchedValueVnd || (b.close * b.volume));
+  const medianVal20D = valHist20.length >= cfg.minRvolHistory ? median(valHist20) : null;
 
-  // Drawdown từ đỉnh 60 phiên đã đóng trước đó
   const prior60 = closedDaily.slice(-60);
   const high60D = prior60.length > 0 ? Math.max(...prior60.map(b => b.high)) : null;
   const low20D = closedDaily.slice(-20).length > 0 ? Math.min(...closedDaily.slice(-20).map(b => b.low)) : null;
@@ -288,7 +351,7 @@ function computeSymbolFeatures({
     ? (closesM[closesM.length - 1] > ma12M ? 'ABOVE_MA12M' : 'BELOW_MA12M')
     : 'UNKNOWN';
 
-  // Khung 15m (V2.1: chỉ dùng các nến đã đóng final !== false)
+  // Khung 15m (chỉ dùng các nến đã đóng final !== false)
   let m15 = null;
   const closedBars15m = Array.isArray(bars15m) ? bars15m.filter(b => b.final !== false) : [];
   if (closedBars15m.length >= 10) {
@@ -302,6 +365,7 @@ function computeSymbolFeatures({
     const rvol15 = computeRVOL15(closedBars15m, 20);
     m15 = {
       barsCount: closedBars15m.length,
+      closedBars: closedBars15m,
       lastBar: last15,
       metrics: metrics15,
       rvol15,
@@ -314,12 +378,18 @@ function computeSymbolFeatures({
     };
   }
 
-  // Relative Strength vs Benchmark
+  // V3.0 (Fix P0-04): Relative Strength vs Benchmark đồng bộ ngày + gắn vnindexLive
   const seriesForRS = currentPrice && closedDaily.length > 0
-    ? [...closedDaily, { close: currentPrice }]
+    ? [...closedDaily, { dateStr: vnNow.dateStr, close: currentPrice }]
     : closedDaily;
-  const rs5 = computeRelativeStrength(seriesForRS, benchmarkDailyBars, 5);
-  const rs20 = computeRelativeStrength(seriesForRS, benchmarkDailyBars, 20);
+  const closedBenchmark = benchmarkDailyBars.filter(b => !b.dateStr || b.dateStr < vnNow.dateStr);
+  const benchBase = closedBenchmark.length >= 20 ? closedBenchmark : benchmarkDailyBars;
+  const benchmarkForRS = vnindexLive?.index > 0 && benchBase.length > 0
+    ? [...benchBase, { dateStr: vnNow.dateStr, close: vnindexLive.index }]
+    : benchmarkDailyBars;
+
+  const rs5 = computeRelativeStrength(seriesForRS, benchmarkForRS, 5);
+  const rs20 = computeRelativeStrength(seriesForRS, benchmarkForRS, 20);
 
   return {
     symbol,
@@ -327,11 +397,13 @@ function computeSymbolFeatures({
     currentPrice,
     prevCloseD,
     changePct: quote?.changePct ?? currentBarMetricsD?.returnPct ?? 0,
+    matchedValueVnd: quote?.matchedValueVnd ?? currentBarD?.matchedValueVnd ?? 0,
     daily: {
       closedCount: closedDaily.length,
       closedBars: closedDaily,
       currentBar: currentBarD,
       currentMetrics: currentBarMetricsD,
+      ema10: ema10D ? Math.round(ema10D) : null,
       ma20: ma20D ? Math.round(ma20D) : null,
       ma50: ma50D ? Math.round(ma50D) : null,
       ma20SlopePct: ma20SlopeD !== null ? parseFloat(ma20SlopeD.toFixed(2)) : null,
@@ -339,8 +411,10 @@ function computeSymbolFeatures({
       atr14: atrResultD.atr ? Math.round(atrResultD.atr) : null,
       atr14Prior: atrResultD.atrPrior ? Math.round(atrResultD.atrPrior) : null,
       rsi14: rsi14D,
+      rsiMin5: Number.isFinite(rsiMin5D) ? rsiMin5D : null,
       rvolPartial: rvolDayPartial,
       medianVol20: medianVol20D,
+      medianVal20: medianVal20D,
       high60D,
       high20D,
       low20D,
@@ -378,6 +452,7 @@ module.exports = {
   computeMASlopePct,
   computeWilderATR,
   computeWilderRSI,
+  computeWilderRSISeries,
   computeRVOL15,
   computeDailyRVOL,
   computeRelativeStrength,

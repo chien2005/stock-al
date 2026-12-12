@@ -1,25 +1,28 @@
 /**
- * AI STOCK HUNTER - Sector Rotation & Relative Strength Engine
- * Tuân thủ Master Plan V2.0 Section 9:
+ * AI STOCK HUNTER V3.0 - Sector Rotation & Relative Strength Engine
  * - Equal-weight & median return theo ngành (tránh 1-2 mã trụ kéo lệch toàn ngành, Test M05)
- * - Gắn cờ `lowSample` với ngành <= 3 mã
- * - Phân loại: LEADING | IMPROVING | LAGGING | DISTRIBUTION_RISK | MIXED
+ * - V3.0 (Fix P1-08): Luôn tra metadata ngành từ SEED_MAP (không gom mã rejected thành nhóm rác 'OTHER')
+ * - Gắn cờ `lowSample` với ngành <= 3 mã, đếm riêng `eligibleCount`
  */
 
 const { median } = require('./features');
+const { SEED_MAP } = require('../config/universeSeed');
 
 function evaluateSectorRotation(featureList = [], universeMap = new Map(), supplyDemandMap = new Map()) {
   const buckets = new Map();
 
   for (const feat of featureList) {
     if (!feat || !Number.isFinite(feat.currentPrice)) continue;
-    const meta = universeMap.get(feat.symbol);
-    const sector = meta?.sector || 'Khác';
-    const sectorCode = meta?.sectorCode || 'OTHER';
+    const meta = SEED_MAP.get(feat.symbol) || universeMap.get(feat.symbol);
+    if (!meta) continue;
+    const sector = meta.sector || 'Khác';
+    const sectorCode = meta.sectorCode || 'OTHER';
     if (!buckets.has(sectorCode)) {
-      buckets.set(sectorCode, { sector, sectorCode, items: [] });
+      buckets.set(sectorCode, { sector, sectorCode, items: [], eligibleCount: 0 });
     }
-    buckets.get(sectorCode).items.push(feat);
+    const bucket = buckets.get(sectorCode);
+    bucket.items.push(feat);
+    if (universeMap.has(feat.symbol)) bucket.eligibleCount++;
   }
 
   const sectorStates = [];
@@ -73,7 +76,6 @@ function evaluateSectorRotation(featureList = [], universeMap = new Map(), suppl
       state = 'LAGGING';
     }
 
-    // Score ngành 0-100 (seed weights Section 9: 30% RS20, 20% RS5, 25% breadth, 15% demand, 10% stability)
     const rs20Score = Math.max(0, Math.min(30, 15 + avgRs20 * 1.5));
     const rs5Score = Math.max(0, Math.min(20, 10 + avgRs5 * 2.0));
     const breadthScore = Math.max(0, Math.min(25, (breadthMA20 / 100) * 25));
@@ -85,6 +87,7 @@ function evaluateSectorRotation(featureList = [], universeMap = new Map(), suppl
       sector: bucket.sector,
       sectorCode: bucket.sectorCode,
       symbolCount: count,
+      eligibleCount: bucket.eligibleCount,
       lowSample,
       concentrationRisk,
       avgRs20: parseFloat(avgRs20.toFixed(2)),

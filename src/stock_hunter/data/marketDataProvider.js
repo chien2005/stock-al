@@ -1,17 +1,20 @@
 /**
- * AI STOCK HUNTER - Market Data Provider & Validator
+ * AI STOCK HUNTER V3.0 - Market Data Provider & Validator
  * Chuẩn hóa hợp đồng dữ liệu:
  * - Giá cổ phiếu lưu nội bộ bằng VND/cổ phiếu (VPS source nghìn đồng -> * 1000 đúng 1 lần)
  * - Volume lưu bằng số cổ phiếu (VPS realtime `lot` -> * 10; TradingView history `v` đã là shares)
- * - Kiểm tra chặt OHLC (low <= min(O,C) <= max(O,C) <= high, volume >= 0), chống duplicate, stale
- * - Tự tổng hợp 1W / 1M từ 1D hợp lệ để tiết kiệm 66% request và đảm bảo point-in-time (asOf)
+ * - V3.0:
+ *   + In-memory singleton cache cho 1D (`_dailyCacheMemory`) — zero disk I/O trong Guardian 45s
+ *   + Lưu đĩa compact v3 (giảm ~75% dung lượng từ 25MB -> ~5MB) + atomic write, tương thích ngược bản cũ
+ *   + Fix `isFinalBar` 15m chuẩn open-timestamp TradingView (`asOfMs >= (tsSec + 900) * 1000`), loại bỏ ATO/ATC
+ *   + Incremental 15m in-memory cache (lần đầu 45 ngày, các lần sau chỉ fetch 2 ngày & merge)
  */
 
 const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
-const { toVnComponents, sessionAt, isContinuousSession } = require('../core/calendar');
+const { toVnComponents, getIsoWeekKey, sessionAt, isContinuousSession } = require('../core/calendar');
 
 const VPS_REALTIME_URL = 'https://bgapidatafeed.vps.com.vn/getliststockdata';
 const VPS_HISTORY_URL = 'https://histdatafeed.vps.com.vn/tradingview/history';
@@ -25,6 +28,10 @@ const HEADERS = {
 
 const DATA_DIR = path.join(__dirname, '..', '..', '..', 'data');
 const CACHE_D_FILE = path.join(DATA_DIR, 'sh_cache_d.json');
+
+// In-memory singleton caches (zero blocking fs.readFileSync during 45s Guardian!)
+let _dailyCacheMemory = null;
+const _m15CacheMemory = new Map(); // symbol -> { dateStr, updatedAtMs, bars }
 
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
@@ -59,14 +66,20 @@ function validateBar(bar) {
 
 /**
  * Chuẩn hóa danh sách nến TradingView (c, o, h, l, v, t) thành Bar Contract chuẩn
- * @param {string} symbol
- * @param {Object} rawTv - { t, o, h, l, c, v }
- * @param {'15m'|'1D'} timeframe
- * @param {'THOUSAND_VND'|'VND'|'POINTS'} priceUnit
- * @param {string} exchange
- * @param {string} source
+ * V3.0:
+ * - TradingView UDF trả `t[i]` là open timestamp của nến.
+ * - Nến 15m chỉ `final: true` khi `asOfMs >= (tsSec + 900) * 1000`.
+ * - Loại bỏ hoàn toàn nến ATO (`09:00` HOSE), nghỉ trưa (`11:30–12:59`) và ATC (`14:30`).
  */
-function normalizeTradingViewBars(symbol, rawTv, timeframe, priceUnit = 'THOUSAND_VND', exchange = 'HOSE', source = 'VPS') {
+function normalizeTradingViewBars(
+  symbol,
+  rawTv,
+  timeframe,
+  priceUnit = 'THOUSAND_VND',
+  exchange = 'HOSE',
+  source = 'VPS',
+  asOfMs = Date.now()
+) {
   if (!rawTv || !Array.isArray(rawTv.c) || !Array.isArray(rawTv.t) || rawTv.c.length === 0) {
     return { bars: [], rejected: 0 };
   }
@@ -88,21 +101,24 @@ function normalizeTradingViewBars(symbol, rawTv, timeframe, priceUnit = 'THOUSAN
     const low = rawTv.l && rawTv.l[i] != null ? Math.round(Number(rawTv.l[i]) * mult * 100) / 100 : Math.min(open, close);
     const volume = rawTv.v && rawTv.v[i] != null ? Math.round(Number(rawTv.v[i])) : 0;
 
-    const endMs = tsSec * 1000;
-    const vn = toVnComponents(new Date(endMs));
-    const session = timeframe === '15m' ? sessionAt(new Date(endMs), exchange) : 'DAILY_CLOSE';
+    const openMs = tsSec * 1000;
+    const vn = toVnComponents(new Date(openMs));
+    const session = timeframe === '15m' ? sessionAt(new Date(openMs), exchange) : 'DAILY_CLOSE';
 
-    // Với 15m: lọc bỏ nến nằm ngoài phiên khớp liên tục (tránh trộn ATO/ATC/nghỉ trưa vào feature 15m)
-    if (timeframe === '15m' && !isContinuousSession(session) && session !== 'CLOSED_HOLIDAY') {
-      // Cho phép giữ nến đóng cửa 11:30 hoặc 14:30 nếu timestamp đánh dấu end_at của nến cuối sáng/chiều
-      if (vn.hhmm !== 1130 && vn.hhmm !== 1430) {
+    // V3.0: Chỉ giữ nến 15m nằm trong phiên khớp lệnh liên tục (loại ATO 09:00 HOSE, nghỉ trưa, ATC 14:30)
+    if (timeframe === '15m') {
+      if (!isContinuousSession(session)) {
+        continue;
+      }
+      if (vn.hhmm >= 1430 || (vn.hhmm >= 1130 && vn.hhmm < 1300)) {
         continue;
       }
     }
 
-    // V2.1: Bộ lọc nến chưa đóng (nến 15m có timestamp thuộc khung 15p đang chạy chưa kết thúc)
-    const nowSec = Math.floor(Date.now() / 1000);
-    const isFinalBar = timeframe === '15m' ? (tsSec <= nowSec - 60 || (vn.minute % 15 === 0 && nowSec >= tsSec)) : true;
+    // V3.0: Nến 15m chỉ đóng (final = true) sau khi đủ 900 giây từ open timestamp
+    const isFinalBar = timeframe === '15m'
+      ? asOfMs >= (tsSec + 900) * 1000
+      : true;
 
     const bar = {
       symbol,
@@ -131,7 +147,6 @@ function normalizeTradingViewBars(symbol, rawTv, timeframe, priceUnit = 'THOUSAN
       continue;
     }
 
-    // Deduplicate theo timestamp (Test D03: không cộng trùng volume, giữ bản mới nhất)
     dedup.set(tsSec, bar);
   }
 
@@ -158,9 +173,6 @@ function parseBidAskSide(g1, g2, g3) {
 
 /**
  * Chuẩn hóa quote realtime VPS (Test D01, D12, D13)
- * - Giá * 1000 = VND (chính xác 1 lần)
- * - Lot * 10 = cổ phiếu
- * - changePct tự tính từ price & refPrice (fix bug mất dấu âm của VPS)
  */
 function normalizeVpsQuote(raw, receivedAt = new Date(), exchangeHint = 'HOSE') {
   if (!raw || !raw.sym) return null;
@@ -180,7 +192,6 @@ function normalizeVpsQuote(raw, receivedAt = new Date(), exchangeHint = 'HOSE') 
     ? parseFloat((((effectivePrice - refPriceVnd) / refPriceVnd) * 100).toFixed(2))
     : 0;
 
-  // Khối ngoại: nếu không có trường dữ liệu từ feed -> null (không tự gán 0 giả, Test D13)
   const hasForeignFields = raw.fBVol !== undefined && raw.fSVolume !== undefined;
   const foreignBuyShares = hasForeignFields ? parseInt(raw.fBVol || 0, 10) * 10 : null;
   const foreignSellShares = hasForeignFields ? parseInt(raw.fSVolume || 0, 10) * 10 : null;
@@ -233,8 +244,7 @@ function normalizeVpsQuote(raw, receivedAt = new Date(), exchangeHint = 'HOSE') 
 }
 
 /**
- * Tổng hợp nến Tuần (1W) hoặc Tháng (1M) từ nến Ngày (1D) point-in-time (Test T09)
- * Chỉ dùng các nến ngày đã có <= asOfDateStr. Nến tuần/tháng hiện tại chưa kết thúc gắn final: false.
+ * Tổng hợp nến Tuần (1W) hoặc Tháng (1M) từ nến Ngày (1D) point-in-time
  */
 function aggregateTimeframeBars(dailyBars, timeframe = '1W', asOfDateStr = null) {
   if (!Array.isArray(dailyBars) || dailyBars.length === 0) return [];
@@ -245,27 +255,19 @@ function aggregateTimeframeBars(dailyBars, timeframe = '1W', asOfDateStr = null)
 
   const groups = new Map();
   for (const bar of filtered) {
-    let key;
-    if (timeframe === '1M') {
-      key = bar.dateStr.slice(0, 7); // YYYY-MM
-    } else {
-      // ISO week key (Thứ 2 -> Chủ nhật)
-      const d = new Date(`${bar.dateStr}T12:00:00+07:00`);
-      const dayNum = (d.getUTCDay() + 6) % 7; // Mon=0..Sun=6
-      const thursday = new Date(d.getTime() + (3 - dayNum) * 86400000);
-      const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
-      const weekNo = Math.ceil((((thursday - yearStart) / 86400000) + 1) / 7);
-      key = `${thursday.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
-    }
+    const key = timeframe === '1M'
+      ? bar.dateStr.slice(0, 7)
+      : getIsoWeekKey(bar.dateStr);
 
-    if (!groups.has(key)) {
-      groups.set(key, []);
-    }
+    if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(bar);
   }
 
   const keys = Array.from(groups.keys()).sort();
   const lastKey = keys[keys.length - 1];
+  const asOfPeriodKey = asOfDateStr
+    ? (timeframe === '1M' ? asOfDateStr.slice(0, 7) : getIsoWeekKey(asOfDateStr))
+    : lastKey;
 
   return keys.map((key) => {
     const chunk = groups.get(key);
@@ -282,8 +284,8 @@ function aggregateTimeframeBars(dailyBars, timeframe = '1W', asOfDateStr = null)
       matchedValueVnd += b.matchedValueVnd || (b.close * b.volume);
     }
 
-    // Tuần/tháng cuối cùng đang chạy chỉ coi là provisional trừ khi đã qua ngày cuối tuần/tháng
-    const isCurrentPeriod = key === lastKey;
+    // Chỉ đánh dấu provisional nếu kỳ đang chạy trùng với kỳ của asOfDateStr
+    const isCurrentPeriod = key === asOfPeriodKey;
     return {
       symbol: first.symbol,
       exchange: first.exchange,
@@ -344,8 +346,8 @@ async function fetchRealtimeBatch(symbols, exchangeMap = {}) {
 /**
  * Fetch TradingView OHLCV history (VPS primary -> VNDirect fallback)
  */
-async function fetchTvHistory(symbol, resolution = 'D', lookbackDays = 140, priceUnit = 'THOUSAND_VND', exchange = 'HOSE') {
-  const toSec = Math.floor(Date.now() / 1000);
+async function fetchTvHistory(symbol, resolution = 'D', lookbackDays = 140, priceUnit = 'THOUSAND_VND', exchange = 'HOSE', asOfMs = Date.now()) {
+  const toSec = Math.floor(asOfMs / 1000);
   const fromSec = toSec - lookbackDays * 86400;
 
   const sources = [
@@ -358,7 +360,7 @@ async function fetchTvHistory(symbol, resolution = 'D', lookbackDays = 140, pric
     try {
       const res = await axios.get(src.url, { headers: HEADERS, timeout: 9000 });
       if (res.data && Array.isArray(res.data.c) && res.data.c.length > 0) {
-        const parsed = normalizeTradingViewBars(symbol, res.data, timeframe, priceUnit, exchange, src.name);
+        const parsed = normalizeTradingViewBars(symbol, res.data, timeframe, priceUnit, exchange, src.name, asOfMs);
         if (parsed.bars.length > 0) {
           return parsed.bars;
         }
@@ -370,23 +372,94 @@ async function fetchTvHistory(symbol, resolution = 'D', lookbackDays = 140, pric
   return [];
 }
 
-function loadDailyCache() {
+// ── COMPACT SERIALIZATION HELPERS (V3.0: 25MB -> ~5MB) ──
+
+function packBarsCompact(bars = []) {
+  return bars.map(b => [b.timestamp, b.dateStr, b.open, b.high, b.low, b.close, b.volume]);
+}
+
+function unpackBarsCompact(symbol, rows = [], exchange = 'HOSE') {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  // Tương thích ngược với file cache V2 (object array)
+  if (!Array.isArray(rows[0])) return rows;
+  return rows.map(([timestamp, dateStr, open, high, low, close, volume]) => ({
+    symbol,
+    exchange,
+    timeframe: '1D',
+    timestamp,
+    dateStr,
+    open,
+    high,
+    low,
+    close,
+    volume,
+    matchedValueVnd: Math.round(close * volume),
+    matchedValueEstimated: true,
+    noTrade: volume === 0,
+    final: true,
+    quality: 'VALID',
+  }));
+}
+
+/**
+ * V3.0: Đọc Cache 1D từ RAM singleton (chỉ đọc ổ cứng lần đầu hoặc khi forceDiskReload=true)
+ */
+function loadDailyCache(forceDiskReload = false) {
+  if (!forceDiskReload && _dailyCacheMemory && _dailyCacheMemory.barsBySymbol) {
+    return _dailyCacheMemory;
+  }
   try {
     if (fs.existsSync(CACHE_D_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(CACHE_D_FILE, 'utf8'));
-      return parsed || { updatedAt: null, dateStr: null, barsBySymbol: {} };
+      if (parsed && parsed.barsBySymbol) {
+        const hydrated = {};
+        const exchanges = parsed.exchangeBySymbol || {};
+        for (const [sym, arr] of Object.entries(parsed.barsBySymbol)) {
+          hydrated[sym] = unpackBarsCompact(sym, arr, exchanges[sym] || 'HOSE');
+        }
+        _dailyCacheMemory = {
+          updatedAt: parsed.updatedAt || null,
+          dateStr: parsed.dateStr || null,
+          barsBySymbol: hydrated,
+        };
+        return _dailyCacheMemory;
+      }
     }
-  } catch (e) { /* ignore */ }
-  return { updatedAt: null, dateStr: null, barsBySymbol: {} };
+  } catch (e) {
+    console.error('⚠️ Lỗi đọc sh_cache_d.json:', e.message);
+  }
+  _dailyCacheMemory = { updatedAt: null, dateStr: null, barsBySymbol: {} };
+  return _dailyCacheMemory;
 }
 
 function saveDailyCache(cacheObj) {
+  _dailyCacheMemory = cacheObj;
   try {
     ensureDataDir();
-    fs.writeFileSync(CACHE_D_FILE, JSON.stringify(cacheObj), 'utf8');
+    const compactBars = {};
+    const exchangeBySymbol = {};
+    for (const [sym, bars] of Object.entries(cacheObj.barsBySymbol || {})) {
+      compactBars[sym] = packBarsCompact(bars);
+      if (bars[0]?.exchange) exchangeBySymbol[sym] = bars[0].exchange;
+    }
+    const payload = {
+      format: 'compact_v3',
+      updatedAt: cacheObj.updatedAt || new Date().toISOString(),
+      dateStr: cacheObj.dateStr || toVnComponents(new Date()).dateStr,
+      exchangeBySymbol,
+      barsBySymbol: compactBars,
+    };
+    const tmpFile = `${CACHE_D_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpFile, CACHE_D_FILE);
   } catch (e) {
     console.error('⚠️ Không lưu được sh_cache_d.json:', e.message);
   }
+}
+
+function clearMemoryCaches() {
+  _dailyCacheMemory = null;
+  _m15CacheMemory.clear();
 }
 
 /**
@@ -395,7 +468,7 @@ function saveDailyCache(cacheObj) {
 async function refreshDailyCache(instruments, force = false) {
   const todayStr = toVnComponents(new Date()).dateStr;
   const existing = loadDailyCache();
-  const barsBySymbol = existing.barsBySymbol || {};
+  const barsBySymbol = { ...(existing.barsBySymbol || {}) };
 
   const targets = [
     { symbol: 'VNINDEX', exchange: 'HOSE', priceUnit: 'POINTS' },
@@ -407,7 +480,6 @@ async function refreshDailyCache(instruments, force = false) {
     })),
   ];
 
-  // Nếu cache đã update trong hôm nay và đủ dữ liệu (850 ngày), bỏ qua các mã đã có trừ khi force=true
   const lookbackDays = STOCK_HUNTER_CONFIG.market.dailyLookbackDays || 850;
   const toFetch = force
     ? targets
@@ -443,30 +515,62 @@ async function refreshDailyCache(instruments, force = false) {
 }
 
 /**
- * V2.1: Fetch nến 15m lịch sử 45 ngày cho TOÀN BỘ Universe (batch 8 mã/lần, delay nhẹ chống rate-limit)
+ * V3.0: Fetch nến 15m theo cơ chế Incremental In-Memory Cache
+ * - Lần đầu cho 1 mã: tải 45 ngày (~30 phiên -> đủ tối thiểu 15 phiên cùng khung giờ cho RVOL15)
+ * - Các lần quét tiếp theo trong ngày: chỉ tải 2 ngày gần nhất & merge theo timestamp (nhanh hơn 5x, tránh rate-limit)
  */
-async function fetchIntraday15mBatch(symbols, exchangeMap = {}) {
+async function fetchIntraday15mBatch(symbols, exchangeMap = {}, options = {}) {
   const result = new Map();
   if (!Array.isArray(symbols) || symbols.length === 0) return result;
-  const lookback15m = STOCK_HUNTER_CONFIG.market.intraday15mLookbackDays || 45;
+  const cfgM = STOCK_HUNTER_CONFIG.market;
+  const fullLookback = cfgM.intraday15mLookbackDays || 45;
+  const incLookback = cfgM.intraday15mIncrementalDays || 2;
+  const forceFull = options.forceFull === true;
+  const asOfMs = options.asOfMs || Date.now();
+  const todayStr = toVnComponents(new Date(asOfMs)).dateStr;
+
   const batchSize = 8;
   for (let i = 0; i < symbols.length; i += batchSize) {
     const batch = symbols.slice(i, i + batchSize);
     const fetched = await Promise.all(
-      batch.map(sym => fetchTvHistory(sym, '15', lookback15m, 'THOUSAND_VND', exchangeMap[sym] || 'HOSE'))
+      batch.map((sym) => {
+        const cached = _m15CacheMemory.get(sym);
+        const canIncremental = !forceFull && cached && cached.dateStr === todayStr && cached.bars.length >= 60;
+        const days = canIncremental ? incLookback : fullLookback;
+        return fetchTvHistory(sym, '15', days, 'THOUSAND_VND', exchangeMap[sym] || 'HOSE', asOfMs);
+      })
     );
     batch.forEach((sym, idx) => {
-      if (fetched[idx] && fetched[idx].length > 0) {
-        result.set(sym, fetched[idx]);
+      const freshBars = fetched[idx] || [];
+      const cached = _m15CacheMemory.get(sym);
+      const mergedMap = new Map();
+      if (cached && Array.isArray(cached.bars)) {
+        for (const b of cached.bars) mergedMap.set(b.timestamp, b);
+      }
+      for (const b of freshBars) {
+        mergedMap.set(b.timestamp, b);
+      }
+      const merged = Array.from(mergedMap.values())
+        .sort((a, b) => a.timestamp - b.timestamp)
+        .slice(-500); // Giữ tối đa ~33 phiên 15m trên RAM
+
+      // Cập nhật lại trạng thái final của các nến cũ trong cache theo asOfMs hiện tại
+      for (const b of merged) {
+        b.final = asOfMs >= (b.timestamp + 900) * 1000;
+      }
+
+      if (merged.length > 0) {
+        _m15CacheMemory.set(sym, { dateStr: todayStr, updatedAtMs: asOfMs, bars: merged });
+        result.set(sym, merged);
       }
     });
-    if (i + batchSize < symbols.length) await sleep(120);
+    if (i + batchSize < symbols.length) await sleep(100);
   }
   return result;
 }
 
 /**
- * Fetch chỉ số VN-Index, VN30 và thanh khoản thị trường (phân biệt khớp lệnh vs thỏa thuận nếu API cung cấp)
+ * Fetch chỉ số VN-Index, VN30 và thanh khoản thị trường
  */
 async function fetchMarketIndicesSnapshot() {
   try {
@@ -479,7 +583,7 @@ async function fetchMarketIndicesSnapshot() {
       hnxindex: null,
       upcomindex: null,
       hoseMatchedValueVnd: null,
-      hosePutThroughValueVnd: null, // VPS index detail trả tổng value; tách null nếu feed không tách rõ (Test D12)
+      hosePutThroughValueVnd: null,
       totalValueBil: 0,
     };
 
@@ -490,7 +594,7 @@ async function fetchMarketIndicesSnapshot() {
         ? parseFloat((((idxPoint - refPoint) / refPoint) * 100).toFixed(2))
         : parseFloat(item.changePercent || 0);
       const valBil = parseFloat(item.value || 0) / 1000; // tỷ VND
-      const volShares = parseInt(item.vol || 0, 10); // getlistindexdetail trả về vol đơn vị cổ phiếu
+      const volShares = parseInt(item.vol || 0, 10);
 
       const entry = {
         index: idxPoint,
@@ -505,7 +609,7 @@ async function fetchMarketIndicesSnapshot() {
 
       if (item.mc === '10') {
         out.vnindex = entry;
-        out.hoseMatchedValueVnd = valBil * 1e9; // Lưu ý: nguồn VPS gộp value; đánh dấu ước tính nếu cần
+        out.hoseMatchedValueVnd = valBil * 1e9;
       } else if (item.mc === '02') {
         out.hnxindex = entry;
       } else if (item.mc === '03') {
@@ -529,6 +633,7 @@ module.exports = {
   fetchTvHistory,
   loadDailyCache,
   saveDailyCache,
+  clearMemoryCaches,
   refreshDailyCache,
   fetchIntraday15mBatch,
   fetchMarketIndicesSnapshot,

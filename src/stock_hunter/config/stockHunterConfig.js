@@ -1,50 +1,79 @@
 /**
- * AI STOCK HUNTER - Configuration v2.1
- * Nâng cấp V2.1:
- * - Quét chart 15m toàn bộ 131 mã (lịch sử 45 ngày)
- * - Lịch sử nến ngày 850 ngày (đủ dữ liệu Tuần/Tháng dài hạn)
- * - RVOL cùng giờ yêu cầu tối thiểu 15 phiên cùng khung giờ
- * - Khóa BUY khi độ phủ dữ liệu < minUniverseCoverage
- * - Lưu trạng thái SL đã bị xuyên (persistent stop-breach) & cập nhật NAV đỉnh
+ * AI STOCK HUNTER - Configuration v3.0
+ * Nâng cấp V3.0:
+ * - In-memory cache 1D + Incremental 15m cache (Top 30 ứng viên + Held + SpecialWatch)
+ * - Mở khóa Universe 2 tầng (Tier A Verified / Tier B Auto-Screened Liquid >= 25 tỷ)
+ * - Lịch phiên chuẩn T+2.5 VN: 09:30 (No-Chase) | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)
+ * - Tiered Risk Sizing tối ưu cho vốn 60tr–500tr+ & Partial Take-Profit TP1
+ * - Tích hợp Smart Money (Khối ngoại 10D + Tự doanh), Sự kiện GDKHQ, Macro 08:00 & VN30F Basis
  */
 
+const HOLIDAYS_BY_YEAR = {
+  2026: [
+    '2026-01-01',
+    '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20',
+    '2026-04-26', '2026-04-27', '2026-04-30', '2026-05-01',
+    '2026-09-02',
+    '2026-11-24', // HNX notice 60023839: Viet Nam Culture Day
+  ],
+  2027: [
+    '2027-01-01',
+    '2027-02-05', '2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', // Tết Đinh Mùi (ước lượng chuẩn lịch âm)
+    '2027-04-16', // Giỗ Tổ Hùng Vương (10/3 âm lịch)
+    '2027-04-30', '2027-05-03', // 30/4 - 01/5 (nghỉ bù T2 03/05)
+    '2027-09-02', '2027-09-03', // Quốc khánh 2/9
+    '2027-11-24',
+  ],
+  2028: [
+    '2028-01-03', // Tết Dương lịch nghỉ bù
+    '2028-01-25', '2028-01-26', '2028-01-27', '2028-01-28', '2028-01-31', // Tết Mậu Thân
+    '2028-04-04', // Giỗ Tổ Hùng Vương
+    '2028-05-01', '2028-05-02', // 30/4 - 01/5
+    '2028-09-01', '2028-09-04', // Quốc khánh 2/9
+    '2028-11-24',
+  ],
+};
+
+const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
+
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '2.1',
-  ruleVersion: '2.1.0',
+  schemaVersion: '3.0',
+  ruleVersion: '3.0.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
     timezone: process.env.TZ || 'Asia/Ho_Chi_Minh',
     scanIntervalMinutes: 15,
-    reports: ['09:30', '11:30', '13:30', '14:00', '14:46'],
+    reports: ['09:30', '11:30', '13:30', '14:00', '14:20', '14:50'],
+    earlyNoChaseBeforeHhmm: 945, // Không giục mua đuổi trước 09:45
     finalBarOnly: true,
-    minUniverseCoverage: 0.98,
+    minUniverseCoverage: 0.92,   // V3.0: Cho phép tối đa ~10 mã lỗi lẻ/tạm ngừng GD không khóa toàn sàn
     minMarketCoverage: 0.90,
-    fastGuardianPollSeconds: 30,
+    fastGuardianPollSeconds: 45,
     staleQuoteSeconds: 90,
-    dailyLookbackDays: 850,        // V2.1: 850 ngày cho nến D/W/M
-    intraday15mLookbackDays: 45,   // V2.1: 45 ngày cho nến 15m
-    scanAll15mUniverse: true,      // V2.1: Quét 15m toàn bộ 131 mã
-    holidays: [
-      '2026-01-01',
-      '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20',
-      '2026-04-26', '2026-04-27', '2026-04-30', '2026-05-01',
-      '2026-09-02',
-      '2026-11-24', // HNX notice 60023839: Viet Nam Culture Day
-    ],
+    dailyLookbackDays: 850,        // 850 ngày cho nến D/W/M & Backtest
+    intraday15mLookbackDays: 45,   // 45 ngày lần đầu; sau đó incremental 2 ngày
+    intraday15mIncrementalDays: 2,
+    scanAll15mUniverse: process.env.SH_SCAN_ALL_15M === 'true', // V3.0 mặc định false -> Top 30 + Held + SpecialWatch
+    max15mCandidates: 30,
+    holidaysByYear: HOLIDAYS_BY_YEAR,
+    holidays: ALL_HOLIDAYS,
   },
 
   universe: {
-    version: 'seed-2026.11-v2.1',
+    version: 'seed-2026.12-v3.0',
     targetMin: 100,
     targetMax: 150,
     supportedExchanges: ['HOSE', 'HNX'],
     minPriceVnd: 5000,
     minMedianMatchedValue20dVnd: 20_000_000_000, // 20 tỷ VND/phiên
-    minMarketCapVnd: 3_000_000_000_000,        // 3,000 tỷ VND
+    tierBMinPriceVnd: 10000,
+    tierBMinMedianValue20dVnd: 25_000_000_000,   // Tier B auto-screened cần >= 25 tỷ/phiên
+    tierBMinDailyBars: 120,
+    minMarketCapVnd: 3_000_000_000_000,          // 3,000 tỷ VND
     minQualityScore: 65,
     minQualityCoverage: 0.80,
-    requireVerifiedQualityProfile: false, // Bật true nếu chỉ cho phép mã đã thẩm định BCTC chi tiết
+    requireVerifiedQualityProfile: process.env.SH_REQUIRE_VERIFIED_QUALITY === 'true',
     minDailyBars: 60,
     idealDailyBars: 250,
     minWeeklyBars: 40,
@@ -54,14 +83,24 @@ const STOCK_HUNTER_CONFIG = {
     initialNavVnd: parseInt(process.env.SH_INITIAL_NAV || '60000000', 10),
     marginEnabled: false,
     lotSize: 100,
+    // Tiered risk sizing theo quy mô vốn (NAV <= 100tr tối ưu cho lô 100 cp VN30)
+    smallAccountNavThresholdVnd: 100_000_000,
+    smallAccountRiskPerTrade: parseFloat(process.env.SH_RISK_PER_TRADE || '0.01'), // 1.0% = 600k với NAV 60tr
+    smallAccountReversalRiskPerTrade: 0.006, // 0.6% = 360k với NAV 60tr
+    smallAccountMaxPositions: 3,
+    smallAccountMaxSymbolExposure: 0.40,
+    smallAccountMaxPlannedOpenRisk: 0.035,
+    // Cấu hình chuẩn cho NAV > 100tr
     maxPositions: 4,
     maxSymbolExposure: 0.35,
+    tierBMaxSymbolExposure: 0.25,
     maxClusterExposure: 0.40,
-    riskPerTrade: 0.005,
-    reversalRiskPerTrade: 0.0025,
-    maxPlannedOpenRisk: 0.02,
-    maxStressedLoss: 0.04,
-    maxInitialStopPct: 0.04,
+    riskPerTrade: parseFloat(process.env.SH_RISK_PER_TRADE_LARGE || '0.006'),
+    reversalRiskPerTrade: 0.0035,
+    maxPlannedOpenRisk: 0.025,
+    maxStressedLoss: 0.055,
+    advisoryMinLotMaxRiskPct: 0.0125, // Cho phép hiển thị 1 lô tối thiểu nếu điểm >= 85 & rủi ro <= 1.25% NAV
+    maxInitialStopPct: 0.055, // V3.0 Calibrated: 5.5% phù hợp biên HOSE 7%, tránh bị quét râu oan ở 4%
     minInitialStopPct: 0.015,
     tPlus2StressShockPct: 0.14,
     dailyLossGuard: 0.02,
@@ -70,6 +109,8 @@ const STOCK_HUNTER_CONFIG = {
     drawdownKill: 0.08,
     maxHoldSessions: 19,
     maxHoldCalendarDays: 29,
+    partialTp1MinGrossPct: 6.0,
+    partialTp1SellRatio: 0.5,
     noAveragingDown: true,
     neverLowerStop: true,
     requireAvailableQuantityToExit: true,
@@ -92,6 +133,15 @@ const STOCK_HUNTER_CONFIG = {
     reversalLiveEnabled: process.env.SH_ENABLE_REVERSAL_LIVE === 'true',
     gapLiveEnabled: false,
     signalTtlMinutes: 30,
+    specialWatchB2TimeoutSessions: 8, // V3.0: Mở rộng cửa sổ Đáy 2 từ 3 -> 8 phiên
+  },
+
+  smartMoney: {
+    foreignIntradayDumpVnd: -50_000_000_000,   // -50 tỷ trong phiên
+    foreignIntradaySharePct: -20,              // hoặc bán ròng >= 20% GTGD phiên
+    foreignConsecutiveSellVetoDays: 5,         // Bán ròng >= 5 phiên liên tiếp
+    foreign5dDumpVnd: -100_000_000_000,        // Tổng 5 phiên <= -100 tỷ
+    foreignAccumulationMinDays: 3,             // Gom ròng >= 3 phiên liên tiếp
   },
 
   features: {
@@ -100,7 +150,7 @@ const STOCK_HUNTER_CONFIG = {
     rsiPeriod: 14,
     rvolHistorySessions: 20,
     minRvolHistory: 15,
-    minSameSlot15mSessions: 15, // V2.1: Tối thiểu 15 phiên cùng khung giờ cho RVOL15
+    minSameSlot15mSessions: 15,
     pivotLeftBars: 2,
     pivotRightBars: 2,
     zoneClusterAtrFactor: 0.3,
@@ -112,8 +162,8 @@ const STOCK_HUNTER_CONFIG = {
     topSpecialWatch: 10,
     topAvoid: 10,
     alertReminderMinutes: 15,
-    buyDuplicateCooldownMinutes: 60,
+    buyDuplicateCooldownMinutes: 24 * 60, // V3.0: Tối đa 1 Compact BUY Alert / mã / chiến lược / ngày
   },
 };
 
-module.exports = { STOCK_HUNTER_CONFIG };
+module.exports = { STOCK_HUNTER_CONFIG, HOLIDAYS_BY_YEAR };

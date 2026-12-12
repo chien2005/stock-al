@@ -1,7 +1,12 @@
 /**
- * AI STOCK HUNTER - Avoid List Engine (A01-A12)
+ * AI STOCK HUNTER V3.0 - Avoid List Engine (A01-A12)
  * Tạo danh sách các mã nên tránh mở vị thế mới kèm lý do minh bạch, không cảm tính.
+ * Nâng cấp V3.0:
+ * - Bổ sung A12_FOREIGN_DUMP (Khối ngoại xả hàng có tổ chức / xả mạnh trong phiên)
+ * - Fix P0-01: Chỉ gắn A11_QUALITY_UNKNOWN khi bật `requireVerifiedQualityProfile` hoặc lỗi U06
  */
+
+const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 
 function evaluateAvoidReasons({
   symbol,
@@ -9,6 +14,7 @@ function evaluateAvoidReasons({
   feature,
   zones,
   supplyDemand,
+  smartMoney = null,
   marketRegime,
   quote = null,
   eventFlags = {},
@@ -31,12 +37,24 @@ function evaluateAvoidReasons({
     reasons.push({ code: 'A03_MATERIAL_EVENT', severity: 95, detail: eventFlags.materialDetail || 'Sự kiện rủi ro trọng yếu chưa xử lý' });
   }
 
-  // A08 NO_LIQUIDITY (Limit-down hoặc thanh khoản quá thấp)
+  // A08 NO_LIQUIDITY
   if (quote?.isLimitDownLocked || universeGate?.failReasons?.some(r => r.startsWith('U04') || r.startsWith('U08'))) {
     reasons.push({
       code: 'A08_NO_LIQUIDITY',
       severity: quote?.isLimitDownLocked ? 90 : 60,
       detail: quote?.isLimitDownLocked ? 'Giảm sàn mất thanh khoản bên mua' : 'Thanh khoản thấp / Spread rộng',
+    });
+  }
+
+  // A12 FOREIGN_DUMP (V3.0: Anti-Trap Rule 3 - Khối ngoại xả ròng quyết liệt)
+  if (smartMoney?.isForeignDumpVeto) {
+    const detail = smartMoney.persistentForeignDump
+      ? `Khối ngoại bán ròng ${smartMoney.consecutiveForeignSellDays} phiên liên tiếp (5p: ${smartMoney.foreignNet5dBil} tỷ)`
+      : `Khối ngoại xả mạnh trong phiên (${smartMoney.foreignNetTodayBil} tỷ | ${smartMoney.foreignTodaySharePct ?? 'N/A'}% GTGD)`;
+    reasons.push({
+      code: 'A12_FOREIGN_DUMP',
+      severity: 85,
+      detail,
     });
   }
 
@@ -87,14 +105,19 @@ function evaluateAvoidReasons({
     reasons.push({
       code: 'A10_EVENT_WINDOW',
       severity: 70,
-      detail: 'Sát ngày sự kiện trọng yếu trong cửa sổ T+2',
+      detail: eventFlags.materialDetail || 'Sát ngày sự kiện trọng yếu trong cửa sổ T+2',
     });
   }
 
-  // A11 QUALITY_UNKNOWN
-  if (universeGate?.qualityState === 'UNKNOWN' ||
-      universeGate?.failReasons?.some(r => r.startsWith('U06'))) {
-    reasons.push({ code: 'A11_QUALITY_UNKNOWN', severity: 55, detail: 'Thiếu dữ liệu chất lượng cơ bản bắt buộc' });
+  // A11 QUALITY_UNKNOWN (Fix P0-01: Chỉ gắn khi yêu cầu hồ sơ thẩm định cứng hoặc lỗi điểm chất lượng U06)
+  const reqVerified = STOCK_HUNTER_CONFIG.universe.requireVerifiedQualityProfile;
+  const hasU06Fail = universeGate?.failReasons?.some(r => r.startsWith('U06'));
+  if (hasU06Fail || (reqVerified && universeGate?.qualityState === 'UNKNOWN')) {
+    reasons.push({
+      code: 'A11_QUALITY_UNKNOWN',
+      severity: 55,
+      detail: hasU06Fail ? 'Điểm chất lượng doanh nghiệp dưới chuẩn' : 'Chưa có hồ sơ chất lượng BCTC thẩm định',
+    });
   }
 
   if (reasons.length === 0) return null;
