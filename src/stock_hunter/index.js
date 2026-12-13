@@ -33,6 +33,7 @@ const contextBridge = require('./services/contextBridge');
 const journalSyncService = require('./services/journalSyncService');
 const notifierService = require('./services/notifierService');
 const scanService = require('./services/scanService');
+const stockLearning = require('./learning/stockAgentMemoryBridge');
 
 module.exports = {
   STOCK_HUNTER_CONFIG,
@@ -69,5 +70,6 @@ module.exports = {
   contextBridge,
   journalSyncService,
   notifierService,
+  stockLearning,
   ...scanService,
 };

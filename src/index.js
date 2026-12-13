@@ -80,9 +80,10 @@ async function runDailyGlobalSummaryJob() {
 async function main() {
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
-  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v4.0 & VN30F      ║
+  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.0 & VN30F      ║
   ╠═══════════════════════════════════════════════════════════╣
-  ║   📊 Cơ sở T+: 3m Shock | 5m News | 15m Scan | 45s Guard  ║
+  ║   🧠 Cơ sở AI Agent: DNA | Multi-Day Memory | T+5 Learn   ║
+  ║   📊 Realtime: 3m Shock | 5m News | 15m Scan | 45s Guard  ║
   ║   📋 Báo cáo: 09:30 | 11:30 | 13:30 | 14:00 | 14:20 | 14:50║
   ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║

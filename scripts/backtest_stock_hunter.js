@@ -55,9 +55,9 @@ function summarizeTrades(trades = [], startNav = 60000000) {
   };
 }
 
-function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = true } = {}) {
+function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = true, seedAgentMemory = false } = {}) {
   const t0 = Date.now();
-  const cache = sh.marketDataProvider.loadDailyCache();
+  const cache = sh.marketDataProvider.loadDailyCache(true);
   const barsBySymbol = cache.barsBySymbol || {};
   const vniBars = barsBySymbol['VNINDEX'] || [];
 
@@ -78,8 +78,12 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
   const splitIdx = Math.floor(simDates.length * 0.6);
   const splitDateStr = simDates[splitIdx] || simDates[simDates.length - 1];
 
-  // Khởi tạo Ledger in-memory (filePath = null để không ghi đĩa trong lúc backtest)
+  // Khởi tạo Ledger & V5.0 Agent Memory Bridge in-memory (strictly causal, zero look-ahead!)
   const ledger = new sh.LedgerService(null, initialNavVnd);
+  const agentBridge = new sh.stockLearning.StockAgentMemoryBridge({
+    memoryFilePath: null,
+    knowledgeFilePath: null,
+  });
   let priorState = { marketRegime: null, specialWatchBySymbol: {}, supplyDemandBySymbol: {} };
 
   const equityCurve = [];
@@ -90,7 +94,7 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
   const entryRegimeByLot = new Map();
   const regimeDayCounts = {};
 
-  console.log(`🧪 [Backtest Stock Hunter V4.0] Chạy trên ${simDates.length} phiên (${simDates[0]} → ${simDates[simDates.length - 1]}) | Vốn: ${(initialNavVnd / 1e6).toFixed(0)}tr`);
+  console.log(`🧪 [Backtest Stock Hunter V5.0 — Causal Self-Learning] Chạy trên ${simDates.length} phiên (${simDates[0]} → ${simDates[simDates.length - 1]}) | Vốn: ${(initialNavVnd / 1e6).toFixed(0)}tr`);
 
   for (let dIdx = 0; dIdx < simDates.length; dIdx++) {
     const dateStr = simDates[dIdx];
@@ -166,6 +170,8 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
       quotesBySymbol: quotesBySym,
       vnindexBars: vniSlice,
       vnindexLive,
+      agentBridge,
+      commitAgentMemory: true,
       ledgerSnapshot: ledgerSnap,
       priorState,
       asOf,
@@ -290,15 +296,25 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
 
   const finalNavVnd = equityCurve.length > 0 ? equityCurve[equityCurve.length - 1].navVnd : initialNavVnd;
   const elapsedSec = ((Date.now() - t0) / 1000).toFixed(1);
+  const learningSummary = agentBridge.getLearningDashboard();
+
+  if (seedAgentMemory) {
+    const dataDir = path.join(__dirname, '..', 'data');
+    agentBridge.memoryEngine.filePath = path.join(dataDir, 'sh_stock_memory.json');
+    agentBridge.knowledgeStore.filePath = path.join(dataDir, 'sh_knowledge_store.json');
+    agentBridge.memoryEngine.save();
+    agentBridge.knowledgeStore.save();
+    console.log(`🧠 Đã nạp sẵn Trí nhớ AI Agent (${Object.keys(agentBridge.memoryEngine.state.bySymbol).length} mã) & Kho Tri Thức (${learningSummary.totalMatured} mẫu đáo hạn T+5) vào data/!`);
+  }
 
   if (writeReport) {
     const reportPath = path.join(__dirname, '..', 'docs', 'BACKTEST_STOCK_HUNTER_V3.md');
     const md = [
-      `# BÁO CÁO BACKTEST WALK-FORWARD — AI STOCK HUNTER T+ V4.0`,
+      `# BÁO CÁO BACKTEST WALK-FORWARD — AI STOCK HUNTER T+ V5.0 (SELF-LEARNING AI AGENT)`,
       ``,
       `> **Dữ liệu:** \`data/sh_cache_d.json\` (${simDates.length} phiên giao dịch thực tế: \`${simDates[0]}\` → \`${simDates[simDates.length - 1]}\`)`,
       `> **Vốn khởi tạo:** ${(initialNavVnd / 1e6).toFixed(2)} triệu VND | **Chi phí:** Phí mua 0.15% + Phí bán 0.15% + Thuế 0.10% + Slippage 0.15%/chiều | **Khóa hàng T+2 thực tế**`,
-      `> **Thời gian chạy:** ${elapsedSec}s | **Engine V4.0:** Weinstein Stage + Adaptive Liquidity + S01–S10 (bám MA9 & ATR-Normalized)`,
+      `> **Thời gian chạy:** ${elapsedSec}s | **Engine V5.0:** Stock DNA + Multi-Day Anti-Flip-Flop Memory + Causal T+5 Bayesian Self-Learning`,
       ``,
       `## 1. TỔNG QUAN HIỆU SUẤT (TOÀN KỲ & WALK-FORWARD 60/40)`,
       ``,
@@ -333,6 +349,17 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
       ``,
       ...Object.entries(regimeDayCounts).sort((a, b) => b[1] - a[1]).map(([k, v]) => `- **${k}:** ${v} phiên (${((v / simDates.length) * 100).toFixed(1)}%)`),
       ``,
+      `## 5. KHO TRI THỨC TỰ HỌC NHÂN QUẢ (CAUSAL T+5 LEARNING STORE)`,
+      ``,
+      `- **Tổng mẫu đã đáo hạn T+5:** ${learningSummary.totalMatured} (Validated bins: ${learningSummary.validatedBins} | Provisional bins: ${learningSummary.provisionalBins})`,
+      `- **Độ chính xác T+5 Tín hiệu MUA:** ${learningSummary.buyAccuracyPct ?? 'N/A'}% (${learningSummary.buySamples} mẫu) | **Radar Sớm MA9:** ${learningSummary.earlyRadarAccuracyPct ?? 'N/A'}% (${learningSummary.earlyRadarSamples} mẫu)`,
+      ``,
+      `| Bối cảnh × Chiến lược | Trạng thái | Mẫu | WR Co Giãn | Expectancy T+5 | AI Overlay |`,
+      `| :--- | :---: | :---: | :---: | :---: | :---: |`,
+      ...(learningSummary.allGeneralBins.length > 0
+        ? learningSummary.allGeneralBins.map(b => `| **${b.regime} × ${b.strategyId}** | ${b.status} | ${b.wins + b.losses} | ${(b.shrunkWinProb * 100).toFixed(1)}% | ${b.expectancyPct >= 0 ? '+' : ''}${b.expectancyPct}% | **${b.overlayPts > 0 ? '+' : ''}${b.overlayPts}đ** |`)
+        : ['| *(Chưa đủ mẫu)* | - | 0 | - | - | 0đ |']),
+      ``,
       `> *Lưu ý phương pháp:* Backtest trên dữ liệu 1D không có nến 15m lịch sử (nên thành phần 15m impulse không kích hoạt), do đó đây là **mức sàn bảo thủ (conservative lower bound)** của hệ thống khi chỉ dùng 1D/1W/1M.`,
     ].join('\n');
 
@@ -341,13 +368,14 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
     console.log(`📄 Đã xuất báo cáo Backtest tại: docs/BACKTEST_STOCK_HUNTER_V3.md (${elapsedSec}s)`);
   }
 
-  return { overall, inSample, outOfSample, strategyTable, regimeTable, finalNavVnd, maxDrawdownPct, tPlus2LockedBreaches };
+  return { overall, inSample, outOfSample, strategyTable, regimeTable, learningSummary, finalNavVnd, maxDrawdownPct, tPlus2LockedBreaches };
 }
 
 if (require.main === module) {
-  const res = runBacktest();
+  const seedFlag = process.argv.includes('--seed');
+  const res = runBacktest({ seedAgentMemory: seedFlag });
   console.log('\n═══════════════════════════════════════════════════════════════');
-  console.log(`🏁 BACKTEST V4.0 SUMMARY: ${res.overall.total} lệnh | WR: ${res.overall.winrate}% | PF: ${res.overall.profitFactor} | MaxDD: ${res.maxDrawdownPct.toFixed(2)}% | NAV: ${(res.finalNavVnd / 1e6).toFixed(2)}tr`);
+  console.log(`🏁 BACKTEST V5.0 SUMMARY: ${res.overall.total} lệnh | WR: ${res.overall.winrate}% | PF: ${res.overall.profitFactor} | MaxDD: ${res.maxDrawdownPct.toFixed(2)}% | NAV: ${(res.finalNavVnd / 1e6).toFixed(2)}tr | Tri thức học: ${res.learningSummary.totalMatured} mẫu`);
   console.log('═══════════════════════════════════════════════════════════════\n');
 }
 

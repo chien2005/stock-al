@@ -23,6 +23,7 @@ const {
   getLedgerService,
   getStateStore,
   getShadowTracker,
+  getAgentMemoryBridge,
   getLastScanResult,
   marketDataProvider,
   smartMoneyProvider,
@@ -94,6 +95,8 @@ function startBotHandler() {
     bot.onText(/^\/tin\b/i, handleNewsCatalystCommand);
     bot.onText(/^\/som\b/i, handleEarlyRadarCommand);
     bot.onText(/^\/shock\b/i, handleShockCommand);
+    bot.onText(/^\/hoso\s+(.+)/i, handleStockDossierCommand);
+    bot.onText(/^\/hoc\b/i, handleLearningDashboardCommand);
     bot.onText(/^\/thongke/i, handleStatsCommand);
     bot.onText(/^\/global/i, handleGlobalCommand);
     bot.onText(/^\/phantich\s+(.+)/i, handleAnalyzeSymbolCommand);
@@ -117,7 +120,7 @@ function startBotHandler() {
       }
     });
 
-    console.log('💬 Interactive Bot Handler v4.0 đã khởi động (polling mode)');
+    console.log('💬 Interactive Bot Handler v5.0 đã khởi động (polling mode)');
     return bot;
   } catch (error) {
     console.error('❌ Không thể khởi động Bot Handler:', error.message);
@@ -131,10 +134,12 @@ async function handleStartCommand(msg) {
 
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
-  const help = `📖 <b>AI STOCK HUNTER v4.0 (T+ CƠ SỞ) &amp; VN30F</b>\n\n` +
+  const help = `📖 <b>AI STOCK HUNTER v5.0 (AI AGENT CƠ SỞ T+) &amp; VN30F</b>\n\n` +
     `<b>📌 Lệnh Cơ sở T+:</b>\n` +
-    `<code>/quet</code> - Quét toàn bộ Universe (131 mã) ngay\n` +
+    `<code>/quet</code> - Quét toàn bộ Universe (131 mã) kèm Trí nhớ AI Agent\n` +
     `<code>/som</code> - Radar phát hiện sớm bám MA9 / Rũ bỏ lấy lại nền (S08/S09/S10)\n` +
+    `<code>/hoso FPT</code> - Hồ sơ AI Agent 1 mã (DNA biến động + Nhật ký đa phiên + Luận điểm)\n` +
+    `<code>/hoc</code> - Bảng Kho Tri Thức &amp; Tự Học T+5 (Lợi thế / Bẫy AI đang thưởng-phạt)\n` +
     `<code>/shock</code> - Kiểm tra Sốc bảng điện 15p &amp; Top mã rút chân / bị xả\n` +
     `<code>/tin</code> - Tin nóng nội địa tác động TTCK 24h (AI Catalyst Radar)\n` +
     `<code>/gia VCB,FPT</code> - Xem giá realtime + spread\n` +
@@ -143,7 +148,7 @@ async function handleHelpCommand(msg) {
     `<code>/kietban</code> - Danh sách Săn đáy &amp; Kiệt bán (B1–B5)\n` +
     `<code>/global</code> - Báo cáo TTCK Quốc tế + Big Tech Mỹ + Giá Vàng\n` +
     `<code>/mua VCB 200 62.5 60.0</code> - Ghi nhận mua (MÃ SL GIÁ_NGHÌN [SL_NGHÌN])\n` +
-    `<code>/ban VCB 200 66.0</code> - Ghi nhận bán FIFO (MÃ SL GIÁ_NGHÌN)\n` +
+    `<code>/ban VCB 200 66.0</code> - Ghi nhận bán FIFO (tự nạp kinh nghiệm vào AI)\n` +
     `<code>/sl VCB 63.0</code> - Nâng Stop Loss thủ công (không hạ thấp hơn SL cũ)\n` +
     `<code>/danhmuc</code> | <code>/thongke</code> | <code>/resetkill</code>\n\n` +
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
@@ -155,7 +160,7 @@ async function handleHelpCommand(msg) {
     `• 08:00 Quốc tế + Big Tech + Vàng (Hàng ngày)\n` +
     `• 09:30 | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)\n` +
     `• Radar sớm MA9: 10:30 | 13:45 | 14:10\n` +
-    `• Ngầm: 3p Shock | 5p News AI | 15p Scan | 45s Guardian`;
+    `• Ngầm: 3p Shock | 5p News AI | 15p Scan + Self-Learning | 45s Guardian`;
 
   await bot.sendMessage(chatId, help, { parse_mode: 'HTML' });
 }
@@ -283,6 +288,23 @@ async function handleSellFillCommand(msg, match) {
     netPnlVnd: res.totalNetPnl,
     settleDate: res.settleDate,
   });
+
+  // V5.0: Nạp kết quả lệnh đóng thực tế vào Kho Tri Thức Tự Học AI
+  try {
+    const bridge = getAgentMemoryBridge();
+    const closedList = res.closedTrades || [];
+    for (const ct of closedList) {
+      bridge.onTradeClosed({
+        episodeId: `REAL_${ct.lotId}_${ct.sellFillId || msg.message_id}`,
+        symbol,
+        entryDate: ct.buyDate,
+        exitDate: ct.sellDate,
+        strategyId: ct.strategyId || 'MANUAL',
+        regime: getStateStore().getState()?.marketRegime?.regime || 'UNKNOWN',
+        netRetPct: ct.netPnlPct || 0,
+      });
+    }
+  } catch (e) { /* non-blocking learning hook */ }
 
   await bot.sendMessage(
     chatId,
@@ -601,6 +623,46 @@ async function handleShockCommand(msg) {
     await sendSafeTelegramMessage(chatId, lines.join('\n'));
   } catch (e) {
     await bot.sendMessage(chatId, `❌ Lỗi đo Sốc bảng điện: ${e.message}`);
+  }
+}
+
+async function handleStockDossierCommand(msg, match) {
+  const chatId = msg.chat.id;
+  const sym = match[1].trim().toUpperCase().split(/\s+/)[0];
+  if (!sym) return;
+  try {
+    const meta = getInstrumentMeta(sym);
+    const cache = marketDataProvider.loadDailyCache();
+    let dBars = cache.barsBySymbol?.[sym] || [];
+    if (dBars.length < 40) {
+      dBars = await marketDataProvider.fetchTvHistory(sym, 'D', 250, 'THOUSAND_VND', meta.exchange);
+    }
+    const quotes = await marketDataProvider.fetchRealtimeBatch([sym], { [sym]: meta.exchange });
+    const quote = quotes.get(sym);
+    const feat = features.computeSymbolFeatures({
+      symbol: sym,
+      dailyBars: dBars,
+      benchmarkDailyBars: cache.barsBySymbol?.VNINDEX || [],
+      quote,
+    });
+    const ob = orderbookTape.analyzeOrderbookTape({ quote, feature: feat });
+    const shk = shakeoutClassifier.classifyDropOrShakeout({ feature: feat, orderbook: ob });
+    const dossier = getAgentMemoryBridge().buildFullStockDossier(sym, feat.daily?.closedBars || dBars);
+    const text = notifierService.formatStockDossier(dossier, feat, shk, meta);
+    await sendSafeTelegramMessage(chatId, text);
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi lấy hồ sơ ${sym}: ${e.message}`);
+  }
+}
+
+async function handleLearningDashboardCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const summary = getAgentMemoryBridge().getLearningDashboard();
+    const text = notifierService.formatLearningDashboard(summary);
+    await sendSafeTelegramMessage(chatId, text);
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc Kho Tri Thức AI: ${e.message}`);
   }
 }
 

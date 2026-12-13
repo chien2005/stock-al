@@ -24,6 +24,7 @@ const { classifyDropOrShakeout } = require('./shakeoutClassifier');
 const { analyzeOrderbookTape } = require('./orderbookTape');
 const { computeSmartMoneyProfile } = require('../data/smartMoneyProvider');
 const { evaluateSymbolCatalyst } = require('../data/vnNewsRadarService');
+const { computeStockDnaProfile, scoreDnaStrategyFit } = require('../learning/stockDnaProfiler');
 
 function scoreCandidate({
   setup,
@@ -36,6 +37,7 @@ function scoreCandidate({
   shakeoutInfo,
   orderbook,
   catalystEval,
+  agentOverlay = null,
   quote,
   feature,
   inst,
@@ -110,10 +112,13 @@ function scoreCandidate({
   // 8. Catalyst Bonus (V4.0: +8 khi có Tin Tốt + Bảng điện xác nhận thật)
   const catalystBonus = catalystEval?.verdict === 'CONFIRMED_BULL_CATALYST' ? 8 : 0;
 
-  const total = Math.min(100, Math.round(marketPts + sectorPts + structPts + sdPts + smartMoneyPts + rrPts + execPts + catalystBonus));
+  // 9. V5.0 AI Agent Learning + Stock DNA + Multi-Day Continuity Overlay (bounded [-12, +12])
+  const agentDelta = agentOverlay?.totalDelta || 0;
+
+  const total = Math.max(0, Math.min(100, Math.round(marketPts + sectorPts + structPts + sdPts + smartMoneyPts + rrPts + execPts + catalystBonus + agentDelta)));
   return {
     total,
-    breakdown: { marketPts, sectorPts, structPts, sdPts, smartMoneyPts, rrPts, execPts, catalystBonus },
+    breakdown: { marketPts, sectorPts, structPts, sdPts, smartMoneyPts, rrPts, execPts, catalystBonus, agentDelta },
   };
 }
 
@@ -193,6 +198,8 @@ function runDecisionPipeline({
   shockState = null,
   newsCatalystsBySymbol = {},
   activeCatalysts = [],
+  agentBridge = null,
+  commitAgentMemory = true,
   macroContext = null,
   derivContext = null,
   ledgerSnapshot = null,
@@ -212,6 +219,8 @@ function runDecisionPipeline({
   const orderbookMap = new Map();
   const shakeoutMap = new Map();
   const catalystEvalMap = new Map();
+  const dnaMap = new Map();
+  const priorMemoryMap = new Map();
 
   for (const inst of allInstruments) {
     const sym = inst.symbol;
@@ -264,6 +273,11 @@ function runDecisionPipeline({
         : null
     );
 
+    // V5.0: Hồ sơ DNA biến động riêng của từng mã (Zero Look-Ahead trên closedBars) & Trí nhớ đa phiên
+    const agentCtx = agentBridge
+      ? agentBridge.getSymbolAgentContext({ symbol: sym, closedDailyBars: feat.daily?.closedBars || [], asOf })
+      : { dna: computeStockDnaProfile(sym, feat.daily?.closedBars || []), priorMemory: null };
+
     featuresMap.set(sym, feat);
     smartMoneyMap.set(sym, sm);
     orderbookMap.set(sym, ob);
@@ -271,6 +285,8 @@ function runDecisionPipeline({
     sdMap.set(sym, sd);
     shakeoutMap.set(sym, shk);
     if (catEval) catalystEvalMap.set(sym, catEval);
+    if (agentCtx.dna) dnaMap.set(sym, agentCtx.dna);
+    if (agentCtx.priorMemory) priorMemoryMap.set(sym, agentCtx.priorMemory);
   }
 
   const featureList = Array.from(featuresMap.values());
@@ -357,6 +373,8 @@ function runDecisionPipeline({
     const ob = orderbookMap.get(sym) || null;
     const shk = shakeoutMap.get(sym) || null;
     const catEval = catalystEvalMap.get(sym) || newsCatalystsBySymbol[sym] || null;
+    const dna = dnaMap.get(sym) || null;
+    const priorMemory = priorMemoryMap.get(sym) || null;
     const quote = quotesBySymbol instanceof Map ? quotesBySymbol.get(sym) : quotesBySymbol[sym];
     const metaFlags = metadataBySymbol[sym] || {};
     const sectorState = sectorRotation.sectorMap.get(inst.sectorCode);
@@ -467,8 +485,12 @@ function runDecisionPipeline({
           reboundFromLowPct: feat.daily?.reboundFromLowPct ?? 0,
           triggerLevel: setup.triggerLevel,
           invalidationLevel: setup.invalidationLevel,
+          dnaTag: dna?.dnaTag || null,
+          dnaTagVi: dna?.dnaTagVi || null,
+          streakSessions: priorMemory ? (priorMemory.streakSessions + 1) : 1,
+          continuityNote: priorMemory?.note || null,
           reasonCodes: setup.reasonCodes,
-          priorityScore: (setup.shakeoutScore || 60) + (feat.rs5 > 0 ? 10 : 0) + ((feat.daily?.upDownVolRatio8d || 1) >= 1.5 ? 10 : 0),
+          priorityScore: (setup.shakeoutScore || 60) + (feat.rs5 > 0 ? 10 : 0) + ((feat.daily?.upDownVolRatio8d || 1) >= 1.5 ? 10 : 0) + (priorMemory?.continuityBonus || 0),
         });
         continue;
       }
@@ -523,6 +545,13 @@ function runDecisionPipeline({
         continue;
       }
 
+      const agentOverlay = agentBridge
+        ? agentBridge.computeAgentScoreOverlay({ regime: marketRegime.regime, strategyId: setup.strategyId, dna, priorMemory })
+        : (() => {
+            const fit = scoreDnaStrategyFit(dna, setup.strategyId);
+            return { totalDelta: fit.delta, dnaDelta: fit.delta, dnaReason: fit.reason, knowledgeDelta: 0, continuityDelta: 0, isFirstBounceAfterDowntrend: false };
+          })();
+
       const scored = scoreCandidate({
         setup,
         tradePlan: plan,
@@ -534,6 +563,7 @@ function runDecisionPipeline({
         shakeoutInfo: shk,
         orderbook: ob,
         catalystEval: catEval,
+        agentOverlay,
         quote,
         feature: feat,
         inst,
@@ -556,7 +586,10 @@ function runDecisionPipeline({
         scoreTotal: scored.total,
       });
 
-      if (scored.total >= minScore && criteriaEval.criteriaPct >= minCriteriaPct) {
+      // V5.0 Anti-Flip-Flop: Nếu vừa trải qua chuỗi >= 4 phiên Stage 4 / Yếu -> không vội hô BUY phiên hồi đầu tiên (trừ S09 có Bull Shock!)
+      const firstBounceGuard = agentOverlay.isFirstBounceAfterDowntrend && !(setup.strategyId === 'S09' && shockState?.type === 'INTRADAY_BULL_SHOCK');
+
+      if (!firstBounceGuard && scored.total >= minScore && criteriaEval.criteriaPct >= minCriteriaPct) {
         const action = isSessionOpenContinuous
           ? 'BUY_ZONE'
           : (currentSessionHOSE === 'ATO' || currentSessionHOSE === 'LUNCH_BREAK' ? 'WATCH' : 'NEXT_SESSION_WATCH');
@@ -596,6 +629,11 @@ function runDecisionPipeline({
           clvD: sd.clvD,
           clv15: sd.clv15,
           catalystVerdict: catEval?.verdict || null,
+          dnaTag: dna?.dnaTag || null,
+          dnaTagVi: dna?.dnaTagVi || null,
+          agentOverlay,
+          streakSessions: priorMemory ? (priorMemory.streakSessions + 1) : 1,
+          continuityNote: priorMemory?.note || null,
           smartMoney: sm ? {
             pattern: sm.pattern,
             foreignNetTodayBil: sm.foreignNetTodayBil,
@@ -607,7 +645,7 @@ function runDecisionPipeline({
           evidenceIds: sd.evidenceIds,
           cancelConditions: ['PRICE_ABOVE_MAX_ENTRY', 'SUPPORT_OR_STOP_LOST', 'REGIME_PANIC'],
         });
-      } else if (scored.total >= cfg.strategies.watchScoreMin) {
+      } else if (scored.total >= cfg.strategies.watchScoreMin || firstBounceGuard) {
         evaluatedSetups.push({
           symbol: sym,
           sector: inst.sector,
@@ -619,7 +657,12 @@ function runDecisionPipeline({
           strategyId: setup.strategyId,
           strategyName: setup.name,
           score: scored.total,
-          reasonCodes: [...setup.reasonCodes, `SCORE_BELOW_${minScore}`],
+          dnaTagVi: dna?.dnaTagVi || null,
+          continuityNote: priorMemory?.note || null,
+          reasonCodes: [
+            ...setup.reasonCodes,
+            firstBounceGuard ? 'FIRST_BOUNCE_AFTER_DOWNTREND_WAIT_CONFIRM' : `SCORE_BELOW_${minScore}`,
+          ],
           priceVnd: feat.currentPrice,
           changePct: feat.changePct,
         });
@@ -688,7 +731,7 @@ function runDecisionPipeline({
     ? (isSessionOpenContinuous ? 'BUY_OPPORTUNITIES' : 'NEXT_SESSION_PREP')
     : (earlyRadarList.length > 0 ? 'EARLY_RADAR_WATCH' : 'NO_TRADE');
 
-  return {
+  const pipelineResult = {
     schemaVersion: cfg.schemaVersion,
     ruleVersion: cfg.ruleVersion,
     asOf: asOf.toISOString(),
@@ -703,12 +746,30 @@ function runDecisionPipeline({
     watchList: topWatch,
     specialWatchList: specialWatchList.slice(0, cfg.notifications.topSpecialWatch),
     avoidList: avoidCandidates.slice(0, cfg.notifications.topAvoid),
+    agentTransitions: null,
+    agentMaturedToday: 0,
     nextStateUpdates: {
       marketRegime,
       specialWatchBySymbol: nextSpecialEpisodes,
       supplyDemandBySymbol: nextSupplyDemandState,
     },
   };
+
+  // V5.0: Cập nhật Trí nhớ đa phiên, đáo hạn tự học T+5 và sinh nhật ký chuyển trạng thái AI Agent
+  if (agentBridge && commitAgentMemory) {
+    const agentSync = agentBridge.onPipelineCompleted({
+      result: pipelineResult,
+      featuresMap,
+      shakeoutMap,
+      dnaMap,
+      quotesBySymbol,
+      asOf,
+    });
+    pipelineResult.agentTransitions = agentSync.transitions;
+    pipelineResult.agentMaturedToday = agentSync.maturedToday;
+  }
+
+  return pipelineResult;
 }
 
 module.exports = { runDecisionPipeline, scoreCandidate, evaluateBuyCriteria };

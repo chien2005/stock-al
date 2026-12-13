@@ -29,6 +29,7 @@ const { evaluateExitForSymbol } = require('../engines/exitEngine');
 const { LedgerService } = require('./ledgerService');
 const { StateStore } = require('./stateStore');
 const { ShadowTrackerService } = require('./shadowTrackerService');
+const { StockAgentMemoryBridge } = require('../learning/stockAgentMemoryBridge');
 const { syncEodSummaryToJournalAsync } = require('./journalSyncService');
 const { recordScanSnapshot } = require('./replayService');
 const {
@@ -44,6 +45,7 @@ let _ledgerService = null;
 let _stateStore = null;
 let _shadowTracker = null;
 let _shockDetector = null;
+let _agentBridge = null;
 let _lastScanResult = null;
 
 function getLedgerService() {
@@ -64,6 +66,11 @@ function getShadowTracker() {
 function getShockDetector() {
   if (!_shockDetector) _shockDetector = new IntradayShockDetector(20);
   return _shockDetector;
+}
+
+function getAgentMemoryBridge() {
+  if (!_agentBridge) _agentBridge = new StockAgentMemoryBridge();
+  return _agentBridge;
 }
 
 function getLastScanResult() {
@@ -219,7 +226,8 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEarlyR
     monthlyBarsBySymbol[sym] = aggregateTimeframeBars(dailyBarsBySymbol[sym], '1M', vn.dateStr);
   }
 
-  // 6. Chạy Decision Pipeline V4.0
+  // 6. Chạy Decision Pipeline V5.0 (Tích hợp Trí nhớ đa phiên, Stock DNA & Kho tri thức tự học)
+  const agentBridge = getAgentMemoryBridge();
   const result = runDecisionPipeline({
     universeResult,
     dailyBarsBySymbol,
@@ -234,6 +242,8 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEarlyR
     recentTapeBySymbol,
     shockState,
     activeCatalysts: newsCache?.catalysts || [],
+    agentBridge,
+    commitAgentMemory: true,
     macroContext,
     derivContext,
     ledgerSnapshot,
@@ -480,5 +490,6 @@ module.exports = {
   getStateStore,
   getShadowTracker,
   getShockDetector,
+  getAgentMemoryBridge,
   getLastScanResult,
 };

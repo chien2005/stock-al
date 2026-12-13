@@ -67,7 +67,7 @@ function makeDailyBars({ count = 70, startPrice = 20000, step = 100, volume = 10
 }
 
 console.log('═══════════════════════════════════════════════════════════════');
-console.log('🧪 CHẠY TEST SUITE P0/P1/V3.1/V4.0 — AI STOCK HUNTER T+ v4.0');
+console.log('🧪 CHẠY TEST SUITE P0/P1/V3.1/V4.0/V5.0 — AI STOCK HUNTER v5.0');
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 // ── 1. DATA & UNIT NORMALIZATION ──
@@ -1155,8 +1155,195 @@ test('V40-12', 'Decision Pipeline V4.0 End-to-End: Trả về earlyRadarList và
   assert(pipeRes.earlyRadarList.some(e => e.symbol === 'EARLY_SYM'), `EARLY_SYM phải xuất hiện trong earlyRadarList`);
 });
 
+// ═══════════════════════════════════════════════════════════════
+// V5.0 STATEFUL AI AGENT MEMORY, STOCK DNA & CLOSED-LOOP SELF-LEARNING (V50-01..V50-06)
+// ═══════════════════════════════════════════════════════════════
+
+test('V50-01', 'StockDnaProfiler (Zero Look-Ahead): Phân biệt chính xác DNA FAKEOUT_PRONE (phạt S02 -5đ) vs SHAKEOUT_MASTER (thưởng S08/S09 +4đ)', () => {
+  // Chuỗi 120 nến tạo 5 lần breakout đỉnh 15p nhưng đều bị xả ngược -3% trong T+5 -> FAKEOUT_PRONE
+  const fakeBars = makeDailyBars({ count: 120, startPrice: 20000, step: 0, volume: 1000000 });
+  for (let idx of [30, 48, 66, 84, 102]) {
+    fakeBars[idx].open = 20100;
+    fakeBars[idx].high = 21100;
+    fakeBars[idx].low = 20050;
+    fakeBars[idx].close = 21000; // Vượt đỉnh 15p (20200)
+    fakeBars[idx + 1].close = 20300;
+    fakeBars[idx + 2].close = 19700; // Xả thủng đỉnh cũ
+    fakeBars[idx + 5].close = 19400; // T+5 lỗ sâu
+  }
+  sh.stockLearning.clearDnaCache();
+  const fakeDna = sh.stockLearning.computeStockDnaProfile('FAKE_SYM', fakeBars);
+  assert.strictEqual(fakeDna.available, true);
+  assert.strictEqual(fakeDna.dnaTag, 'FAKEOUT_PRONE', `Phải nhận diện FAKEOUT_PRONE, nhận ${fakeDna.dnaTag}`);
+  const fakeFit = sh.stockLearning.scoreDnaStrategyFit(fakeDna, 'S02');
+  assert.strictEqual(fakeFit.delta, -5);
+
+  // Chuỗi 120 nến tăng mượt có 5 cú đạp rũ thủng MA9 rồi lấy lại MA9 và giữ mặt bằng giá cao hơn hẳn -> SHAKEOUT_MASTER
+  const shkBars = makeDailyBars({ count: 120, startPrice: 20000, step: 40, volume: 1000000 });
+  for (let idx of [28, 45, 62, 79, 96]) {
+    const baseC = shkBars[idx - 1].close;
+    shkBars[idx].open = baseC;
+    shkBars[idx].low = baseC - 1300;
+    shkBars[idx].close = baseC - 400;
+    shkBars[idx + 1].open = baseC - 300;
+    shkBars[idx + 1].close = baseC + 150;
+    shkBars[idx + 1].high = baseC + 250;
+    shkBars[idx + 1].low = baseC - 350;
+    // Nâng mặt bằng giá tất cả các phiên sau đó để mô phỏng sóng tăng bền vững sau rũ bỏ
+    for (let k = idx + 2; k < shkBars.length; k++) {
+      const lift = Math.min(1200, (k - idx - 1) * 220);
+      shkBars[k].open += lift;
+      shkBars[k].high += lift;
+      shkBars[k].low += lift;
+      shkBars[k].close += lift;
+    }
+  }
+  const shkDna = sh.stockLearning.computeStockDnaProfile('SHK_SYM', shkBars);
+  assert.strictEqual(shkDna.dnaTag, 'SHAKEOUT_MASTER', `Phải nhận diện SHAKEOUT_MASTER, nhận ${shkDna.dnaTag}`);
+  const shkFit = sh.stockLearning.scoreDnaStrategyFit(shkDna, 'S08');
+  assert.strictEqual(shkFit.delta, 4);
+});
+
+test('V50-02', 'StockMemoryEngine Anti-Flip-Flop: Mã đang EARLY_RADAR rung lắc nhẹ 1 phiên trên mốc bảo vệ -> HOLD_THESIS_PULLBACK (không lật kèo/xóa sổ vô cớ)', () => {
+  const mem = new sh.stockLearning.StockMemoryEngine(null);
+  const featD1 = new Map([['FPT', { currentPrice: 50000, changePct: 0.8, rs5: 1.5, daily: { ma9: 49500, atr14: 1000, rvolPartial: 1.1 } }]]);
+  const shkD1 = new Map([['FPT', { stage: 'STAGE_2_ADVANCE', verdict: 'NEUTRAL' }]]);
+
+  // Ngày 1: FPT vào EARLY_RADAR (S10)
+  mem.observePipelineResult({
+    asOf: new Date('2026-12-09T14:50:00+07:00'),
+    featuresMap: featD1, shakeoutMap: shkD1, dnaMap: new Map(),
+    earlyRadarList: [{ symbol: 'FPT', strategyId: 'S10', invalidationLevel: 48500 }],
+  });
+
+  // Ngày 2: FPT rung lắc nhẹ -0.6% về 49.7 (chưa thủng 48.5 & vẫn trên MA9-0.65ATR), không có trong earlyRadarList hôm nay
+  const featD2 = new Map([['FPT', { currentPrice: 49700, changePct: -0.6, rs5: 1.1, daily: { ma9: 49600, atr14: 1000, rvolPartial: 0.8 } }]]);
+  const tr2 = mem.observePipelineResult({
+    asOf: new Date('2026-12-10T14:50:00+07:00'),
+    featuresMap: featD2, shakeoutMap: shkD1, dnaMap: new Map(),
+    earlyRadarList: [],
+  });
+  assert.strictEqual(mem.getSymbolMemory('FPT').activeThesis.state, 'HOLD_THESIS_PULLBACK');
+  assert(tr2.thesisPullbacks.some(p => p.symbol === 'FPT'), 'Phải báo HOLD_THESIS_PULLBACK trong transitions');
+
+  // Ngày 3: FPT bật lại thành BUY -> phải ghi nhận THĂNG CẤP và có continuityBonus > 0!
+  const prior3 = mem.getPriorContextForSymbol('FPT', '2026-12-11');
+  assert(prior3.streakSessions >= 2 && prior3.continuityBonus >= 4, `Chuỗi giữ nền phải thưởng điểm liên tục, nhận bonus=${prior3.continuityBonus}`);
+  const featD3 = new Map([['FPT', { currentPrice: 51200, changePct: 3.0, rs5: 3.2, daily: { ma9: 49800, atr14: 1000, rvolPartial: 1.6 } }]]);
+  const tr3 = mem.observePipelineResult({
+    asOf: new Date('2026-12-11T14:50:00+07:00'),
+    featuresMap: featD3, shakeoutMap: shkD1, dnaMap: new Map(),
+    buySignals: [{ symbol: 'FPT', strategyId: 'S10', tradePlan: { stopVnd: 49000 } }],
+  });
+  assert(tr3.upgraded.some(u => u.symbol === 'FPT' && u.toState === 'ACTIVE_BUY'), 'FPT phải xuất hiện ở mục THĂNG CẤP -> ĐIỂM MUA');
+});
+
+test('V50-03', 'StockMemoryEngine First-Bounce Guard: Mã nằm Stage 4 liên tiếp 5 phiên -> hồi phiên đầu phải gắn TURNAROUND_WATCH & isFirstBounceAfterDowntrend=true', () => {
+  const mem = new sh.stockLearning.StockMemoryEngine(null);
+  const dates = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-07'];
+  for (const d of dates) {
+    mem.observePipelineResult({
+      asOf: new Date(`${d}T14:50:00+07:00`),
+      featuresMap: new Map([['DOWN_X', { currentPrice: 18000, changePct: -1.5, rs5: -4.0, daily: { ma9: 19200, atr14: 500 } }]]),
+      shakeoutMap: new Map([['DOWN_X', { stage: 'STAGE_4_MARKDOWN', verdict: 'REAL_BREAKDOWN_SOW' }]]),
+      dnaMap: new Map(),
+    });
+  }
+  const prior = mem.getPriorContextForSymbol('DOWN_X', '2026-12-08');
+  assert.strictEqual(prior.avoidStreakSessions, 5);
+  assert.strictEqual(prior.isFirstBounceAfterDowntrend, true);
+
+  // Phiên ngày 08 hồi lấy lại MA9 + RS5 dương -> TURNAROUND_WATCH (chuyển pha từ yếu sang mạnh!)
+  const tr = mem.observePipelineResult({
+    asOf: new Date('2026-12-08T14:50:00+07:00'),
+    featuresMap: new Map([['DOWN_X', { currentPrice: 19400, changePct: 4.0, rs5: 1.5, daily: { ma9: 19100, atr14: 500 } }]]),
+    shakeoutMap: new Map([['DOWN_X', { stage: 'STAGE_1_BASE_OR_TURN', verdict: 'CONFIRMED_SHAKEOUT_RECLAIM' }]]),
+    dnaMap: new Map(),
+  });
+  assert(tr.turnarounds.some(t => t.symbol === 'DOWN_X' && t.priorAvoidDays === 5), 'Phải phát hiện CHUYỂN PHA sau 5 phiên Stage 4');
+});
+
+test('V50-04', 'StockKnowledgeStore Bayesian Shrinkage & Clustering: < 8 mẫu giữ OBSERVED (0đ); >= 15 mẫu trên >= 5 phiên nâng VALIDATED với overlay giới hạn [-10, +10]', () => {
+  const ks = new sh.stockLearning.StockKnowledgeStore({ filePath: null });
+  // Nạp 5 lệnh thắng -> vẫn dưới ngưỡng 8 -> OBSERVED, overlay PHẢI = 0 (chống học vẹt!)
+  for (let i = 1; i <= 5; i++) {
+    ks.commitMaturedObservation({
+      episodeId: `EP_${i}`, symbol: `S${i}`, entryDate: `2026-10-0${i}`,
+      strategyId: 'S09', regime: 'UPTREND_STRONG', outcome: 'WIN', netRetPct: 5.0,
+    });
+  }
+  // Nạp trùng episodeId EP_1 -> KHÔNG được cộng trùng!
+  ks.commitMaturedObservation({
+    episodeId: 'EP_1', symbol: 'S1', entryDate: '2026-10-01',
+    strategyId: 'S09', regime: 'UPTREND_STRONG', outcome: 'WIN', netRetPct: 5.0,
+  });
+  const earlyOv = ks.getLearningOverlay({ regime: 'UPTREND_STRONG', strategyId: 'S09' });
+  assert.strictEqual(earlyOv.status, 'OBSERVED');
+  assert.strictEqual(earlyOv.samples, 5);
+  assert.strictEqual(earlyOv.overlayPts, 0);
+
+  // Nạp đủ 16 mẫu thắng trên nhiều phiên -> VALIDATED, overlay dương và <= +10
+  for (let i = 6; i <= 16; i++) {
+    ks.commitMaturedObservation({
+      episodeId: `EP_${i}`, symbol: `S${i}`, entryDate: `2026-10-${String(i).padStart(2, '0')}`,
+      strategyId: 'S09', regime: 'UPTREND_STRONG', outcome: 'WIN', netRetPct: 6.0,
+    });
+  }
+  const valOv = ks.getLearningOverlay({ regime: 'UPTREND_STRONG', strategyId: 'S09' });
+  assert.strictEqual(valOv.status, 'VALIDATED');
+  assert(valOv.overlayPts >= 4 && valOv.overlayPts <= 10, `Overlay dương phải nằm trong [4, 10], nhận ${valOv.overlayPts}`);
+
+  // Nạp 16 mẫu thua cho S02 trong RANGE_WIDE -> VALIDATED, overlay âm và >= -10
+  for (let i = 1; i <= 16; i++) {
+    ks.commitMaturedObservation({
+      episodeId: `LOSS_${i}`, symbol: `L${i}`, entryDate: `2026-11-${String(i).padStart(2, '0')}`,
+      strategyId: 'S02', regime: 'RANGE_WIDE', outcome: 'LOSS', netRetPct: -3.5,
+    });
+  }
+  const negOv = ks.getLearningOverlay({ regime: 'RANGE_WIDE', strategyId: 'S02' });
+  assert.strictEqual(negOv.status, 'VALIDATED');
+  assert(negOv.overlayPts <= -4 && negOv.overlayPts >= -10, `Overlay phạt phải nằm trong [-10, -4], nhận ${negOv.overlayPts}`);
+});
+
+test('V50-05', 'StockKnowledgeStore Delayed T+5 Causal Evaluation: Đo retT2 tại T+2 và tự đáo hạn nạp tri thức đúng tại T+5', () => {
+  const ks = new sh.stockLearning.StockKnowledgeStore({ filePath: null });
+  ks.recordPendingSignal({
+    symbol: 'IDC', dateStr: '2026-12-01', signalType: 'EARLY_RADAR',
+    strategyId: 'S10', regime: 'RANGE_WIDE', entryPriceVnd: 35000, stopVnd: 33500, tpRef1: 37500,
+  });
+
+  // T+2 (2026-12-03): Chưa đáo hạn, ghi nhận retT2Pct
+  const r2 = ks.evaluatePendingOutcomes(new Map([['IDC', { priceVnd: 36050, highVnd: 36200, lowVnd: 35100, quality: 'VALID' }]]), new Date('2026-12-03T14:50:00+07:00'));
+  assert.strictEqual(r2.maturedCount, 0);
+  assert.strictEqual(ks.state.pendingObservations[0].retT2Pct, 3);
+
+  // T+5 (2026-12-08): Đáo hạn thành WIN
+  const r5 = ks.evaluatePendingOutcomes(new Map([['IDC', { priceVnd: 37800, highVnd: 38000, lowVnd: 36500, quality: 'VALID' }]]), new Date('2026-12-08T14:50:00+07:00'));
+  assert.strictEqual(r5.maturedCount, 1);
+  assert.strictEqual(ks.state.totalMatured, 1);
+  assert.strictEqual(ks.state.maturedHistory[0].outcome, 'WIN');
+});
+
+test('V50-06', 'Notifier V5.0 Formatters: Hiển thị khối Trí Nhớ AI Agent trong báo cáo chính, /hoso & /hoc chuẩn HTML', () => {
+  const dossier = {
+    symbol: 'FPT',
+    dna: { available: true, sampleBars: 180, dnaTagVi: 'Đi mượt bám MA9 bài bản', whipsawIndex: 0.21, medianAtrPct: 2.1, shakeoutReclaimRate: 62, shakeoutSamples: 8, shakeoutAvgT5Pct: 3.4, breakoutFollowThroughRate: 55, fakeoutRate: 25, breakoutSamples: 6, ma9WinRateT5: 64, ma9Samples: 14, ma9AvgT5Pct: 2.8 },
+    memory: { activeThesis: { state: 'EARLY_RADAR', strategyId: 'S10', sinceDate: '2026-12-09', originPriceVnd: 47000, streakSessions: 3, invalidationLevel: 45500 }, recentTimeline: [{ dateStr: '2026-12-11', priceVnd: 47600, changePct: 1.2, rs5: 1.68, thesisState: 'EARLY_RADAR', strategyId: 'S10' }] },
+  };
+  const hosoMsg = sh.notifierService.formatStockDossier(dossier);
+  assert(hosoMsg.includes('HỒ SƠ AI AGENT — FPT') && hosoMsg.includes('Đi mượt bám MA9 bài bản') && hosoMsg.includes('Chuỗi <b>3 phiên</b>'));
+
+  const hocMsg = sh.notifierService.formatLearningDashboard({
+    totalMatured: 120, pendingCount: 8, validatedBins: 4, provisionalBins: 3,
+    buyAccuracyPct: 54.5, buySamples: 22, earlyRadarAccuracyPct: 58.2, earlyRadarSamples: 98,
+    topPositiveEdges: [{ regime: 'UPTREND_STRONG', strategyId: 'S09', status: 'VALIDATED', overlayPts: 6, shrunkWinProb: 0.56, expectancyPct: 2.4, wins: 12, losses: 6 }],
+    topNegativeTraps: [{ regime: 'RANGE_WIDE', strategyId: 'S02', status: 'VALIDATED', overlayPts: -5, shrunkWinProb: 0.31, expectancyPct: -1.8, wins: 4, losses: 14 }],
+  });
+  assert(hocMsg.includes('KHO TRI THỨC') && hocMsg.includes('UPTREND_STRONG × S09') && hocMsg.includes('AI <b>+6đ</b>'));
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
-console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V4.0: ${passed} PASSED | ${failed} FAILED`);
+console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V5.0: ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 if (failed > 0) process.exit(1);

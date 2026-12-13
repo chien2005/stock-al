@@ -123,6 +123,7 @@ const REASON_LABELS = {
   POCKET_PIVOT_PRE_BREAKOUT: 'Pocket Pivot tiền lớn vào ngay trong nền',
   VCP_MINI_CONTRACTION: 'Biên độ siết chặt (VCP mini)',
   MA9_QUIET_BASE_READY: 'Nền MA9 hướng lên cạn cung, sắp kích hoạt',
+  FIRST_BOUNCE_AFTER_DOWNTREND_WAIT_CONFIRM: 'Phiên hồi đầu sau chuỗi giảm sâu — chờ giữ nền xác nhận',
 };
 
 const EXIT_ACTION_LABELS = {
@@ -166,11 +167,16 @@ function formatBuyLine(sig) {
   const smStr = sig.smartMoney?.foreignNet5dBil !== null && sig.smartMoney?.foreignNet5dBil !== undefined
     ? ` | NN 5p: ${sig.smartMoney.foreignNet5dBil >= 0 ? '+' : ''}${sig.smartMoney.foreignNet5dBil} tỷ`
     : '';
+  const dnaStr = sig.dnaTagVi ? ` | 🧬 ${escHtml(sig.dnaTagVi)}` : '';
+  const learnStr = sig.agentOverlay && sig.agentOverlay.totalDelta !== 0
+    ? ` | 🧠 AI ${sig.agentOverlay.totalDelta > 0 ? '+' : ''}${sig.agentOverlay.totalDelta}đ`
+    : '';
+  const contLine = sig.continuityNote ? `\n  📌 <i>${escHtml(sig.continuityNote)}</i>` : '';
   return (
     `• <b>[${sig.sector} | ${tierTag}${trancheTag}] ${sig.symbol}</b> (${sig.strategyId}) | Điểm: <b>${sig.score}/100</b> (${critPct}%${missingStr}) | Tin cậy: ${confVi}\n` +
     `  Vùng mua: <b>${fmtK(p.entryZone.min)} – ${fmtK(p.entryZone.max)}</b> | SL: <b>${fmtK(p.stopVnd)}</b> (-${p.stopDistancePct}%) | TP1: <b>${fmtK(p.tpRef1)}</b> (R:R ${p.rrNet})\n` +
-    `  KL gợi ý: <b>${sig.recommendedQty} cp</b>${advTag} (~${(sig.estimatedCashRequiredVnd / 1e6).toFixed(1)}tr | RR ${sig.riskPctOfNav}% NAV)${smStr}\n` +
-    `  Lý do: ${reasonsVi} (KL ${sig.rvolD ?? 'N/A'}x TB)`
+    `  KL gợi ý: <b>${sig.recommendedQty} cp</b>${advTag} (~${(sig.estimatedCashRequiredVnd / 1e6).toFixed(1)}tr | RR ${sig.riskPctOfNav}% NAV)${smStr}${dnaStr}${learnStr}\n` +
+    `  Lý do: ${reasonsVi} (KL ${sig.rvolD ?? 'N/A'}x TB)${contLine}`
   );
 }
 
@@ -237,6 +243,31 @@ function formatMainScanReport(result, label = null) {
     lines.push('');
   }
 
+  // ── 0. V5.0 TRÍ NHỚ AI AGENT — DIỄN BIẾN ĐA PHIÊN (Chống lật kèo, nối mạch phân tích giữa các ngày) ──
+  const tr = result.agentTransitions;
+  if (tr) {
+    const hasChanges = (tr.upgraded?.length || 0) + (tr.continuing?.length || 0) + (tr.turnarounds?.length || 0) + (tr.thesisPullbacks?.length || 0) + (tr.invalidated?.length || 0) > 0;
+    if (hasChanges) {
+      lines.push(`<b>🧠 TRÍ NHỚ AI AGENT — DIỄN BIẾN SO VỚI PHIÊN TRƯỚC:</b>`);
+      for (const u of (tr.upgraded || []).slice(0, 3)) {
+        lines.push(`• ⬆️ <b>${u.symbol}</b>: ${escHtml(u.summary)}`);
+      }
+      for (const c of (tr.continuing || []).slice(0, 4)) {
+        lines.push(`• 🔁 <b>${c.symbol}</b> (${c.strategyId || c.state}): ${escHtml(c.summary)}${c.dnaTagVi ? ` | 🧬 ${escHtml(c.dnaTagVi)}` : ''}`);
+      }
+      for (const t of (tr.turnarounds || []).slice(0, 3)) {
+        lines.push(`• 🔄 <b>${t.symbol}</b> [CHUYỂN PHA]: ${escHtml(t.summary)}`);
+      }
+      for (const p of (tr.thesisPullbacks || []).slice(0, 2)) {
+        lines.push(`• ⏸️ <b>${p.symbol}</b> [GIỮ LUẬN ĐIỂM]: ${escHtml(p.summary)}`);
+      }
+      for (const inv of (tr.invalidated || []).slice(0, 3)) {
+        lines.push(`• ❌ <b>${inv.symbol}</b>: ${escHtml(inv.summary)}`);
+      }
+      lines.push('');
+    }
+  }
+
   // ── 1. KHUYẾN NGHỊ MUA / THEO DÕI PHIÊN KẾ ──
   if (result.buySignals && result.buySignals.length > 0) {
     const title = isPostClose ? '🔵 THEO DÕI PHIÊN KẾ TIẾP (Đạt từ 70% tiêu chí):' : '🟢 KHUYẾN NGHỊ MUA MỚI T+ (Đạt từ 70% tiêu chí):';
@@ -249,14 +280,16 @@ function formatMainScanReport(result, label = null) {
   }
   lines.push('');
 
-  // ── 1b. RADAR SỚM MA9 / RŨ GÃY / RÚT CHÂN (V4.0) ──
+  // ── 1b. RADAR SỚM MA9 / RŨ GÃY / RÚT CHÂN (V4.0/V5.0) ──
   if (result.earlyRadarList && result.earlyRadarList.length > 0) {
     lines.push(`<b>🧲 RADAR SỚM MA9 (SẮP NỔ / ĐANG LẤY LẠI NỀN — Tối đa 6 mã):</b>`);
     for (const er of result.earlyRadarList.slice(0, 6)) {
       const reasonsVi = translateReasons(er.reasonCodes?.slice(0, 2) || []).join(', ');
+      const streakStr = er.streakSessions && er.streakSessions >= 2 ? ` | 📌 Phiên #${er.streakSessions}` : '';
+      const dnaStr = er.dnaTagVi ? ` | 🧬 ${escHtml(er.dnaTagVi)}` : '';
       lines.push(
-        `• <b>${er.symbol}</b> (${er.sector} | ${er.strategyId}): Giá <b>${fmtK(er.priceVnd)}</b> (${fmtSignedPct(er.changePct)}) | ` +
-        `MA9: ${fmtK(er.ma9Vnd)} | RS5: ${er.rs5 ?? 'N/A'} — ${reasonsVi}`
+        `• <b>${er.symbol}</b> (${er.sector} | ${er.strategyId}${streakStr}): Giá <b>${fmtK(er.priceVnd)}</b> (${fmtSignedPct(er.changePct)}) | ` +
+        `MA9: ${fmtK(er.ma9Vnd)} | RS5: ${er.rs5 ?? 'N/A'}${dnaStr} — ${escHtml(reasonsVi)}`
       );
     }
     lines.push('');
@@ -410,14 +443,105 @@ function formatEarlyRadarAlert(earlyRadarList = [], result, asOf = new Date()) {
   return lines.join('\n');
 }
 
+function formatStockDossier(dossier, feat = null, shk = null, meta = null) {
+  const sym = dossier.symbol;
+  const dna = dossier.dna || {};
+  const mem = dossier.memory;
+  const lines = [
+    `🗂️ <b>HỒ SƠ AI AGENT — ${sym}${meta?.sector ? ` (${escHtml(meta.sector)})` : ''}</b>`,
+  ];
+
+  if (feat) {
+    lines.push(
+      `• Hiện tại: <b>${fmtK(feat.currentPrice)}</b> (${fmtSignedPct(feat.changePct)}) | MA9: <b>${fmtK(feat.daily?.ma9)}</b> | MA20: ${fmtK(feat.daily?.ma20)} | RS5: <b>${feat.rs5 ?? 'N/A'}</b>`
+    );
+  }
+  if (shk) {
+    lines.push(`• Giai đoạn Weinstein: <b>${escHtml(shk.stage)}</b> | Rũ bỏ/Đạp thật: <b>${escHtml(shk.verdict)}</b>${shk.shakeoutScore !== null ? ` (${shk.shakeoutScore}/100)` : ''}`);
+  }
+
+  lines.push('');
+  lines.push(`<b>🧬 TÍNH CÁCH BIẾN ĐỘNG (DNA ${dna.sampleBars || 0} phiên):</b>`);
+  if (dna.available) {
+    lines.push(`• Đặc tính: <b>${escHtml(dna.dnaTagVi)}</b> | Độ nhiễu (Whipsaw): ${dna.whipsawIndex ?? 'N/A'} | ATR trung vị: <b>${dna.medianAtrPct ?? 'N/A'}%</b>`);
+    lines.push(`• Xác suất rũ gãy rồi bật lại T+5: <b>${dna.shakeoutReclaimRate !== null ? `${dna.shakeoutReclaimRate}%` : 'N/A'}</b> (${dna.shakeoutSamples} lần${dna.shakeoutAvgT5Pct !== null ? `, TB ${dna.shakeoutAvgT5Pct >= 0 ? '+' : ''}${dna.shakeoutAvgT5Pct}%` : ''})`);
+    lines.push(`• Xác suất vượt đỉnh đi tiếp vs Fake Breakout: <b>${dna.breakoutFollowThroughRate !== null ? `${dna.breakoutFollowThroughRate}%` : 'N/A'}</b> đi tiếp / <b>${dna.fakeoutRate !== null ? `${dna.fakeoutRate}%` : 'N/A'}</b> bị xả (${dna.breakoutSamples} lần)`);
+    lines.push(`• Độ tin cậy bám MA9 (T+5): <b>${dna.ma9WinRateT5 !== null ? `${dna.ma9WinRateT5}%` : 'N/A'}</b> (${dna.ma9Samples} lần${dna.ma9AvgT5Pct !== null ? `, TB ${dna.ma9AvgT5Pct >= 0 ? '+' : ''}${dna.ma9AvgT5Pct}%` : ''})`);
+  } else {
+    lines.push(`• <i>Chưa đủ lịch sử 40 phiên để trích xuất DNA.</i>`);
+  }
+
+  lines.push('');
+  lines.push(`<b>🧠 TRÍ NHỚ ĐA PHIÊN &amp; LUẬN ĐIỂM HIỆN TẠI:</b>`);
+  if (mem?.activeThesis) {
+    const th = mem.activeThesis;
+    lines.push(`• Luận điểm mở: <b>${escHtml(th.state)}</b> (${th.strategyId || 'THEO DÕI'}) — Chuỗi <b>${th.streakSessions} phiên</b> từ ${th.sinceDate} @ ${fmtK(th.originPriceVnd)}`);
+    if (th.invalidationLevel) lines.push(`• Mốc hủy luận điểm: <b>${fmtK(th.invalidationLevel)}</b>`);
+  } else {
+    lines.push(`• Luận điểm hiện tại: <i>Không có luận điểm mua/radar đang mở.</i>`);
+  }
+
+  const timeline = mem?.recentTimeline || [];
+  if (timeline.length > 0) {
+    lines.push(`• Nhật ký ${timeline.length} phiên gần nhất:`);
+    for (const row of timeline.slice(-7)) {
+      lines.push(
+        `  - <code>${row.dateStr}</code>: ${fmtK(row.priceVnd)} (${fmtSignedPct(row.changePct)}) | RS5 ${row.rs5 ?? 'N/A'} | <b>${escHtml(row.thesisState)}</b>${row.strategyId ? ` [${row.strategyId}]` : ''}`
+      );
+    }
+  } else {
+    lines.push(`• <i>Chưa có lịch sử đa phiên cho mã này (tự động tích lũy từ phiên quét kế tiếp).</i>`);
+  }
+
+  return lines.join('\n');
+}
+
+function formatLearningDashboard(summary) {
+  const lines = [
+    `🧠 <b>KHO TRI THỨC &amp; TỰ HỌC AI CƠ SỞ T+ (V5.0)</b>`,
+    `• Tổng kinh nghiệm đã đáo hạn (T+5 / Đóng lệnh): <b>${summary.totalMatured}</b> | Đang theo dõi T+5: <b>${summary.pendingCount}</b>`,
+    `• Cụm tri thức đã kiểm chứng (Validated / Provisional): <b>${summary.validatedBins}</b> / <b>${summary.provisionalBins}</b>`,
+  ];
+  if (summary.buySamples > 0) {
+    lines.push(`• Độ chính xác Tín hiệu MUA (T+5): <b>${summary.buyAccuracyPct}%</b> (${summary.buySamples} mẫu)`);
+  }
+  if (summary.earlyRadarSamples > 0) {
+    lines.push(`• Độ chính xác Radar Sớm MA9 (T+5): <b>${summary.earlyRadarAccuracyPct}%</b> (${summary.earlyRadarSamples} mẫu)`);
+  }
+
+  if ((summary.topPositiveEdges || []).length > 0) {
+    lines.push('');
+    lines.push(`🟢 <b>Bối cảnh × Chiến lược có Lợi thế thực chứng (AI tự thưởng điểm):</b>`);
+    for (const b of summary.topPositiveEdges) {
+      lines.push(`• <b>${b.regime} × ${b.strategyId}</b> [${b.status}]: AI <b>+${b.overlayPts}đ</b> | WR co giãn: <b>${(b.shrunkWinProb * 100).toFixed(1)}%</b> | Exp: <b>+${b.expectancyPct}%</b> (${b.wins + b.losses} mẫu)`);
+    }
+  }
+
+  if ((summary.topNegativeTraps || []).length > 0) {
+    lines.push('');
+    lines.push(`🔴 <b>Bối cảnh × Chiến lược kém hiệu quả (AI tự phạt điểm để né bẫy):</b>`);
+    for (const b of summary.topNegativeTraps) {
+      lines.push(`• <b>${b.regime} × ${b.strategyId}</b> [${b.status}]: AI <b>${b.overlayPts}đ</b> | WR co giãn: <b>${(b.shrunkWinProb * 100).toFixed(1)}%</b> | Exp: <b>${b.expectancyPct}%</b> (${b.wins + b.losses} mẫu)`);
+    }
+  }
+
+  if (summary.totalMatured === 0) {
+    lines.push(`\n<i>Kho tri thức đang ở trạng thái khởi tạo — chạy Walk-Forward Seed hoặc tích lũy sau các phiên T+5 để kích hoạt Learning Overlay.</i>`);
+  }
+  return lines.join('\n');
+}
+
 module.exports = {
   formatMainScanReport,
   formatCompactBuyAlert,
   formatShockAlert,
   formatEarlyRadarAlert,
   formatUrgentExitAlert,
+  formatStockDossier,
+  formatLearningDashboard,
   fmtK,
   fmtSignedPct,
+  escHtml,
   REGIME_LABELS,
   SPECIAL_WATCH_LABELS,
   AVOID_LABELS,

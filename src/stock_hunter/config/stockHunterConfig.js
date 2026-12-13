@@ -37,8 +37,8 @@ const HOLIDAYS_BY_YEAR = {
 const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
 
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '4.0',
-  ruleVersion: '4.0.0',
+  schemaVersion: '5.0',
+  ruleVersion: '5.0.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
