@@ -1,5 +1,5 @@
 /**
- * AI STOCK HUNTER V3.0 - Public Module Entry Point
+ * AI STOCK HUNTER V4.0 - Public Module Entry Point
  */
 
 const { STOCK_HUNTER_CONFIG, HOLIDAYS_BY_YEAR } = require('./config/stockHunterConfig');
@@ -9,12 +9,16 @@ const tickRules = require('./core/tickRules');
 const marketDataProvider = require('./data/marketDataProvider');
 const smartMoneyProvider = require('./data/smartMoneyProvider');
 const eventCalendarService = require('./data/eventCalendarService');
+const vnNewsRadarService = require('./data/vnNewsRadarService');
 const universe = require('./engines/universe');
 const features = require('./engines/features');
 const zones = require('./engines/zones');
 const marketRegime = require('./engines/marketRegime');
 const sectorRotation = require('./engines/sectorRotation');
 const supplyDemand = require('./engines/supplyDemand');
+const shakeoutClassifier = require('./engines/shakeoutClassifier');
+const orderbookTape = require('./engines/orderbookTape');
+const { IntradayShockDetector } = require('./engines/intradayShockDetector');
 const specialWatch = require('./engines/specialWatch');
 const avoidList = require('./engines/avoidList');
 const strategies = require('./engines/strategies');
@@ -42,12 +46,16 @@ module.exports = {
   marketDataProvider,
   smartMoneyProvider,
   eventCalendarService,
+  vnNewsRadarService,
   universe,
   features,
   zones,
   marketRegime,
   sectorRotation,
   supplyDemand,
+  shakeoutClassifier,
+  orderbookTape,
+  IntradayShockDetector,
   specialWatch,
   avoidList,
   strategies,

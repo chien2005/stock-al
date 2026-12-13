@@ -1,16 +1,15 @@
 /**
- * AI STOCK HUNTER V3.0 - Scan Orchestrator & Position Guardian Runner
- * Nâng cấp V3.0:
- * - Fix P1-03: In-memory daily cache (0 lần đọc file 25MB trên mỗi 45s Guardian!)
- * - Fix P1-01: Quét 15m có chọn lọc Top 30 ứng viên + Held + SpecialWatch kết hợp Incremental 15m Cache
- * - Fix P1-05: Đồng bộ `ledgerService.syncMarkPrices()` TRƯỚC khi chạy `updateLotStop`
- * - Tích hợp Smart Money 10D, Corporate Events GDKHQ, Macro 08:00 & VN30F Basis Bridge
- * - Compact Delta Alert (tối đa 1 BUY Alert / mã / ngày) + Shadow Paper Auto-Tracker + Journal Sync
+ * AI STOCK HUNTER V4.0 - Scan Orchestrator, Shock Radar, News Radar & Position Guardian Runner
+ * Nâng cấp V4.0:
+ * - Intraday Shock Detector (3m rolling tape chuẩn hóa theo ATR14 từng mã)
+ * - Vietnam Realtime News & AI Catalyst Radar (5m RSS + AI Classifier + News×Tape)
+ * - Early Inflection Radar alerts (10:30, 13:45, 14:10) cho nhóm bám MA9 / Shakeout Probation
+ * - Kế thừa toàn bộ V3.1: In-memory daily cache, Adaptive Liquidity Gate, Smart Money 10D, GDKHQ, Compact Delta Alert
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { SEED_INSTRUMENTS, getInstrumentMeta } = require('../config/universeSeed');
-const { toVnComponents, sessionAt, isTradingDay } = require('../core/calendar');
+const { toVnComponents, sessionAt, isTradingDay, isContinuousSession } = require('../core/calendar');
 const {
   refreshDailyCache,
   loadDailyCache,
@@ -21,8 +20,10 @@ const {
 } = require('../data/marketDataProvider');
 const { loadSmartMoneyCache, refreshSmartMoneyCache } = require('../data/smartMoneyProvider');
 const { loadEventsCache, refreshEventsCache, buildEventFlagsBySymbol } = require('../data/eventCalendarService');
+const { loadNewsCatalystCache, pollVietnamNewsCatalysts } = require('../data/vnNewsRadarService');
 const { loadTodayMacroContext, getDerivativesCrossContext } = require('./contextBridge');
 const { buildActiveUniverse } = require('../engines/universe');
+const { IntradayShockDetector } = require('../engines/intradayShockDetector');
 const { runDecisionPipeline } = require('../engines/decisionEngine');
 const { evaluateExitForSymbol } = require('../engines/exitEngine');
 const { LedgerService } = require('./ledgerService');
@@ -30,12 +31,19 @@ const { StateStore } = require('./stateStore');
 const { ShadowTrackerService } = require('./shadowTrackerService');
 const { syncEodSummaryToJournalAsync } = require('./journalSyncService');
 const { recordScanSnapshot } = require('./replayService');
-const { formatMainScanReport, formatCompactBuyAlert, formatUrgentExitAlert } = require('./notifierService');
+const {
+  formatMainScanReport,
+  formatCompactBuyAlert,
+  formatShockAlert,
+  formatEarlyRadarAlert,
+  formatUrgentExitAlert,
+} = require('./notifierService');
 const { sendTelegramMessage } = require('../../telegramService');
 
 let _ledgerService = null;
 let _stateStore = null;
 let _shadowTracker = null;
+let _shockDetector = null;
 let _lastScanResult = null;
 
 function getLedgerService() {
@@ -53,22 +61,57 @@ function getShadowTracker() {
   return _shadowTracker;
 }
 
+function getShockDetector() {
+  if (!_shockDetector) _shockDetector = new IntradayShockDetector(20);
+  return _shockDetector;
+}
+
 function getLastScanResult() {
   return _lastScanResult;
 }
 
+/**
+ * Tính nhanh ATR14% từ RAM daily cache (0 disk I/O, < 3ms cho 131 mã) để chuẩn hóa Shock Detector
+ */
+function buildAtrPctMap(dailyBarsBySymbol = {}) {
+  const out = {};
+  for (const [sym, bars] of Object.entries(dailyBarsBySymbol)) {
+    if (!Array.isArray(bars) || bars.length < 15) continue;
+    const len = bars.length;
+    const start = Math.max(1, len - 14);
+    let trSum = 0;
+    let cnt = 0;
+    for (let i = start; i < len; i++) {
+      const b = bars[i];
+      const prevC = bars[i - 1]?.close || b.open || b.close;
+      const tr = Math.max(b.high - b.low, Math.abs(b.high - prevC), Math.abs(b.low - prevC));
+      if (Number.isFinite(tr) && tr > 0) {
+        trSum += tr;
+        cnt++;
+      }
+    }
+    const lastClose = bars[len - 1]?.close || 0;
+    if (cnt > 0 && lastClose > 0) {
+      out[sym] = parseFloat((((trSum / cnt) / lastClose) * 100).toFixed(2));
+    }
+  }
+  return out;
+}
+
 async function refreshPreMarketCache(force = true) {
-  console.log('\n🌅 [StockHunter V3.0] Cập nhật Cache 1D + Smart Money 10D + Lịch GDKHQ...');
+  console.log('\n🌅 [StockHunter V4.0] Cập nhật Cache 1D + Smart Money 10D + Lịch GDKHQ + Tin Nóng VN...');
   const symbols = SEED_INSTRUMENTS.map(i => i.symbol);
-  const [cache, smCache, evCache] = await Promise.all([
+  const [cache, smCache, evCache, newsRes] = await Promise.all([
     refreshDailyCache(SEED_INSTRUMENTS, force),
     refreshSmartMoneyCache(symbols, force).catch(() => loadSmartMoneyCache()),
     refreshEventsCache(symbols, force).catch(() => loadEventsCache()),
+    pollVietnamNewsCatalysts({ useAI: true }).catch(() => ({ activeCatalysts: loadNewsCatalystCache().catalysts || [] })),
   ]);
   console.log(
     `   ✅ Cache 1D: ${Object.keys(cache.barsBySymbol || {}).length} mã | ` +
     `SmartMoney: ${Object.keys(smCache?.foreignBySymbol || {}).length} mã | ` +
-    `Sự kiện sắp tới: ${(evCache?.events || []).length}`
+    `Sự kiện sắp tới: ${(evCache?.events || []).length} | ` +
+    `Tin nóng 24h: ${(newsRes?.activeCatalysts || []).length}`
   );
   return cache;
 }
@@ -113,12 +156,13 @@ function selectIntraday15mCandidates(universeResult, quotesBySymbol, ledgerSnaps
 /**
  * Thực thi 1 chu kỳ quét đầy đủ (Main Report hoặc 15m Delta Scan)
  */
-async function runStockHunterScan({ label = null, isMainReport = false, isEodReport = false, sendTelegram = true, forceCacheRefresh = false } = {}) {
+async function runStockHunterScan({ label = null, isMainReport = false, isEarlyRadarSlot = false, isEodReport = false, sendTelegram = true, forceCacheRefresh = false } = {}) {
   const asOf = new Date();
   const vn = toVnComponents(asOf);
   const ledgerService = getLedgerService();
   const stateStore = getStateStore();
   const shadowTracker = getShadowTracker();
+  const shockDetector = getShockDetector();
 
   let dailyCache = loadDailyCache();
   if (forceCacheRefresh || !dailyCache.barsBySymbol || Object.keys(dailyCache.barsBySymbol).length < 50) {
@@ -142,12 +186,18 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEodRep
   ledgerService.syncMarkPrices(quotesBySymbol);
   const ledgerSnapshot = ledgerService.reconcileAt(asOf);
 
-  // 2. Đọc Smart Money 10D, Lịch Sự Kiện GDKHQ, Macro 08:00 & Phái sinh VN30F Basis (in-memory, 0ms blocking)
+  // 2. Đọc Smart Money 10D, Lịch Sự Kiện GDKHQ, Tin Nóng 24h, Macro 08:00 & Phái sinh VN30F Basis (in-memory, 0ms blocking)
   const smCache = loadSmartMoneyCache();
   const evCache = loadEventsCache();
+  const newsCache = loadNewsCatalystCache();
   const metadataBySymbol = buildEventFlagsBySymbol(evCache.events || [], asOf);
   const macroContext = loadTodayMacroContext(asOf);
   const derivContext = getDerivativesCrossContext(asOf);
+
+  // Cập nhật snapshot vào rolling 3m tape để orderbookTape & shockState luôn nóng
+  const atrPctMap = buildAtrPctMap(dailyBarsBySymbol);
+  const shockState = shockDetector.recordSnapshot(quotesBySymbol, atrPctMap, derivContext, asOf);
+  const recentTapeBySymbol = shockDetector.getRecentTapeMap(4);
 
   // 3. Build Universe Gates (2-Tier: Tier A Verified + Tier B Auto-Screened)
   const universeResult = buildActiveUniverse(dailyBarsBySymbol, quotesBySymbol, metadataBySymbol);
@@ -169,7 +219,7 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEodRep
     monthlyBarsBySymbol[sym] = aggregateTimeframeBars(dailyBarsBySymbol[sym], '1M', vn.dateStr);
   }
 
-  // 6. Chạy Decision Pipeline V3.0
+  // 6. Chạy Decision Pipeline V4.0
   const result = runDecisionPipeline({
     universeResult,
     dailyBarsBySymbol,
@@ -181,6 +231,9 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEodRep
     vnindexLive: marketLiquidity?.vnindex || null,
     marketLiquidity,
     smartMoneyHistoryBySymbol: smCache?.foreignBySymbol || {},
+    recentTapeBySymbol,
+    shockState,
+    activeCatalysts: newsCache?.catalysts || [],
     macroContext,
     derivContext,
     ledgerSnapshot,
@@ -258,6 +311,15 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEodRep
         }
       }
     }
+
+    // 9c. V4.0: Early Inflection Radar (10:30, 13:45, 14:10) cho nhóm bám MA9 / Shakeout Probation
+    if (!isMainReport && isEarlyRadarSlot && result.earlyRadarList && result.earlyRadarList.length > 0) {
+      const radarKey = `EARLY_RADAR_${label || vn.timeLabel}_${vn.dateStr}`;
+      if (stateStore.shouldSend(radarKey, 60 * 60 * 1000, nowMs)) {
+        await sendTelegramMessage(formatEarlyRadarAlert(result.earlyRadarList, result, asOf));
+        stateStore.markSent(radarKey, nowMs);
+      }
+    }
   }
 
   return result;
@@ -319,13 +381,104 @@ async function runFastPositionGuardian() {
   }
 }
 
+/**
+ * V4.0: Luồng quét Sốc Bảng Điện 3 phút/lần (chỉ 4 chunk VPS realtime < 0.6s)
+ * Phát hiện đảo chiều diện rộng / bán tháo diện rộng TRƯỚC báo chí 3-15 phút
+ */
+async function runIntradayShockCheck({ sendTelegram = true, bypassSessionGuard = false } = {}) {
+  const asOf = new Date();
+  if (!bypassSessionGuard) {
+    if (!isTradingDay(asOf)) return null;
+    const session = sessionAt(asOf, 'HOSE');
+    if (!isContinuousSession(session)) return null;
+  }
+
+  const dailyCache = loadDailyCache();
+  const dailyBarsBySymbol = dailyCache.barsBySymbol || {};
+  const exchangeMap = {};
+  const symbols = SEED_INSTRUMENTS.map((i) => {
+    exchangeMap[i.symbol] = i.exchange;
+    return i.symbol;
+  });
+
+  const quotesBySymbol = await fetchRealtimeBatch(symbols, exchangeMap);
+  const atrPctMap = buildAtrPctMap(dailyBarsBySymbol);
+  const derivContext = getDerivativesCrossContext(asOf);
+  const shockDetector = getShockDetector();
+  const shockState = shockDetector.recordSnapshot(quotesBySymbol, atrPctMap, derivContext, asOf);
+
+  if (sendTelegram && (shockState.type === 'INTRADAY_BULL_SHOCK' || shockState.type === 'INTRADAY_BEAR_SHOCK')) {
+    const stateStore = getStateStore();
+    const vn = toVnComponents(asOf);
+    const cooldownMs = (STOCK_HUNTER_CONFIG.notifications.shockCooldownMinutes || 45) * 60 * 1000;
+    const key = `SHOCK_${shockState.type}_${vn.dateStr}`;
+    const nowMs = Date.now();
+
+    if (stateStore.shouldSend(key, cooldownMs, nowMs)) {
+      // Kéo tin nóng ngay lập tức để xem nguyên nhân vĩ mô/ngành đi kèm
+      const newsRes = await pollVietnamNewsCatalysts({ useAI: true }).catch(() => ({
+        activeCatalysts: loadNewsCatalystCache().catalysts || [],
+      }));
+      const topCatalysts = (newsRes.activeCatalysts || []).filter(c => c.impactStrength >= 7).slice(0, 2);
+      await sendTelegramMessage(formatShockAlert(shockState, topCatalysts, asOf));
+      stateStore.markSent(key, nowMs);
+    }
+  }
+
+  return shockState;
+}
+
+/**
+ * V4.0: Luồng quét Tin Nóng Nội Địa & AI Catalyst Classifier (5 phút/lần)
+ * Chỉ bắn Telegram khi có tin mới impactStrength >= newsAlertMinStrength (mặc định 8/10)
+ */
+async function runNewsCatalystPoll({ sendTelegram = true } = {}) {
+  const res = await pollVietnamNewsCatalysts({ useAI: true });
+  const minStrength = STOCK_HUNTER_CONFIG.notifications.newsAlertMinStrength || 8;
+  const newlyAdded = (res.newlyAdded || []).filter(c => c.impactStrength >= minStrength);
+
+  if (sendTelegram && newlyAdded.length > 0) {
+    const stateStore = getStateStore();
+    const nowMs = Date.now();
+    const vn = toVnComponents(new Date());
+    const toNotify = newlyAdded.filter(c => stateStore.shouldSend(`NEWS_${c.newsId}`, 24 * 3600 * 1000, nowMs));
+
+    if (toNotify.length > 0) {
+      const lines = [`📰 <b>[${vn.timeLabel} | TIN NÓNG TÁC ĐỘNG TTCK]</b>`, ''];
+      for (const c of toNotify.slice(0, 3)) {
+        const icon = c.sentiment === 'BULLISH' ? '🟢' : c.sentiment === 'BEARISH' ? '🔴' : '🟡';
+        const targetStr = (c.affectedSymbols || []).length > 0
+          ? `Mã: <b>${c.affectedSymbols.slice(0, 6).join(', ')}</b>`
+          : (c.affectedSectors || []).length > 0
+            ? `Ngành: <b>${c.affectedSectors.join(', ')}</b>`
+            : 'Toàn thị trường';
+        lines.push(
+          `${icon} <b>[${c.impactScope} ${c.impactStrength}/10 | ${c.sentiment}]</b> ${c.title}\n` +
+          `  ↳ ${c.oneLineTakeaway || ''}\n` +
+          `  ↳ ${targetStr}${c.sellTheNewsRisk ? ' | ⚠️ <i>Lưu ý rủi ro bán theo tin (Sell-the-news)</i>' : ''}`
+        );
+      }
+      await sendTelegramMessage(lines.join('\n'));
+      for (const c of toNotify) {
+        stateStore.markSent(`NEWS_${c.newsId}`, nowMs);
+      }
+    }
+  }
+
+  return res;
+}
+
 module.exports = {
   runStockHunterScan,
   runFastPositionGuardian,
+  runIntradayShockCheck,
+  runNewsCatalystPoll,
   refreshPreMarketCache,
   selectIntraday15mCandidates,
+  buildAtrPctMap,
   getLedgerService,
   getStateStore,
   getShadowTracker,
+  getShockDetector,
   getLastScanResult,
 };

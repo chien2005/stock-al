@@ -19,15 +19,19 @@ const TelegramBot = require('node-telegram-bot-api');
 const { config } = require('./config');
 const {
   runStockHunterScan,
+  runIntradayShockCheck,
   getLedgerService,
   getStateStore,
   getShadowTracker,
   getLastScanResult,
   marketDataProvider,
   smartMoneyProvider,
+  vnNewsRadarService,
   features,
   zones,
   supplyDemand,
+  shakeoutClassifier,
+  orderbookTape,
   journalSyncService,
   notifierService,
   getInstrumentMeta,
@@ -87,6 +91,9 @@ function startBotHandler() {
     bot.onText(/^\/danhmuc/i, handlePortfolioCommand);
     bot.onText(/^\/nganh/i, handleSectorCommand);
     bot.onText(/^\/kietban/i, handleSpecialWatchCommand);
+    bot.onText(/^\/tin\b/i, handleNewsCatalystCommand);
+    bot.onText(/^\/som\b/i, handleEarlyRadarCommand);
+    bot.onText(/^\/shock\b/i, handleShockCommand);
     bot.onText(/^\/thongke/i, handleStatsCommand);
     bot.onText(/^\/global/i, handleGlobalCommand);
     bot.onText(/^\/phantich\s+(.+)/i, handleAnalyzeSymbolCommand);
@@ -110,7 +117,7 @@ function startBotHandler() {
       }
     });
 
-    console.log('💬 Interactive Bot Handler v3.0 đã khởi động (polling mode)');
+    console.log('💬 Interactive Bot Handler v4.0 đã khởi động (polling mode)');
     return bot;
   } catch (error) {
     console.error('❌ Không thể khởi động Bot Handler:', error.message);
@@ -124,11 +131,14 @@ async function handleStartCommand(msg) {
 
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
-  const help = `📖 <b>AI STOCK HUNTER v3.0 (T+ CƠ SỞ) &amp; VN30F</b>\n\n` +
+  const help = `📖 <b>AI STOCK HUNTER v4.0 (T+ CƠ SỞ) &amp; VN30F</b>\n\n` +
     `<b>📌 Lệnh Cơ sở T+:</b>\n` +
     `<code>/quet</code> - Quét toàn bộ Universe (131 mã) ngay\n` +
+    `<code>/som</code> - Radar phát hiện sớm bám MA9 / Rũ bỏ lấy lại nền (S08/S09/S10)\n` +
+    `<code>/shock</code> - Kiểm tra Sốc bảng điện 15p &amp; Top mã rút chân / bị xả\n` +
+    `<code>/tin</code> - Tin nóng nội địa tác động TTCK 24h (AI Catalyst Radar)\n` +
     `<code>/gia VCB,FPT</code> - Xem giá realtime + spread\n` +
-    `<code>/phantich FPT</code> - Phân tích nhanh 1 mã (Đa khung + NN + Kiệt bán)\n` +
+    `<code>/phantich FPT</code> - Phân tích nhanh 1 mã (Weinstein Stage + MA9 + VWAP + NN)\n` +
     `<code>/nganh</code> - Xếp hạng luân chuyển 16 nhóm ngành\n` +
     `<code>/kietban</code> - Danh sách Săn đáy &amp; Kiệt bán (B1–B5)\n` +
     `<code>/global</code> - Báo cáo TTCK Quốc tế + Big Tech Mỹ + Giá Vàng\n` +
@@ -144,7 +154,8 @@ async function handleHelpCommand(msg) {
     `<b>⏰ Lịch báo cáo T+ tự động:</b>\n` +
     `• 08:00 Quốc tế + Big Tech + Vàng (Hàng ngày)\n` +
     `• 09:30 | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)\n` +
-    `• Quét ngầm 15p/lần + Guardian 45s cho vị thế đang giữ`;
+    `• Radar sớm MA9: 10:30 | 13:45 | 14:10\n` +
+    `• Ngầm: 3p Shock | 5p News AI | 15p Scan | 45s Guardian`;
 
   await bot.sendMessage(chatId, help, { parse_mode: 'HTML' });
 }
@@ -469,19 +480,127 @@ async function handleAnalyzeSymbolCommand(msg, match) {
       feature: feat,
     });
     const sd = supplyDemand.analyzeSupplyDemand({ feature: feat, zones: z, smartMoney: sm });
+    const ob = orderbookTape.analyzeOrderbookTape({ quote, feature: feat });
+    const shk = shakeoutClassifier.classifyDropOrShakeout({ feature: feat, supplyDemand: sd, smartMoney: sm, orderbook: ob });
 
     const lines = [
       `🔎 <b>PHÂN TÍCH NHANH ${sym} (${meta.sector} | ${meta.exchange})</b>`,
-      `• Giá: <b>${notifierService.fmtK(feat.currentPrice)}</b> (${notifierService.fmtSignedPct(feat.changePct)}) | RVOL: <b>${feat.daily.rvolPartial ?? 'N/A'}x</b>`,
-      `• EMA10: ${notifierService.fmtK(feat.daily.ema10)} | MA20: ${notifierService.fmtK(feat.daily.ma20)} | MA50: ${notifierService.fmtK(feat.daily.ma50)} | RSI14: <b>${feat.daily.rsi14 ?? 'N/A'}</b>`,
-      `• Cấu trúc: <b>${z.structure}</b> | Tuần: <b>${feat.weekly.trend}</b> | RS20: <b>${feat.rs20 ?? 'N/A'}</b>`,
+      `• Giá: <b>${notifierService.fmtK(feat.currentPrice)}</b> (${notifierService.fmtSignedPct(feat.changePct)}) | RVOL: <b>${feat.daily.rvolPartial ?? 'N/A'}x</b> | VWAP: <b>${notifierService.fmtK(ob.vwapVnd)}</b>`,
+      `• MA9: <b>${notifierService.fmtK(feat.daily.ma9)}</b> (${feat.daily.ma9SlopePct ?? 'N/A'}%) | MA20: ${notifierService.fmtK(feat.daily.ma20)} | MA50: ${notifierService.fmtK(feat.daily.ma50)} | RSI14: <b>${feat.daily.rsi14 ?? 'N/A'}</b>`,
+      `• Giai đoạn (Weinstein): <b>${shk.stage}</b> | Phân loại rũ bỏ: <b>${shk.verdict}</b>${shk.shakeoutScore !== null ? ` (${shk.shakeoutScore}/100)` : ''}`,
+      `• Cấu trúc: <b>${z.structure}</b> | Tuần: <b>${feat.weekly.trend}</b> | RS20: <b>${feat.rs20 ?? 'N/A'}</b> | RS5: <b>${feat.rs5 ?? 'N/A'}</b> | Cầu/Cung 8p: <b>${feat.daily.upDownVolRatio8d ?? 'N/A'}x</b>`,
       `• Hỗ trợ gần: <b>${notifierService.fmtK(z.nearestSupport?.center)}</b> | Kháng cự gần: <b>${notifierService.fmtK(z.nearestResistance?.center)}</b>`,
-      `• Cung-Cầu: <b>${sd.state}</b> (Cầu ${sd.demandScore}/27 | Kiệt bán <b>${sd.sellingExhaustion?.score ?? 0}/8</b>)`,
+      `• Cung-Cầu: <b>${sd.state}</b> (Cầu ${sd.demandScore}/27 | Kiệt bán <b>${sd.sellingExhaustion?.score ?? 0}/8</b>) | Sổ lệnh: <b>${ob.state}</b>`,
       `• Smart Money: <b>${sm.pattern}</b> | NN hôm nay: ${sm.foreignNetTodayBil ?? 'N/A'} tỷ | NN 5p: ${sm.foreignNet5dBil ?? 'N/A'} tỷ${sm.isForeignDumpVeto ? ' ⚠️ <b>VETO NGOẠI XẢ</b>' : ''}`,
     ];
     await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
   } catch (e) {
     await bot.sendMessage(chatId, `❌ Lỗi phân tích ${sym}: ${e.message}`);
+  }
+}
+
+async function handleNewsCatalystCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    let cache = vnNewsRadarService.loadNewsCatalystCache();
+    let catalysts = cache.catalysts || [];
+    if (catalysts.length === 0) {
+      await bot.sendMessage(chatId, '⏳ Đang quét tin nóng nội địa (CafeF, VnExpress, VnEconomy, Vietstock)...');
+      const res = await vnNewsRadarService.pollVietnamNewsCatalysts({ useAI: true });
+      catalysts = res.activeCatalysts || [];
+    }
+    if (catalysts.length === 0) {
+      await bot.sendMessage(chatId, '📰 Hiện chưa có tin nóng nội địa nào đạt ngưỡng tác động (>= 6/10) trong 24h qua.');
+      return;
+    }
+    const lines = [`📰 <b>TIN NÓNG NỘI ĐỊA TÁC ĐỘNG TTCK (24H QUA)</b>`, ''];
+    for (const c of catalysts.slice(0, 8)) {
+      const icon = c.sentiment === 'BULLISH' ? '🟢' : c.sentiment === 'BEARISH' ? '🔴' : '🟡';
+      const target = (c.affectedSymbols || []).length > 0
+        ? `Mã: ${c.affectedSymbols.slice(0, 5).join(', ')}`
+        : (c.affectedSectors || []).length > 0
+          ? `Ngành: ${c.affectedSectors.join(', ')}`
+          : 'Toàn sàn';
+      lines.push(
+        `${icon} <b>[${c.impactScope} ${c.impactStrength}/10]</b> ${c.title}\n` +
+        `  ↳ ${target}${c.sellTheNewsRisk ? ' | ⚠️ Rủi ro bán theo tin' : ''}`
+      );
+    }
+    await sendSafeTelegramMessage(chatId, lines.join('\n'));
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc tin nóng: ${e.message}`);
+  }
+}
+
+async function handleEarlyRadarCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    let scanRes = getLastScanResult();
+    if (!scanRes) {
+      await bot.sendMessage(chatId, '⏳ Đang quét Radar Sớm bám MA9 & Rũ bỏ lấy lại nền...');
+      scanRes = await runStockHunterScan({ isMainReport: false, sendTelegram: false });
+    }
+    const proactiveBuys = (scanRes.buySignals || []).filter(s => ['S08', 'S09', 'S10'].includes(s.strategyId));
+    const earlyList = scanRes.earlyRadarList || [];
+
+    if (proactiveBuys.length === 0 && earlyList.length === 0) {
+      await bot.sendMessage(chatId, '🧲 Hiện chưa có mã nào vào vùng Radar Sớm MA9 / Shakeout Reclaim (S08/S09/S10).');
+      return;
+    }
+
+    const lines = [];
+    if (proactiveBuys.length > 0) {
+      lines.push(`⚡ <b>ĐIỂM VÀO SỚM ĐÃ XÁC NHẬN (S08/S09/S10):</b>`);
+      for (const b of proactiveBuys.slice(0, 5)) {
+        lines.push(
+          `• <b>${b.symbol}</b> [${b.strategyId}] ${b.score}/100 | Giá ${notifierService.fmtK(b.priceVnd)} (${notifierService.fmtSignedPct(b.changePct)})` +
+          `${b.trancheLabel ? ` | <b>${b.trancheLabel}</b>` : ''} | SL ${notifierService.fmtK(b.tradePlan?.stopVnd)}`
+        );
+      }
+      lines.push('');
+    }
+    if (earlyList.length > 0) {
+      lines.push(notifierService.formatEarlyRadarAlert(earlyList, scanRes, new Date()));
+    }
+    await sendSafeTelegramMessage(chatId, lines.join('\n'));
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi lấy Radar sớm: ${e.message}`);
+  }
+}
+
+async function handleShockCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    await bot.sendMessage(chatId, '⏳ Đang kiểm tra Sốc Bảng Điện 15 phút trên toàn Universe...');
+    const shockState = await runIntradayShockCheck({ sendTelegram: false, bypassSessionGuard: true });
+    if (!shockState) {
+      await bot.sendMessage(chatId, '⚠️ Không có dữ liệu bảng điện để đo sốc lúc này.');
+      return;
+    }
+    const icon = shockState.type === 'INTRADAY_BULL_SHOCK' ? '⚡🟢' : shockState.type === 'INTRADAY_BEAR_SHOCK' ? '🚨🔴' : '⚖️';
+    const lines = [
+      `${icon} <b>TRẠNG THÁI BẢNG ĐIỆN 15 PHÚT: ${shockState.type}</b>`,
+      `• Bật mạnh (≥0.5×ATR): <b>${shockState.bullFlipCount || 0}</b> mã (${Math.round((shockState.breadthFlip15mPct || 0) * 100)}%) | Tụt mạnh: <b>${shockState.bearDropCount || 0}</b> mã (${Math.round((shockState.breadthDrop15mPct || 0) * 100)}%)`,
+      `• Rút chân sâu: <b>${shockState.deepReboundCount || 0}</b> mã | Đảo đỏ→xanh: <b>${shockState.redToGreenCount || 0}</b> mã | Gia tốc Vol: <b>${shockState.tapeVolAccel15m}x</b>`,
+      `• Khóa mở mua sau Bear Shock: <b>${shockState.bearShockLockActive ? '🔴 ĐANG KHÓA' : '🟢 KHÔNG'}</b>`,
+    ];
+    if ((shockState.topReversers || []).length > 0) {
+      lines.push('');
+      lines.push(`🔥 <b>Top rút chân / bật mạnh:</b>`);
+      for (const r of shockState.topReversers.slice(0, 5)) {
+        lines.push(`• <b>${r.symbol}</b>: ${notifierService.fmtK(r.priceVnd)} (${notifierService.fmtSignedPct(r.changePct)} | Rút +${r.reboundFromLowPct}%${r.aboveVwap ? ' | >VWAP' : ''})`);
+      }
+    }
+    if ((shockState.topDistributors || []).length > 0) {
+      lines.push('');
+      lines.push(`⚠️ <b>Top tụt / bị xả mạnh:</b>`);
+      for (const d of shockState.topDistributors.slice(0, 5)) {
+        lines.push(`• <b>${d.symbol}</b>: ${notifierService.fmtK(d.priceVnd)} (${notifierService.fmtSignedPct(d.changePct)} | Tụt đỉnh -${d.pullbackFromHighPct}%)`);
+      }
+    }
+    await sendSafeTelegramMessage(chatId, lines.join('\n'));
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đo Sốc bảng điện: ${e.message}`);
   }
 }
 

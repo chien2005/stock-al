@@ -44,6 +44,8 @@ function evaluateExitForSymbol({
   feature = null,
   zones = null,
   supplyDemand = null,
+  orderbook = null,
+  catalystEval = null,
   marketRegime = null,
   dataStatus = 'VALID',
   asOf = new Date(),
@@ -136,16 +138,41 @@ function evaluateExitForSymbol({
     };
   }
 
-  // P2: Thesis Invalidation (Test E05 / Case F: dù lãi 1% nhưng FAILED_BREAKOUT / gãy cấu trúc rõ -> EXIT!)
+  // P2: Thesis Invalidation & V4.0 Fake-Breakout / MA9 Profit Lock (khi đã có đệm lãi >= +2% từ mua sớm!)
   const cues = supplyDemand?.cues || [];
   const isEarlyNoise = vnNow.hhmm >= 915 && vnNow.hhmm < 945;
+  const isWeakOrChoppyMarket = ['RANGE_WIDE', 'RANGE_NARROW', 'UPTREND_WEAK', 'DOWNTREND'].includes(marketRegime?.regime);
+  const ma9BrokenWithVol = Boolean(
+    isWeakOrChoppyMarket &&
+    grossPnlPct >= 2.0 &&
+    availableQty > 0 &&
+    feature?.daily?.ma9 &&
+    price < feature.daily.ma9 * 0.992 &&
+    (feature.daily.rvolPartial ?? 0) >= 1.30 &&
+    (feature.daily.currentMetrics?.clv ?? 0.5) <= 0.35
+  );
+  const sellTheNewsProfitLock = grossPnlPct >= 1.5 && availableQty > 0 && catalystEval?.verdict === 'SELL_THE_NEWS_TRAP';
+  const vwapBreakdownProfitLock = Boolean(
+    isWeakOrChoppyMarket &&
+    grossPnlPct >= 2.0 &&
+    availableQty > 0 &&
+    orderbook?.available &&
+    !orderbook.aboveVwap &&
+    cues.includes('SUPPLY_PRESSURE_15M') &&
+    (feature?.daily?.currentMetrics?.upperWickRatio ?? 0) >= 0.38
+  );
+
   const thesisBroken =
     cues.includes('FAILED_BREAKOUT') ||
+    sellTheNewsProfitLock ||
+    ma9BrokenWithVol ||
+    vwapBreakdownProfitLock ||
     (!isEarlyNoise && supplyDemand?.state === 'SUPPLY_PRESSURE' && cues.includes('SUPPLY_PRESSURE_15M') && cues.includes('SUPPLY_PRESSURE_D')) ||
     (feature?.daily?.ma20 && price < feature.daily.ma20 * 0.985 && supplyDemand?.state === 'SUPPLY_PRESSURE') ||
     (marketRegime?.regime === 'PANIC' && supplyDemand?.state === 'SUPPLY_PRESSURE');
 
   if (thesisBroken) {
+    const isProfitLock = grossPnlPct >= 2.0 && (cues.includes('FAILED_BREAKOUT') || sellTheNewsProfitLock || ma9BrokenWithVol || vwapBreakdownProfitLock);
     return {
       symbol,
       priority: 'P2',
@@ -157,8 +184,15 @@ function evaluateExitForSymbol({
       observedPriceVnd: price,
       plannedStopVnd: highestStop,
       grossPnlPct,
-      reasonCodes: ['THESIS_INVALIDATION', ...(cues.length ? cues : ['SUPPLY_PRESSURE'])],
-      note: `Luận điểm mua bị phá vỡ (${cues.join(', ') || 'Áp lực bán lớn'}). ${availableQty > 0 ? `Thoát ${availableQty} cp` : 'Chờ hàng T+2 về để thoát'}.`,
+      reasonCodes: [
+        isProfitLock ? 'P2_FAKE_BREAKOUT_LOCK_PROFIT' : 'THESIS_INVALIDATION',
+        ...(ma9BrokenWithVol ? ['MA9_BREAK_WITH_VOLUME'] : []),
+        ...(sellTheNewsProfitLock ? ['SELL_THE_NEWS_TRAP'] : []),
+        ...(cues.length ? cues : ['SUPPLY_PRESSURE']),
+      ],
+      note: isProfitLock
+        ? `KHÓA LÃI SỚM (+${grossPnlPct}%): Phát hiện fake breakout / gãy MA9 kèm Vol lớn trong TT yếu. Thoát ${availableQty} cp bảo toàn lợi nhuận.`
+        : `Luận điểm mua bị phá vỡ (${cues.join(', ') || 'Áp lực bán lớn'}). ${availableQty > 0 ? `Thoát ${availableQty} cp` : 'Chờ hàng T+2 về để thoát'}.`,
     };
   }
 
@@ -231,11 +265,21 @@ function evaluateExitForSymbol({
     if (atrTrail < price && atrTrail > proposedTrailStop) proposedTrailStop = atrTrail;
   }
 
-  // V3.0 P4a: Partial Take-Profit TP1 (Chốt 50% cho vị thế >= 200 cp khả dụng khi đạt TP1 hoặc >= +6%)
+  // V4.0: Dynamic MA9 Trailing trong thị trường thanh khoản yếu / sideway khi đã lãi >= +3.5%
+  if (isWeakOrChoppyMarket && grossPnlPct >= 3.5 && feature?.daily?.ma9 && feature.daily.ma9 > avgEntry) {
+    const ma9Trail = roundToTick(feature.daily.ma9 - 2 * tick, exchange, 'floor');
+    if (ma9Trail < price && ma9Trail > proposedTrailStop) proposedTrailStop = ma9Trail;
+  }
+
+  // V3.0/V4.0 P4a: Partial Take-Profit TP1 (Chốt 50% — ATR-normalized trong TT yếu!)
   const tpRef1List = activeLots.map(l => l.tpRef1).filter(v => Number.isFinite(v) && v > avgEntry);
   const targetTp1 = tpRef1List.length > 0 ? Math.min(...tpRef1List) : null;
   const anyPartialTaken = activeLots.some(l => l.partialTp1Taken === true);
-  const hitTp1 = (targetTp1 && price >= targetTp1) || grossPnlPct >= (cfgR.partialTp1MinGrossPct || 6.0);
+  const atrPctLocal = feature?.daily?.atr14Pct || (price > 0 ? (atrD / price) * 100 : 2.5);
+  const dynamicTp1Pct = isWeakOrChoppyMarket
+    ? Math.max(4.5, Math.min(6.0, atrPctLocal * 1.8))
+    : (cfgR.partialTp1MinGrossPct || 6.0);
+  const hitTp1 = (targetTp1 && price >= targetTp1) || grossPnlPct >= dynamicTp1Pct;
 
   if (hitTp1 && !anyPartialTaken && availableQty >= cfgR.lotSize * 2) {
     const partialSellQty = Math.max(

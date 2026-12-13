@@ -37,8 +37,8 @@ const HOLIDAYS_BY_YEAR = {
 const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
 
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '3.0',
-  ruleVersion: '3.0.0',
+  schemaVersion: '4.0',
+  ruleVersion: '4.0.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
@@ -169,8 +169,33 @@ const STOCK_HUNTER_CONFIG = {
     topWatch: 10,
     topSpecialWatch: 10,
     topAvoid: 10,
+    topEarlyRadar: 6,
     alertReminderMinutes: 15,
-    buyDuplicateCooldownMinutes: 24 * 60, // V3.0: Tối đa 1 Compact BUY Alert / mã / chiến lược / ngày
+    buyDuplicateCooldownMinutes: 24 * 60, // Tối đa 1 Compact BUY Alert / mã / chiến lược / ngày
+    shockCooldownMinutes: 45,
+    newsAlertMinStrength: 8,
+  },
+
+  // V4.0: Proactive Inflection, ATR-Normalized Patterns & Catalyst Engine
+  proactive: {
+    shockPollMinutes: 3,
+    newsPollMinutes: 5,
+    earlyRadarSlots: ['10:30', '13:45', '14:10'],
+    shockBreadthFlipPct: 0.30,       // >= 30% mã bật >= 0.5*ATR trong 15 phút
+    shockReboundCountMin: 25,        // hoặc >= 25 mã rút chân >= 1.1*ATR / đảo đỏ->xanh
+    shockVolAccelMin: 1.50,          // tốc độ Vol 15p tăng >= 1.5x
+    bearShockBuyLockMinutes: 45,     // khóa BUY 45p khi có INTRADAY_BEAR_SHOCK
+    dropEventAtrMult: 1.15,          // Cú đạp mạnh = >= 1.15 * ATR14 (không fix cứng %)
+    reboundAtrMult: 1.05,            // Rút chân thật = >= 1.05 * ATR14 (tối thiểu 1.6%)
+    maxChaseAtrFromOpen: 1.90,       // Chặn đuổi giá khi vượt quá 1.9 * ATR14 từ giá mở cửa
+    ma9BandLowerAtr: -0.35,          // Vùng bám MA9 phía dưới (-0.35 ATR)
+    ma9BandUpperAtr: 1.00,           // Vùng bám MA9 phía trên (+1.0 ATR)
+    vcpContractionMaxRatio: 0.85,    // ATR5 / ATR20 <= 0.85
+    upDownVolRatioMin: 1.35,         // Cầu mạnh / Cung ít: Vol xanh >= 1.35x Vol đỏ
+    shakeoutConfirmScoreMin: 65,     // Điểm Shakeout tối thiểu để mở khóa S08
+    shakeoutProbationScoreMin: 50,   // Điểm đưa vào SHAKEOUT_PROBATION (Early Radar)
+    earlyTrancheRatioWeakMkt: 0.50,  // Nhịp 1 thăm dò 50% size cho S08/S09/S10 khi TT yếu/sideway
+    earlyTrancheRatioReversal: 0.50, // Nhịp 1 thăm dò 50% size cho S09 Intraday Reversal
   },
 };
 

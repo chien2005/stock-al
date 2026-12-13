@@ -213,8 +213,14 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     }
 
     const cluster = cand.riskCluster || getInstrumentMeta(cand.symbol).riskCluster;
+    const cfgP = STOCK_HUNTER_CONFIG.proactive || {};
+    const isTwoTranche = cand.trancheMode === 'TWO_TRANCHE_50';
+    const trancheMult = isTwoTranche
+      ? (cand.isIntradayReversal ? (cfgP.earlyTrancheRatioReversal || 0.5) : (cfgP.earlyTrancheRatioWeakMkt || 0.5))
+      : 1.0;
+
     const baseRiskPct = cand.isReversal ? limits.reversalRiskPerTrade : limits.riskPerTrade;
-    const riskPct = baseRiskPct * (state.drawdownReviewHit ? 0.5 : 1.0) * derivThrottle;
+    const riskPct = baseRiskPct * (state.drawdownReviewHit ? 0.5 : 1.0) * derivThrottle * trancheMult;
     const tradeRiskBudget = Math.min(state.navVnd * riskPct, remPlannedRisk);
 
     const qRisk = Math.floor(tradeRiskBudget / plan.netRiskPerShare);
@@ -222,9 +228,9 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     const worstEntryCashPerShare = plan.entryWorst * (1 + cfg.buyFeeRate);
     const qCash = Math.floor(remCash / worstEntryCashPerShare);
 
-    const symbolCapRate = cand.qualityTier === 'TIER_B'
+    const symbolCapRate = (cand.qualityTier === 'TIER_B'
       ? Math.min(limits.maxSymbolExposure, limits.tierBMaxSymbolExposure)
-      : limits.maxSymbolExposure;
+      : limits.maxSymbolExposure) * (isTwoTranche ? Math.max(0.55, trancheMult) : 1.0);
     const symCapRem = Math.max(0, state.navVnd * symbolCapRate - (symExp.get(cand.symbol) || 0));
     const qSymbol = Math.floor(symCapRem / plan.entryWorst);
 
@@ -282,6 +288,7 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     allocated.push({
       ...cand,
       allocationStatus: status,
+      trancheLabel: isTwoTranche ? 'Nhịp 1 (50%)' : 'Chuẩn',
       recommendedQty: qFinal,
       estimatedCashRequiredVnd: usedCash,
       plannedRiskVnd: qFinal * plan.netRiskPerShare,

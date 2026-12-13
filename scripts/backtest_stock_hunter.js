@@ -90,7 +90,7 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
   const entryRegimeByLot = new Map();
   const regimeDayCounts = {};
 
-  console.log(`🧪 [Backtest Stock Hunter V3.0] Chạy trên ${simDates.length} phiên (${simDates[0]} → ${simDates[simDates.length - 1]}) | Vốn: ${(initialNavVnd / 1e6).toFixed(0)}tr`);
+  console.log(`🧪 [Backtest Stock Hunter V4.0] Chạy trên ${simDates.length} phiên (${simDates[0]} → ${simDates[simDates.length - 1]}) | Vốn: ${(initialNavVnd / 1e6).toFixed(0)}tr`);
 
   for (let dIdx = 0; dIdx < simDates.length; dIdx++) {
     const dateStr = simDates[dIdx];
@@ -141,6 +141,7 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
         openVnd: bar.open,
         highVnd: bar.high,
         lowVnd: bar.low,
+        avgVnd: Math.round((bar.high + bar.low + bar.close) / 3),
         changePct: chgPct,
         volumeShares: bar.volume,
         matchedValueVnd: Math.round(bar.close * bar.volume),
@@ -293,11 +294,11 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
   if (writeReport) {
     const reportPath = path.join(__dirname, '..', 'docs', 'BACKTEST_STOCK_HUNTER_V3.md');
     const md = [
-      `# BÁO CÁO BACKTEST WALK-FORWARD — AI STOCK HUNTER T+ V3.0`,
+      `# BÁO CÁO BACKTEST WALK-FORWARD — AI STOCK HUNTER T+ V4.0`,
       ``,
       `> **Dữ liệu:** \`data/sh_cache_d.json\` (${simDates.length} phiên giao dịch thực tế: \`${simDates[0]}\` → \`${simDates[simDates.length - 1]}\`)`,
       `> **Vốn khởi tạo:** ${(initialNavVnd / 1e6).toFixed(2)} triệu VND | **Chi phí:** Phí mua 0.15% + Phí bán 0.15% + Thuế 0.10% + Slippage 0.15%/chiều | **Khóa hàng T+2 thực tế**`,
-      `> **Thời gian chạy:** ${elapsedSec}s | **Mở khóa Universe 2 tầng (Tier A + Tier B)**`,
+      `> **Thời gian chạy:** ${elapsedSec}s | **Engine V4.0:** Weinstein Stage + Adaptive Liquidity + S01–S10 (bám MA9 & ATR-Normalized)`,
       ``,
       `## 1. TỔNG QUAN HIỆU SUẤT (TOÀN KỲ & WALK-FORWARD 60/40)`,
       ``,
@@ -312,7 +313,7 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
       `- **Số lần chạm SL khi đang khóa T+2:** ${tPlus2LockedBreaches} lần | **Vị thế còn mở cuối kỳ:** ${ledger.state.positionLots.length} mã`,
       `- **Tổng tín hiệu duyệt qua Pipeline:** ${totalSignalsGenerated}`,
       ``,
-      `## 2. PHÂN RÃ THEO CHIẾN LƯỢC (S01–S06)`,
+      `## 2. PHÂN RÃ THEO CHIẾN LƯỢC (S01–S10)`,
       ``,
       `| Chiến lược | Số lệnh | Winrate | TB Thắng | TB Thua | Profit Factor | Expectancy | PnL Ròng (VND) |`,
       `| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |`,
@@ -346,7 +347,7 @@ function runBacktest({ initialNavVnd = 60000000, maxDays = null, writeReport = t
 if (require.main === module) {
   const res = runBacktest();
   console.log('\n═══════════════════════════════════════════════════════════════');
-  console.log(`🏁 BACKTEST V3.0 SUMMARY: ${res.overall.total} lệnh | WR: ${res.overall.winrate}% | PF: ${res.overall.profitFactor} | MaxDD: ${res.maxDrawdownPct.toFixed(2)}% | NAV: ${(res.finalNavVnd / 1e6).toFixed(2)}tr`);
+  console.log(`🏁 BACKTEST V4.0 SUMMARY: ${res.overall.total} lệnh | WR: ${res.overall.winrate}% | PF: ${res.overall.profitFactor} | MaxDD: ${res.maxDrawdownPct.toFixed(2)}% | NAV: ${(res.finalNavVnd / 1e6).toFixed(2)}tr`);
   console.log('═══════════════════════════════════════════════════════════════\n');
 }
 

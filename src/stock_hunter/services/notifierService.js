@@ -70,6 +70,7 @@ const AVOID_LABELS = {
   A10_EVENT_WINDOW: 'Sát ngày GDKHQ / Sự kiện T+2',
   A11_QUALITY_UNKNOWN: 'Chưa thẩm định BCTC',
   A12_FOREIGN_DUMP: 'Khối ngoại xả hàng mạnh',
+  A13_NEGATIVE_CATALYST: 'Tin xấu / Bẫy ra tin xả hàng',
 };
 
 const REASON_LABELS = {
@@ -102,6 +103,21 @@ const REASON_LABELS = {
   MACRO_RISK_OFF_MORNING_GUARD: 'Thận trọng Macro Mỹ giảm mạnh',
   US_BIG_TECH_HEADWIND: 'Big Tech Mỹ giảm mạnh, tạm quan sát nhóm CNTT',
   FOREIGN_ACCUMULATION: 'Khối ngoại gom ròng liên tiếp',
+  UNDERCUT_RALLY_MA9_RECLAIM: 'Undercut & Rally lấy lại MA9',
+  SHAKEOUT_ABSORPTION: 'Rũ hàng giả có cầu hấp thụ',
+  ONEIL_UNDERCUT_LOW: 'Rũ thủng đáy ngắn rồi kéo ngược (U&R)',
+  ABOVE_VWAP: 'Giữ vững trên VWAP phiên',
+  SHAKEOUT_PROBATION_WAIT_MA9: 'Đang giữ đáy sau cú rũ, canh vượt lại MA9',
+  INTRADAY_ATR_REBOUND: 'Rút chân mạnh theo ATR trong phiên',
+  VWAP_RECLAIM_CONFIRMED: 'Giành lại VWAP (avePrice)',
+  MARKET_INTRADAY_BULL_SHOCK: 'Đồng thuận sốc đảo chiều toàn sàn',
+  CONFIRMED_BULL_CATALYST: 'Tin nóng tích cực được bảng điện xác nhận',
+  RED_TO_GREEN_FLIP: 'Đảo chiều đỏ sâu sang xanh',
+  MA9_SLOPE_UP_BASE: 'Tích lũy hướng lên bám sát MA9',
+  UP_DOWN_VOL_STRONG: 'Cầu vào mạnh, cung ra ít (Up/Down Vol cao)',
+  POCKET_PIVOT_PRE_BREAKOUT: 'Pocket Pivot tiền lớn vào ngay trong nền',
+  VCP_MINI_CONTRACTION: 'Biên độ siết chặt (VCP mini)',
+  MA9_QUIET_BASE_READY: 'Nền MA9 hướng lên cạn cung, sắp kích hoạt',
 };
 
 const EXIT_ACTION_LABELS = {
@@ -137,6 +153,7 @@ function formatBuyLine(sig) {
   const reasonsVi = translateReasons(sig.reasonCodes?.slice(0, 4) || []).join(', ');
   const critPct = sig.criteriaPct ?? 100;
   const tierTag = sig.qualityTier === 'TIER_B' ? 'Tier B' : 'Tier A';
+  const trancheTag = sig.trancheLabel && sig.trancheLabel !== 'Chuẩn' ? ` | ${sig.trancheLabel}` : '';
   const advTag = sig.allocationStatus === 'ADVISORY_MIN_LOT_100' ? ' [Lô tối thiểu]' : '';
   const missingStr = (sig.missingCriteria && sig.missingCriteria.length > 0)
     ? ` — Thiếu: ${sig.missingCriteria.slice(0, 2).join(', ')}`
@@ -145,7 +162,7 @@ function formatBuyLine(sig) {
     ? ` | NN 5p: ${sig.smartMoney.foreignNet5dBil >= 0 ? '+' : ''}${sig.smartMoney.foreignNet5dBil} tỷ`
     : '';
   return (
-    `• <b>[${sig.sector} | ${tierTag}] ${sig.symbol}</b> | Điểm: <b>${sig.score}/100</b> (${critPct}%${missingStr}) | Tin cậy: ${confVi}\n` +
+    `• <b>[${sig.sector} | ${tierTag}${trancheTag}] ${sig.symbol}</b> (${sig.strategyId}) | Điểm: <b>${sig.score}/100</b> (${critPct}%${missingStr}) | Tin cậy: ${confVi}\n` +
     `  Vùng mua: <b>${fmtK(p.entryZone.min)} – ${fmtK(p.entryZone.max)}</b> | SL: <b>${fmtK(p.stopVnd)}</b> (-${p.stopDistancePct}%) | TP1: <b>${fmtK(p.tpRef1)}</b> (R:R ${p.rrNet})\n` +
     `  KL gợi ý: <b>${sig.recommendedQty} cp</b>${advTag} (~${(sig.estimatedCashRequiredVnd / 1e6).toFixed(1)}tr | RR ${sig.riskPctOfNav}% NAV)${smStr}\n` +
     `  Lý do: ${reasonsVi} (KL ${sig.rvolD ?? 'N/A'}x TB)`
@@ -226,6 +243,19 @@ function formatMainScanReport(result, label = null) {
     lines.push(`⚪ <b>MUA MỚI: KHÔNG CÓ KÈO ĐẠT CHUẨN (>= 70% tiêu chí)</b> — Chưa mã nào thỏa mãn đồng thời Cung-Cầu, Smart Money và R:R.`);
   }
   lines.push('');
+
+  // ── 1b. RADAR SỚM MA9 / RŨ GÃY / RÚT CHÂN (V4.0) ──
+  if (result.earlyRadarList && result.earlyRadarList.length > 0) {
+    lines.push(`<b>🧲 RADAR SỚM MA9 (SẮP NỔ / ĐANG LẤY LẠI NỀN — Tối đa 6 mã):</b>`);
+    for (const er of result.earlyRadarList.slice(0, 6)) {
+      const reasonsVi = translateReasons(er.reasonCodes?.slice(0, 2) || []).join(', ');
+      lines.push(
+        `• <b>${er.symbol}</b> (${er.sector} | ${er.strategyId}): Giá <b>${fmtK(er.priceVnd)}</b> (${fmtSignedPct(er.changePct)}) | ` +
+        `MA9: ${fmtK(er.ma9Vnd)} | RS5: ${er.rs5 ?? 'N/A'} — ${reasonsVi}`
+      );
+    }
+    lines.push('');
+  }
 
   // ── 2. DANH SÁCH CHỜ ĐIỂM VÀO ──
   if (result.watchList && result.watchList.length > 0) {
@@ -316,9 +346,70 @@ function formatUrgentExitAlert(exitDecision, asOf = new Date()) {
   return lines.join('\n');
 }
 
+function formatShockAlert(shockState, topCatalysts = [], asOf = new Date()) {
+  const vn = toVnComponents(asOf);
+  const isBull = shockState.type === 'INTRADAY_BULL_SHOCK';
+  const icon = isBull ? '⚡🟢' : '🚨🔴';
+  const title = isBull ? 'SỐC ĐẢO CHIỀU TĂNG DIỆN RỘNG' : 'SỐC BÁN THÁO DIỆN RỘNG — PHÒNG THỦ KHẨN';
+
+  const lines = [
+    `${icon} <b>[${vn.timeLabel} | ${title}]</b>`,
+    `• Bảng điện 15p: <b>${shockState.bullFlipCount || 0}</b> mã bật mạnh / <b>${shockState.bearDropCount || 0}</b> mã tụt mạnh (${shockState.sampleCount || 0} mã)`,
+    `• Rút chân sâu: <b>${shockState.deepReboundCount || 0}</b> mã | Đảo đỏ→xanh: <b>${shockState.redToGreenCount || 0}</b> mã | Gia tốc Vol 15p: <b>${shockState.tapeVolAccel15m}x</b>`,
+  ];
+  if (shockState.vn30fBasis !== null && shockState.vn30fBasis !== undefined) {
+    lines.push(`• Phái sinh VN30F Basis: <b>${shockState.vn30fBasis >= 0 ? '+' : ''}${shockState.vn30fBasis.toFixed(1)}đ</b>`);
+  }
+  if (topCatalysts.length > 0) {
+    lines.push('');
+    lines.push(`📰 <b>Tin nóng liên quan:</b>`);
+    for (const c of topCatalysts.slice(0, 2)) {
+      lines.push(`• [${c.impactScope} ${c.impactStrength}/10] ${c.oneLineTakeaway || c.title}`);
+    }
+  }
+  const list = isBull ? (shockState.topReversers || []) : (shockState.topDistributors || []);
+  if (list.length > 0) {
+    lines.push('');
+    lines.push(isBull ? `🔥 <b>Top mã rút chân cầu thật (ưu tiên trên VWAP):</b>` : `⚠️ <b>Top mã bị xả mạnh nhất 15p:</b>`);
+    for (const item of list.slice(0, 5)) {
+      lines.push(
+        isBull
+          ? `• <b>${item.symbol}</b>: <b>${fmtK(item.priceVnd)}</b> (${fmtSignedPct(item.changePct)} | 15p: ${fmtSignedPct(item.ret15mPct)} | Rút chân +${item.reboundFromLowPct}%${item.aboveVwap ? ' | >VWAP' : ''})`
+          : `• <b>${item.symbol}</b>: <b>${fmtK(item.priceVnd)}</b> (${fmtSignedPct(item.changePct)} | 15p: ${fmtSignedPct(item.ret15mPct)} | Tụt từ đỉnh -${item.pullbackFromHighPct}%)`
+      );
+    }
+  }
+  if (!isBull) {
+    lines.push(`\n🛡️ <i>Tự động khóa mở mua mới trong 45 phút. Kiểm tra ngay SL các vị thế đang giữ!</i>`);
+  }
+  return lines.join('\n');
+}
+
+function formatEarlyRadarAlert(earlyRadarList = [], result, asOf = new Date()) {
+  const vn = toVnComponents(asOf);
+  const mr = result?.marketRegime;
+  const vniStr = mr?.vnindex ? `${mr.vnindex.index} (${fmtSignedPct(mr.vnindex.changePct)})` : 'N/A';
+  const lines = [
+    `🧲 <b>[${vn.timeLabel} | RADAR SỚM MA9 — CHUẨN BỊ ĐIỂM VÀO]</b>`,
+    `• VN-Index: <b>${vniStr}</b> | Bối cảnh: <b>${REGIME_LABELS[mr?.regime] || mr?.regime || 'N/A'}</b>`,
+    '',
+  ];
+  for (const er of earlyRadarList.slice(0, 6)) {
+    const reasonsVi = translateReasons(er.reasonCodes?.slice(0, 2) || []).join(', ');
+    lines.push(
+      `• <b>${er.symbol}</b> (${er.sector} | ${er.strategyId}): <b>${fmtK(er.priceVnd)}</b> (${fmtSignedPct(er.changePct)}) | ` +
+      `MA9: ${fmtK(er.ma9Vnd)} | RS5: ${er.rs5 ?? 'N/A'}${er.upDownVolRatio8d ? ` | Cầu/Cung: ${er.upDownVolRatio8d}x` : ''}\n` +
+      `  ↳ ${reasonsVi}`
+    );
+  }
+  return lines.join('\n');
+}
+
 module.exports = {
   formatMainScanReport,
   formatCompactBuyAlert,
+  formatShockAlert,
+  formatEarlyRadarAlert,
   formatUrgentExitAlert,
   fmtK,
   fmtSignedPct,

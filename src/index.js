@@ -22,6 +22,8 @@ const { startBotHandler, stopBotHandler } = require('./botHandler');
 const {
   runStockHunterScan,
   runFastPositionGuardian,
+  runIntradayShockCheck,
+  runNewsCatalystPoll,
   refreshPreMarketCache,
   STOCK_HUNTER_CONFIG,
   SEED_INSTRUMENTS,
@@ -78,10 +80,11 @@ async function runDailyGlobalSummaryJob() {
 async function main() {
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
-  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v3.0 & VN30F      ║
+  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v4.0 & VN30F      ║
   ╠═══════════════════════════════════════════════════════════╣
-  ║   📊 Cơ sở T+: 08:45 Cache+SM | 15m Scan | 45s Guardian   ║
+  ║   📊 Cơ sở T+: 3m Shock | 5m News | 15m Scan | 45s Guard  ║
   ║   📋 Báo cáo: 09:30 | 11:30 | 13:30 | 14:00 | 14:20 | 14:50║
+  ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║
   ║   🔮 Phái sinh VN30F: Active                              ║
   ╚═══════════════════════════════════════════════════════════╝
@@ -137,25 +140,27 @@ async function main() {
     }
   }, { scheduled: true, timezone: config.timezone });
 
-  // ─── 2. LỊCH QUÉT 15 PHÚT & 6 BÁO CÁO CHÍNH CƠ SỞ T+ V3.0 ──
-  // 09:30 (Morning Pulse No-Chase) | 11:30 | 13:30 (T+2.5 Check) | 14:00 & 14:20 (Giờ vàng trước ATC) | 14:50 (EOD Next-Session)
+  // ─── 2. LỊCH QUÉT 15 PHÚT, 6 BÁO CÁO CHÍNH & RADAR SỚM MA9 (V4.0) ──
+  // 09:30 (Morning Pulse No-Chase) | 11:30 | 13:30 (T+2.5 Check) | 14:00 & 14:20 (Giờ vàng trước ATC) | 14:50 (EOD)
+  // Radar sớm MA9: 10:30 | 13:45 | 14:10
   const stockHunterSlots = [
-    { cron: '30 9 * * 1-5',  label: '09:30', main: true,  eod: false },
-    { cron: '45 9 * * 1-5',  label: '09:45', main: false, eod: false },
-    { cron: '0 10 * * 1-5',  label: '10:00', main: false, eod: false },
-    { cron: '15 10 * * 1-5', label: '10:15', main: false, eod: false },
-    { cron: '30 10 * * 1-5', label: '10:30', main: false, eod: false },
-    { cron: '45 10 * * 1-5', label: '10:45', main: false, eod: false },
-    { cron: '0 11 * * 1-5',  label: '11:00', main: false, eod: false },
-    { cron: '15 11 * * 1-5', label: '11:15', main: false, eod: false },
-    { cron: '30 11 * * 1-5', label: '11:30', main: true,  eod: false },
-    { cron: '15 13 * * 1-5', label: '13:15', main: false, eod: false },
-    { cron: '30 13 * * 1-5', label: '13:30', main: true,  eod: false },
-    { cron: '45 13 * * 1-5', label: '13:45', main: false, eod: false },
-    { cron: '0 14 * * 1-5',  label: '14:00', main: true,  eod: false },
-    { cron: '15 14 * * 1-5', label: '14:15', main: false, eod: false },
-    { cron: '20 14 * * 1-5', label: '14:20', main: true,  eod: false },
-    { cron: '50 14 * * 1-5', label: '14:50', main: true,  eod: true  },
+    { cron: '30 9 * * 1-5',  label: '09:30', main: true,  earlyRadar: false, eod: false },
+    { cron: '45 9 * * 1-5',  label: '09:45', main: false, earlyRadar: false, eod: false },
+    { cron: '0 10 * * 1-5',  label: '10:00', main: false, earlyRadar: false, eod: false },
+    { cron: '15 10 * * 1-5', label: '10:15', main: false, earlyRadar: false, eod: false },
+    { cron: '30 10 * * 1-5', label: '10:30', main: false, earlyRadar: true,  eod: false },
+    { cron: '45 10 * * 1-5', label: '10:45', main: false, earlyRadar: false, eod: false },
+    { cron: '0 11 * * 1-5',  label: '11:00', main: false, earlyRadar: false, eod: false },
+    { cron: '15 11 * * 1-5', label: '11:15', main: false, earlyRadar: false, eod: false },
+    { cron: '30 11 * * 1-5', label: '11:30', main: true,  earlyRadar: false, eod: false },
+    { cron: '15 13 * * 1-5', label: '13:15', main: false, earlyRadar: false, eod: false },
+    { cron: '30 13 * * 1-5', label: '13:30', main: true,  earlyRadar: false, eod: false },
+    { cron: '45 13 * * 1-5', label: '13:45', main: false, earlyRadar: true,  eod: false },
+    { cron: '0 14 * * 1-5',  label: '14:00', main: true,  earlyRadar: false, eod: false },
+    { cron: '10 14 * * 1-5', label: '14:10', main: false, earlyRadar: true,  eod: false },
+    { cron: '15 14 * * 1-5', label: '14:15', main: false, earlyRadar: false, eod: false },
+    { cron: '20 14 * * 1-5', label: '14:20', main: true,  earlyRadar: false, eod: false },
+    { cron: '50 14 * * 1-5', label: '14:50', main: true,  earlyRadar: false, eod: true  },
   ];
 
   for (const slot of stockHunterSlots) {
@@ -163,9 +168,15 @@ async function main() {
       if (!isCurrentInstanceActive() || !isWeekday()) return;
       const key = `shScan_${slot.label}`;
       if (isDuplicate(key)) return;
-      console.log(`\n📊 [StockHunter V3.0 ${slot.label}] Bắt đầu quét...`);
+      console.log(`\n📊 [StockHunter V4.0 ${slot.label}] Bắt đầu quét...`);
       try {
-        await runStockHunterScan({ label: slot.label, isMainReport: slot.main, isEodReport: slot.eod, sendTelegram: true });
+        await runStockHunterScan({
+          label: slot.label,
+          isMainReport: slot.main,
+          isEarlyRadarSlot: slot.earlyRadar,
+          isEodReport: slot.eod,
+          sendTelegram: true,
+        });
         jobLastSuccess[key] = Date.now();
       } catch (err) {
         jobLastError[key] = { time: Date.now(), message: err.message };
@@ -173,6 +184,27 @@ async function main() {
       }
     }, { scheduled: true, timezone: config.timezone });
   }
+
+  // ─── 2B. V4.0 INTRADAY SHOCK DETECTOR (3p/lần) & NEWS RADAR (5p/lần) ──
+  cron.schedule('*/3 9-14 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    try {
+      await runIntradayShockCheck({ sendTelegram: true });
+      jobLastSuccess['shShock3m'] = Date.now();
+    } catch (err) {
+      jobLastError['shShock3m'] = { time: Date.now(), message: err.message };
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  cron.schedule('*/5 7-15,19-21 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    try {
+      await runNewsCatalystPoll({ sendTelegram: true });
+      jobLastSuccess['shNews5m'] = Date.now();
+    } catch (err) {
+      jobLastError['shNews5m'] = { time: Date.now(), message: err.message };
+    }
+  }, { scheduled: true, timezone: config.timezone });
 
   // ─── 3. FAST POSITION GUARDIAN (45s/lần trong phiên) ────────
   guardianTimer = setInterval(async () => {

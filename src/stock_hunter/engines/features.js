@@ -281,20 +281,72 @@ function computeSymbolFeatures({
 
   const baseDaily = closedDaily.length >= 20 ? closedDaily : dailyBars;
   const closesD = baseDaily.map(b => b.close);
+  const ma9SeriesD = computeSMASeries(closesD, 9);
+  const ema9SeriesD = computeEMASeries(closesD, 9);
   const ema10SeriesD = computeEMASeries(closesD, 10);
   const ma20SeriesD = computeSMASeries(closesD, 20);
+  const ma26SeriesD = computeSMASeries(closesD, 26);
   const ma50SeriesD = computeSMASeries(closesD, 50);
 
+  const ma9D = ma9SeriesD.length > 0 ? ma9SeriesD[ma9SeriesD.length - 1] : null;
+  const ema9D = ema9SeriesD.length > 0 ? ema9SeriesD[ema9SeriesD.length - 1] : null;
   const ema10D = ema10SeriesD.length > 0 ? ema10SeriesD[ema10SeriesD.length - 1] : null;
   const ma20D = ma20SeriesD.length > 0 ? ma20SeriesD[ma20SeriesD.length - 1] : null;
+  const ma26D = ma26SeriesD.length > 0 ? ma26SeriesD[ma26SeriesD.length - 1] : null;
   const ma50D = ma50SeriesD.length > 0 ? ma50SeriesD[ma50SeriesD.length - 1] : null;
+  const ma9SlopeD = computeMASlopePct(ma9SeriesD, 3);
   const ma20SlopeD = computeMASlopePct(ma20SeriesD, 5);
-  const ma50SlopeD = computeMASlopePct(ma50SeriesD, 5);
+  const ma50SlopeD = computeMASlopePct(ma50SeriesD, 10);
   const atrResultD = computeWilderATR(baseDaily, cfg.atrPeriod);
+  const atr5ResultD = computeWilderATR(baseDaily, 5);
+  const atr20ResultD = computeWilderATR(baseDaily, 20);
   const rsiSeriesD = computeWilderRSISeries(closesD, cfg.rsiPeriod);
   const rsi14D = rsiSeriesD.length > 0 ? rsiSeriesD[rsiSeriesD.length - 1] : computeWilderRSI(closesD, cfg.rsiPeriod);
   const rsiMin5D = rsiSeriesD.length >= 6
     ? Math.min(...rsiSeriesD.slice(-6, -1).filter(Number.isFinite))
+    : null;
+
+  // V4.0: Các chỉ báo cấu trúc ngắn hạn (MA9, VCP contraction, Up/Down Vol, Pocket Pivot, Days>MA50)
+  let daysAboveMA50_20 = 0;
+  let daysAboveMA20_20 = 0;
+  const look20Start = Math.max(0, baseDaily.length - 20);
+  for (let i = look20Start; i < baseDaily.length; i++) {
+    if (ma50SeriesD[i] && baseDaily[i].close >= ma50SeriesD[i]) daysAboveMA50_20++;
+    if (ma20SeriesD[i] && baseDaily[i].close >= ma20SeriesD[i]) daysAboveMA20_20++;
+  }
+
+  const last8 = baseDaily.slice(-8);
+  const upVols8 = [];
+  const downVols8 = [];
+  for (let i = 0; i < last8.length; i++) {
+    const b = last8[i];
+    const prevC = i > 0 ? last8[i - 1].close : (baseDaily.length > last8.length ? baseDaily[baseDaily.length - last8.length - 1].close : b.open);
+    if (b.close >= prevC) upVols8.push(b.volume);
+    else downVols8.push(b.volume);
+  }
+  const avgUpVol8 = upVols8.length > 0 ? upVols8.reduce((a, b) => a + b, 0) / upVols8.length : null;
+  const avgDownVol8 = downVols8.length > 0 ? downVols8.reduce((a, b) => a + b, 0) / downVols8.length : null;
+  const upDownVolRatio8d = avgUpVol8 !== null && avgDownVol8 !== null && avgDownVol8 > 0
+    ? parseFloat((avgUpVol8 / avgDownVol8).toFixed(2))
+    : (avgUpVol8 !== null && downVols8.length === 0 ? 2.0 : null);
+
+  const last10 = baseDaily.slice(-10);
+  let maxDownVol10d = 0;
+  for (let i = 0; i < last10.length; i++) {
+    const b = last10[i];
+    const prevC = i > 0 ? last10[i - 1].close : (baseDaily.length > last10.length ? baseDaily[baseDaily.length - last10.length - 1].close : b.open);
+    if (b.close < prevC && b.volume > maxDownVol10d) maxDownVol10d = b.volume;
+  }
+
+  const atr5D = atr5ResultD.atr || null;
+  const atr20D = atr20ResultD.atr || null;
+  const vcpContractionRatio = atr5D && atr20D && atr20D > 0
+    ? parseFloat((atr5D / atr20D).toFixed(2))
+    : null;
+  const last3Ranges = baseDaily.slice(-3).map(b => b.high - b.low);
+  const prior10Ranges = baseDaily.slice(-13, -3).map(b => b.high - b.low);
+  const rangeContractionRatio = last3Ranges.length === 3 && prior10Ranges.length >= 5
+    ? parseFloat(((last3Ranges.reduce((a, b) => a + b, 0) / 3) / Math.max(1, prior10Ranges.reduce((a, b) => a + b, 0) / prior10Ranges.length)).toFixed(2))
     : null;
 
   let currentPrice = quote?.priceVnd || (dailyBars.length > 0 ? dailyBars[dailyBars.length - 1].close : null);
@@ -333,6 +385,27 @@ function computeSymbolFeatures({
   const high20D = closedDaily.slice(-20).length > 0 ? Math.max(...closedDaily.slice(-20).map(b => b.high)) : null;
   const drawdown60D = high60D && currentPrice ? parseFloat((((currentPrice - high60D) / high60D) * 100).toFixed(2)) : null;
   const distMA20Atr = ma20D && atrResultD.atr && currentPrice ? parseFloat(((currentPrice - ma20D) / atrResultD.atr).toFixed(2)) : null;
+  const distMA9Atr = ma9D && atrResultD.atr && currentPrice ? parseFloat(((currentPrice - ma9D) / atrResultD.atr).toFixed(2)) : null;
+  const distMA9Pct = ma9D && currentPrice ? parseFloat((((currentPrice - ma9D) / ma9D) * 100).toFixed(2)) : null;
+  const atr14Pct = atrResultD.atr && currentPrice > 0 ? parseFloat(((atrResultD.atr / currentPrice) * 100).toFixed(2)) : null;
+
+  // V4.0: VWAP thực tế từ Sở (`quote.avgVnd`) & Biên độ rút chân intraday chuẩn hóa ATR
+  const vwapVnd = quote?.avgVnd > 0 ? quote.avgVnd : (currentBarD ? Math.round((currentBarD.high + currentBarD.low + currentBarD.close) / 3) : null);
+  const priceVsVwapPct = vwapVnd && currentPrice ? parseFloat((((currentPrice - vwapVnd) / vwapVnd) * 100).toFixed(2)) : null;
+  const dayLow = currentBarD?.low || quote?.lowVnd || currentPrice;
+  const reboundFromLowPct = dayLow > 0 && currentPrice ? parseFloat((((currentPrice - dayLow) / dayLow) * 100).toFixed(2)) : 0;
+  const reboundAtrMultiple = atrResultD.atr > 0 && dayLow > 0 && currentPrice
+    ? parseFloat(((currentPrice - dayLow) / atrResultD.atr).toFixed(2))
+    : 0;
+  const refForLow = quote?.refPriceVnd || prevCloseD || 0;
+  const lowFromRefPct = refForLow > 0 && dayLow > 0 ? parseFloat((((dayLow - refForLow) / refForLow) * 100).toFixed(2)) : 0;
+  const effectiveChgPct = quote?.changePct ?? currentBarMetricsD?.returnPct ?? 0;
+  const redToGreenFlip = atr14Pct !== null
+    ? (lowFromRefPct <= -Math.max(1.5, atr14Pct * 0.75) && effectiveChgPct >= 0.2)
+    : (lowFromRefPct <= -2.0 && effectiveChgPct >= 0.2);
+  const projectedDayVol = quote
+    ? Math.round((quote.volumeShares || 0) / Math.max(0.05, getSessionElapsedWeight(asOf)))
+    : (currentBarD?.volume || 0);
 
   // Khung Tuần (chỉ tính trên các tuần đã đóng final để tránh look-ahead)
   const closedWeekly = weeklyBars.filter(b => b.final);
@@ -403,13 +476,27 @@ function computeSymbolFeatures({
       closedBars: closedDaily,
       currentBar: currentBarD,
       currentMetrics: currentBarMetricsD,
+      ma9: ma9D ? Math.round(ma9D) : null,
+      ema9: ema9D ? Math.round(ema9D) : null,
       ema10: ema10D ? Math.round(ema10D) : null,
       ma20: ma20D ? Math.round(ma20D) : null,
+      ma26: ma26D ? Math.round(ma26D) : null,
       ma50: ma50D ? Math.round(ma50D) : null,
+      ma9SlopePct: ma9SlopeD !== null ? parseFloat(ma9SlopeD.toFixed(2)) : null,
       ma20SlopePct: ma20SlopeD !== null ? parseFloat(ma20SlopeD.toFixed(2)) : null,
       ma50SlopePct: ma50SlopeD !== null ? parseFloat(ma50SlopeD.toFixed(2)) : null,
+      atr5: atr5D ? Math.round(atr5D) : null,
       atr14: atrResultD.atr ? Math.round(atrResultD.atr) : null,
       atr14Prior: atrResultD.atrPrior ? Math.round(atrResultD.atrPrior) : null,
+      atr20: atr20D ? Math.round(atr20D) : null,
+      atr14Pct,
+      vcpContractionRatio,
+      rangeContractionRatio,
+      daysAboveMA50_20,
+      daysAboveMA20_20,
+      upDownVolRatio8d,
+      maxDownVol10d,
+      projectedDayVol,
       rsi14: rsi14D,
       rsiMin5: Number.isFinite(rsiMin5D) ? rsiMin5D : null,
       rvolPartial: rvolDayPartial,
@@ -419,7 +506,15 @@ function computeSymbolFeatures({
       high20D,
       low20D,
       drawdown60D,
+      distMA9Atr,
+      distMA9Pct,
       distMA20Atr,
+      vwapVnd,
+      priceVsVwapPct,
+      reboundFromLowPct,
+      reboundAtrMultiple,
+      lowFromRefPct,
+      redToGreenFlip,
     },
     weekly: {
       closedCount: closedWeekly.length,

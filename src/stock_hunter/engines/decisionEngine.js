@@ -1,10 +1,10 @@
 /**
- * AI STOCK HUNTER V3.0 - Decision Engine & Ranking Pipeline
- * Nâng cấp V3.0:
- * - Fix P0-01: Tôn trọng `requireVerifiedQualityProfile` (cho phép Tier A + Tier B liquid auto-screened)
- * - Tích hợp Smart Money (Khối ngoại 10D + Intraday): 10đ trong thang 100đ + Hard Veto A12_FOREIGN_DUMP
- * - Tích hợp Macro 08:00 (Big Tech Mỹ) & VN30F Basis vào bối cảnh thị trường và sizing
- * - Fix P1-08: Sửa phân bậc `confidence` (HIGH / MEDIUM / LOW) và lưu `supplyDemandBySymbol` vào StateStore
+ * AI STOCK HUNTER V4.0 - Decision Engine & Proactive Inflection Pipeline
+ * Nâng cấp V4.0:
+ * - Tích hợp Weinstein Stage + Shakeout vs Real Breakdown Classifier (`shakeoutClassifier.js`)
+ * - Tích hợp Orderbook Tape & Intraday VWAP (`orderbookTape.js`)
+ * - Tích hợp 3 chiến lược phát hiện sớm bám MA9 (`S08`, `S09`, `S10`) + danh sách `earlyRadarList`
+ * - Tích hợp Sốc bảng điện (`shockState`) & Tin nóng nội địa (`newsCatalysts`: thưởng `CONFIRMED_BULL_CATALYST`, khóa `SELL_THE_NEWS_TRAP` / `NEGATIVE_CATALYST`)
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
@@ -20,9 +20,26 @@ const { evaluateStrategies } = require('./strategies');
 const { buildTradePlan } = require('./tradePlan');
 const { allocatePortfolioCandidates } = require('./riskEngine');
 const { evaluateExitForSymbol } = require('./exitEngine');
+const { classifyDropOrShakeout } = require('./shakeoutClassifier');
+const { analyzeOrderbookTape } = require('./orderbookTape');
 const { computeSmartMoneyProfile } = require('../data/smartMoneyProvider');
+const { evaluateSymbolCatalyst } = require('../data/vnNewsRadarService');
 
-function scoreCandidate({ setup, tradePlan, marketRegime, sectorState, zones, supplyDemand, smartMoney, quote, feature, inst }) {
+function scoreCandidate({
+  setup,
+  tradePlan,
+  marketRegime,
+  sectorState,
+  zones,
+  supplyDemand,
+  smartMoney,
+  shakeoutInfo,
+  orderbook,
+  catalystEval,
+  quote,
+  feature,
+  inst,
+}) {
   // 1. Market Context (max 15)
   const regimePtsMap = {
     UPTREND_STRONG: 15,
@@ -30,8 +47,8 @@ function scoreCandidate({ setup, tradePlan, marketRegime, sectorState, zones, su
     UPTREND_WEAK: 10,
     RANGE_WIDE: 10,
     RANGE_NARROW: 6,
-    DOWNTREND: setup.isReversal ? 8 : 3,
-    PANIC: 0,
+    DOWNTREND: (setup.isReversal || setup.isEarlyProactive) ? 9 : 3,
+    PANIC: setup.strategyId === 'S09' ? 6 : 0,
     UNKNOWN: 0,
   };
   const marketPts = regimePtsMap[marketRegime.regime] ?? 0;
@@ -44,13 +61,13 @@ function scoreCandidate({ setup, tradePlan, marketRegime, sectorState, zones, su
     else if (sectorState.state === 'LAGGING') sectorPts = 3;
     else if (sectorState.state === 'DISTRIBUTION_RISK') sectorPts = 1;
   }
-  if ((feature.rs20 || 0) > 3.0) sectorPts = Math.min(10, sectorPts + 2);
+  if ((feature.rs20 || 0) > 3.0 || (feature.rs5 || 0) >= 1.5) sectorPts = Math.min(10, sectorPts + 2);
 
-  // 3. Structure đa khung (max 18)
+  // 3. Structure đa khung + Weinstein Stage (max 18)
   let structPts = 7;
   if (!setup.isReversal) {
-    if (zones.structure === 'HH_HL') structPts = 13;
-    else if (zones.structure === 'RANGE' || zones.structure === 'TRANSITION') structPts = 10;
+    if (zones.structure === 'HH_HL' || shakeoutInfo?.stage === 'STAGE_2_ADVANCE') structPts = 13;
+    else if (zones.structure === 'RANGE' || zones.structure === 'TRANSITION' || shakeoutInfo?.stage === 'STAGE_1_BASE_OR_TURN') structPts = 11;
     if (feature.weekly?.trend === 'UP') structPts += 3;
     if (feature.monthly?.context === 'ABOVE_MA12M') structPts += 2;
   } else {
@@ -60,10 +77,18 @@ function scoreCandidate({ setup, tradePlan, marketRegime, sectorState, zones, su
   }
   structPts = Math.min(18, structPts);
 
-  // 4. Supply/Demand + confirmation (max 27)
-  const sdPts = Math.min(27, supplyDemand?.demandScore || 0);
+  // 4. Supply/Demand + Proactive Inflection Confirmation (max 27)
+  let sdPts = supplyDemand?.demandScore || 0;
+  if (setup.strategyId === 'S08' && (shakeoutInfo?.shakeoutScore || 0) >= 65) {
+    sdPts = Math.max(sdPts, 20);
+  } else if (setup.strategyId === 'S09' && orderbook?.aboveVwap) {
+    sdPts = Math.max(sdPts, 21);
+  } else if (setup.strategyId === 'S10' && (feature.daily?.upDownVolRatio8d || 0) >= 1.35) {
+    sdPts = Math.max(sdPts, 20);
+  }
+  sdPts = Math.min(27, sdPts);
 
-  // 5. Smart Money Flow (max 10 — V3.0)
+  // 5. Smart Money Flow (max 10)
   const smartMoneyPts = Math.min(10, smartMoney?.scorePts ?? 5);
 
   // 6. Entry Geometry & Net R/R (max 12)
@@ -74,51 +99,55 @@ function scoreCandidate({ setup, tradePlan, marketRegime, sectorState, zones, su
     else if (tradePlan.rrNet >= 1.5) rrPts = 8;
   }
 
-  // 7. Execution Quality & Fundamental Tier (max 8)
+  // 7. Execution Quality, VWAP & Fundamental Tier (max 8)
   let execPts = 4;
-  if (feature.m15) execPts += 1;
+  if (feature.m15 || orderbook?.aboveVwap) execPts += 1;
   if (quote && quote.spreadPct !== null && quote.spreadPct <= 0.4) execPts += 1;
   if (inst?.qualityTier === 'TIER_A') execPts += 2;
   else if (inst?.qualityTier === 'TIER_B') execPts += 1;
   if (quote && (quote.isLimitUpLocked || quote.isLimitDownLocked)) execPts = 0;
 
-  const total = Math.min(100, Math.round(marketPts + sectorPts + structPts + sdPts + smartMoneyPts + rrPts + execPts));
+  // 8. Catalyst Bonus (V4.0: +8 khi có Tin Tốt + Bảng điện xác nhận thật)
+  const catalystBonus = catalystEval?.verdict === 'CONFIRMED_BULL_CATALYST' ? 8 : 0;
+
+  const total = Math.min(100, Math.round(marketPts + sectorPts + structPts + sdPts + smartMoneyPts + rrPts + execPts + catalystBonus));
   return {
     total,
-    breakdown: { marketPts, sectorPts, structPts, sdPts, smartMoneyPts, rrPts, execPts },
+    breakdown: { marketPts, sectorPts, structPts, sdPts, smartMoneyPts, rrPts, execPts, catalystBonus },
   };
 }
 
-/**
- * Đánh giá bộ 10 tiêu chí mua T+ (linh hoạt >= 70% tiêu chí vẫn khuyến nghị, ghi rõ % & lý do thiếu)
- */
-function evaluateBuyCriteria({ setup, tradePlan, marketRegime, sectorState, zones, supplyDemand, smartMoney, feature, scoreTotal }) {
+function evaluateBuyCriteria({ setup, tradePlan, marketRegime, sectorState, zones, supplyDemand, smartMoney, shakeoutInfo, orderbook, feature, scoreTotal }) {
   const d = feature?.daily || {};
   const curM = d.currentMetrics;
   const checks = [
     {
-      passed: ['UPTREND_STRONG', 'UPTREND_WEAK', 'RECOVERY', 'RANGE_WIDE'].includes(marketRegime?.regime),
+      passed: ['UPTREND_STRONG', 'UPTREND_WEAK', 'RECOVERY', 'RANGE_WIDE'].includes(marketRegime?.regime) || setup.isEarlyProactive,
       missingLabel: `Bối cảnh TT chưa thuận lợi (${marketRegime?.regime || 'UNKNOWN'})`,
     },
     {
-      passed: (sectorState && ['LEADING', 'IMPROVING'].includes(sectorState.state)) || (feature?.rs20 || 0) > 0,
-      missingLabel: 'Dòng tiền ngành chưa dẫn dắt',
+      passed: (sectorState && ['LEADING', 'IMPROVING'].includes(sectorState.state)) || (feature?.rs20 || 0) > 0 || (feature?.rs5 || 0) > 0,
+      missingLabel: 'Dòng tiền ngành / RS chưa vượt trội',
     },
     {
-      passed: zones?.structure === 'HH_HL' || (Boolean(d.ma20) && feature?.currentPrice >= d.ma20 * 0.99),
-      missingLabel: 'Cấu trúc giá ngày chưa tạo đỉnh đáy cao dần',
+      passed: zones?.structure === 'HH_HL' ||
+        (Boolean(d.ma20) && feature?.currentPrice >= d.ma20 * 0.99) ||
+        (Boolean(d.ma9) && feature?.currentPrice >= d.ma9 * 0.995 && shakeoutInfo?.stage !== 'STAGE_4_MARKDOWN'),
+      missingLabel: 'Chưa lấy lại vùng MA9/MA20 hoặc cấu trúc tăng',
     },
     {
-      passed: feature?.weekly?.trend === 'UP' || (feature?.weekly?.trend !== 'DOWN'),
+      passed: feature?.weekly?.trend === 'UP' || (feature?.weekly?.trend !== 'DOWN') || shakeoutInfo?.stage === 'STAGE_2_ADVANCE',
       missingLabel: 'Xu hướng khung Tuần chưa đồng thuận tăng',
     },
     {
-      passed: supplyDemand?.state === 'DEMAND_CONFIRMED' || (supplyDemand?.demandScore || 0) >= 16,
-      missingLabel: 'Lực cầu chưa xác nhận bùng nổ',
+      passed: supplyDemand?.state === 'DEMAND_CONFIRMED' ||
+        (supplyDemand?.demandScore || 0) >= 16 ||
+        (setup.isEarlyProactive && (shakeoutInfo?.shakeoutScore >= 65 || (d.upDownVolRatio8d || 0) >= 1.35 || orderbook?.vwapReclaim)),
+      missingLabel: 'Lực cầu chưa xác nhận rõ',
     },
     {
-      passed: (supplyDemand?.rvolD ?? 0) >= 1.2 || (supplyDemand?.rvol15 ?? 0) >= 1.3 || (supplyDemand?.cues || []).includes('SUCCESSFUL_SUPPLY_TEST'),
-      missingLabel: 'Thanh khoản chưa đạt ngưỡng xác nhận (>= 1.2x TB)',
+      passed: (supplyDemand?.rvolD ?? 0) >= 1.15 || (supplyDemand?.rvol15 ?? 0) >= 1.3 || (supplyDemand?.cues || []).includes('SUCCESSFUL_SUPPLY_TEST') || (d.maxDownVol10d > 0 && (d.projectedDayVol || 0) > d.maxDownVol10d),
+      missingLabel: 'Thanh khoản chưa đạt ngưỡng xác nhận',
     },
     {
       passed: (curM?.clv ?? 0) >= 0.58 && (curM?.upperWickRatio ?? 1) <= 0.35,
@@ -143,16 +172,11 @@ function evaluateBuyCriteria({ setup, tradePlan, marketRegime, sectorState, zone
   const criteriaPct = Math.round((passedCount / totalCount) * 100);
   const missingCriteria = checks.filter(c => !c.passed).map(c => c.missingLabel);
 
-  return {
-    criteriaPct,
-    passedCount,
-    totalCount,
-    missingCriteria,
-  };
+  return { criteriaPct, passedCount, totalCount, missingCriteria };
 }
 
 /**
- * Chạy toàn bộ pipeline quét & ra quyết định tại thời điểm `asOf`
+ * Chạy toàn bộ pipeline quét & ra quyết định tại thời điểm `asOf` (V4.0)
  */
 function runDecisionPipeline({
   universeResult,
@@ -165,6 +189,10 @@ function runDecisionPipeline({
   vnindexLive = null,
   marketLiquidity = null,
   smartMoneyHistoryBySymbol = {},
+  recentTapeBySymbol = new Map(),
+  shockState = null,
+  newsCatalystsBySymbol = {},
+  activeCatalysts = [],
   macroContext = null,
   derivContext = null,
   ledgerSnapshot = null,
@@ -176,11 +204,14 @@ function runDecisionPipeline({
   const benchmarkDailyBars = dailyBarsBySymbol['VNINDEX'] || vnindexBars || [];
   const allInstruments = [...(universeResult?.eligible || []), ...(universeResult?.rejected || [])];
 
-  // 1. Tính Feature, SmartMoney, Zones & SupplyDemand cho toàn bộ Universe
+  // 1. Tính Feature, SmartMoney, OrderbookTape, ShakeoutClassifier, Zones & SupplyDemand
   const featuresMap = new Map();
   const zonesMap = new Map();
   const sdMap = new Map();
   const smartMoneyMap = new Map();
+  const orderbookMap = new Map();
+  const shakeoutMap = new Map();
+  const catalystEvalMap = new Map();
 
   for (const inst of allInstruments) {
     const sym = inst.symbol;
@@ -189,6 +220,7 @@ function runDecisionPipeline({
 
     const quote = quotesBySymbol instanceof Map ? quotesBySymbol.get(sym) : quotesBySymbol[sym];
     const bars15 = bars15mBySymbol instanceof Map ? (bars15mBySymbol.get(sym) || []) : (bars15mBySymbol[sym] || []);
+    const tapeHist = recentTapeBySymbol instanceof Map ? (recentTapeBySymbol.get(sym) || []) : (recentTapeBySymbol[sym] || []);
 
     const feat = computeSymbolFeatures({
       symbol: sym,
@@ -207,6 +239,11 @@ function runDecisionPipeline({
       quote,
       feature: feat,
     });
+    const ob = analyzeOrderbookTape({
+      quote,
+      feature: feat,
+      recentSnapshots: tapeHist,
+    });
     const zones = buildPriceZones(feat, inst.exchange);
     const sd = analyzeSupplyDemand({
       feature: feat,
@@ -215,11 +252,25 @@ function runDecisionPipeline({
       smartMoney: sm,
       priorState: priorState.supplyDemandBySymbol?.[sym],
     });
+    const shk = classifyDropOrShakeout({
+      feature: feat,
+      supplyDemand: sd,
+      smartMoney: sm,
+      orderbook: ob,
+    });
+    const catEval = newsCatalystsBySymbol[sym] || (
+      Array.isArray(activeCatalysts) && activeCatalysts.length > 0
+        ? evaluateSymbolCatalyst({ symbol: sym, sectorCode: inst.sectorCode, activeCatalysts, feature: feat, orderbook: ob })
+        : null
+    );
 
     featuresMap.set(sym, feat);
     smartMoneyMap.set(sym, sm);
+    orderbookMap.set(sym, ob);
     zonesMap.set(sym, zones);
     sdMap.set(sym, sd);
+    shakeoutMap.set(sym, shk);
+    if (catEval) catalystEvalMap.set(sym, catEval);
   }
 
   const featureList = Array.from(featuresMap.values());
@@ -229,7 +280,7 @@ function runDecisionPipeline({
   });
   const expectedTradeableCount = universeResult?.tradeableSeedCount || allInstruments.filter(i => !i.trackOnly).length || allInstruments.length;
 
-  // 2. Market Regime (Fail-closed nếu coverage < 90% hoặc thiếu benchmark)
+  // 2. Market Regime
   const marketRegime = classifyMarketRegime({
     vnindexBars: benchmarkDailyBars,
     vnindexLive,
@@ -241,11 +292,12 @@ function runDecisionPipeline({
     derivContext,
     asOf,
   });
+  marketRegime.shockState = shockState || null;
 
-  // 3. Sector Rotation (map đủ 16 ngành qua SEED_MAP)
+  // 3. Sector Rotation
   const sectorRotation = evaluateSectorRotation(featureList, universeResult?.eligibleMap || new Map(), sdMap);
 
-  // 4. Exit Guardian (ĐỘC LẬP với Universe/Entry — chạy cho mọi lô đang giữ!)
+  // 4. Exit Guardian (ĐỘC LẬP với Universe/Entry)
   const exitDecisions = [];
   const openLots = ledgerSnapshot?.positionLots || [];
   const lotsBySym = new Map();
@@ -260,6 +312,8 @@ function runDecisionPipeline({
     const feat = featuresMap.get(sym) || null;
     const zones = zonesMap.get(sym) || null;
     const sd = sdMap.get(sym) || null;
+    const ob = orderbookMap.get(sym) || null;
+    const catEval = catalystEvalMap.get(sym) || newsCatalystsBySymbol[sym] || null;
     const dataStatus = quote && quote.quality === 'VALID' ? 'VALID' : 'STALE_OR_MISSING';
 
     const exitRes = evaluateExitForSymbol({
@@ -269,6 +323,8 @@ function runDecisionPipeline({
       feature: feat,
       zones,
       supplyDemand: sd,
+      orderbook: ob,
+      catalystEval: catEval,
       marketRegime,
       dataStatus,
       asOf,
@@ -279,9 +335,10 @@ function runDecisionPipeline({
   const priOrder = { P0: 0, P1: 1, P2: 2, P3: 3, P4: 4, P5: 5, P6: 6 };
   exitDecisions.sort((a, b) => (priOrder[a.priority] ?? 9) - (priOrder[b.priority] ?? 9));
 
-  // 5. Quét Entry / Special Watch / Avoid cho từng mã trong Universe
+  // 5. Quét Entry / Early Radar / Special Watch / Avoid
   const buyCandidates = [];
   const watchCandidates = [];
+  const earlyRadarCandidates = [];
   const specialWatchList = [];
   const avoidCandidates = [];
   const nextSpecialEpisodes = { ...(priorState.specialWatchBySymbol || {}) };
@@ -297,6 +354,9 @@ function runDecisionPipeline({
     const zones = zonesMap.get(sym);
     const sd = sdMap.get(sym);
     const sm = smartMoneyMap.get(sym) || null;
+    const ob = orderbookMap.get(sym) || null;
+    const shk = shakeoutMap.get(sym) || null;
+    const catEval = catalystEvalMap.get(sym) || newsCatalystsBySymbol[sym] || null;
     const quote = quotesBySymbol instanceof Map ? quotesBySymbol.get(sym) : quotesBySymbol[sym];
     const metaFlags = metadataBySymbol[sym] || {};
     const sectorState = sectorRotation.sectorMap.get(inst.sectorCode);
@@ -306,11 +366,12 @@ function runDecisionPipeline({
         state: sd.state,
         demandScore: sd.demandScore,
         exhaustionScore: sd.sellingExhaustion?.score ?? 0,
+        stage: shk?.stage || 'UNKNOWN',
         updatedAt: asOf.toISOString(),
       };
     }
 
-    // Special Watch state machine
+    // Special Watch
     const ep = evaluateSpecialWatch({
       symbol: sym,
       feature: feat,
@@ -341,6 +402,8 @@ function runDecisionPipeline({
       zones,
       supplyDemand: sd,
       smartMoney: sm,
+      shakeoutInfo: shk,
+      catalystEval: catEval,
       marketRegime,
       quote,
       eventFlags: metaFlags,
@@ -348,21 +411,21 @@ function runDecisionPipeline({
     });
     if (avoid) avoidCandidates.push({ ...avoid, sector: inst.sector });
 
-    // Hard Gates trước khi xét BUY
+    // Hard Gates trước khi xét BUY / EARLY_RADAR
     if ((marketRegime.breadth?.coverage ?? 0) < cfg.market.minUniverseCoverage) continue;
     if (!inst.eligibleForBuy || !feat || !zones || !sd) continue;
     if (quote?.quality !== 'VALID') continue;
 
-    // Fix P0-01: Tôn trọng `requireVerifiedQualityProfile` (hỗ trợ Tier A, Tier B và legacy QUALITY_PASS)
     const qualityAllowed = reqVerified
       ? (inst.qualityState === 'QUALITY_TIER_A' || inst.qualityState === 'QUALITY_PASS')
       : ['QUALITY_TIER_A', 'QUALITY_TIER_B', 'QUALITY_PASS'].includes(inst.qualityState);
     if (!qualityAllowed) continue;
 
-    // Hard Veto: Sự kiện trọng yếu / Khối ngoại xả ròng quyết liệt (A12) / Market PANIC-UNKNOWN
     if (metaFlags.materialRisk || metaFlags.highRiskUpcomingEvent) continue;
     if (sm?.isForeignDumpVeto) continue;
-    if (marketRegime.regime === 'UNKNOWN' || marketRegime.regime === 'PANIC') continue;
+    if (catEval?.verdict === 'NEGATIVE_CATALYST' || catEval?.verdict === 'SELL_THE_NEWS_TRAP') continue;
+    if (marketRegime.regime === 'UNKNOWN') continue;
+    if (marketRegime.regime === 'PANIC' && shockState?.type !== 'INTRADAY_BULL_SHOCK') continue;
     if (lotsBySym.has(sym)) continue;
 
     const setups = evaluateStrategies({
@@ -374,12 +437,42 @@ function runDecisionPipeline({
       marketRegime,
       sectorState,
       specialWatchEpisode: ep,
+      shakeoutInfo: shk,
+      orderbook: ob,
+      shockState,
+      catalystEval: catEval,
+      quote,
       asOf,
     });
     if (setups.length === 0) continue;
 
     const evaluatedSetups = [];
     for (const setup of setups) {
+      if (setup.status === 'EARLY_RADAR') {
+        earlyRadarCandidates.push({
+          symbol: sym,
+          sector: inst.sector,
+          sectorCode: inst.sectorCode,
+          qualityTier: inst.qualityTier || 'TIER_A',
+          strategyId: setup.strategyId,
+          strategyName: setup.name,
+          stage: shk?.stage || 'UNKNOWN',
+          shakeoutScore: setup.shakeoutScore ?? shk?.shakeoutScore ?? null,
+          priceVnd: feat.currentPrice,
+          ma9Vnd: feat.daily?.ma9 || null,
+          vwapVnd: ob?.vwapVnd || feat.daily?.vwapVnd || null,
+          changePct: feat.changePct,
+          rs5: feat.rs5,
+          upDownVolRatio8d: feat.daily?.upDownVolRatio8d ?? null,
+          reboundFromLowPct: feat.daily?.reboundFromLowPct ?? 0,
+          triggerLevel: setup.triggerLevel,
+          invalidationLevel: setup.invalidationLevel,
+          reasonCodes: setup.reasonCodes,
+          priorityScore: (setup.shakeoutScore || 60) + (feat.rs5 > 0 ? 10 : 0) + ((feat.daily?.upDownVolRatio8d || 1) >= 1.5 ? 10 : 0),
+        });
+        continue;
+      }
+
       if (setup.status === 'WATCH' || setup.status === 'RESEARCH_ONLY') {
         evaluatedSetups.push({
           symbol: sym,
@@ -438,6 +531,9 @@ function runDecisionPipeline({
         zones,
         supplyDemand: sd,
         smartMoney: sm,
+        shakeoutInfo: shk,
+        orderbook: ob,
+        catalystEval: catEval,
         quote,
         feature: feat,
         inst,
@@ -454,6 +550,8 @@ function runDecisionPipeline({
         zones,
         supplyDemand: sd,
         smartMoney: sm,
+        shakeoutInfo: shk,
+        orderbook: ob,
         feature: feat,
         scoreTotal: scored.total,
       });
@@ -463,8 +561,7 @@ function runDecisionPipeline({
           ? 'BUY_ZONE'
           : (currentSessionHOSE === 'ATO' || currentSessionHOSE === 'LUNCH_BREAK' ? 'WATCH' : 'NEXT_SESSION_WATCH');
 
-        // Fix P1-08: Phân bậc confidence rõ ràng HIGH / MEDIUM / LOW
-        const confidence = (criteriaEval.criteriaPct >= 90 && scored.total >= 82 && feat.m15)
+        const confidence = (criteriaEval.criteriaPct >= 90 && scored.total >= 82 && (feat.m15 || ob?.aboveVwap))
           ? 'HIGH'
           : (criteriaEval.criteriaPct >= 80 && scored.total >= 74 ? 'MEDIUM' : 'LOW');
 
@@ -475,10 +572,14 @@ function runDecisionPipeline({
           riskCluster: inst.riskCluster,
           exchange: inst.exchange,
           qualityTier: inst.qualityTier || 'TIER_A',
+          stage: shk?.stage || 'UNKNOWN',
           action,
           strategyId: setup.strategyId,
           strategyName: setup.name,
           isReversal: !!setup.isReversal,
+          isEarlyProactive: !!setup.isEarlyProactive,
+          isIntradayReversal: !!setup.isIntradayReversal,
+          trancheMode: setup.trancheMode || null,
           score: scored.total,
           scoreBreakdown: scored.breakdown,
           criteriaPct: criteriaEval.criteriaPct,
@@ -494,6 +595,7 @@ function runDecisionPipeline({
           rvol15: sd.rvol15,
           clvD: sd.clvD,
           clv15: sd.clv15,
+          catalystVerdict: catEval?.verdict || null,
           smartMoney: sm ? {
             pattern: sm.pattern,
             foreignNetTodayBil: sm.foreignNetTodayBil,
@@ -536,7 +638,7 @@ function runDecisionPipeline({
     }
   }
 
-  // 6. Xếp hạng & Phân bổ Vốn/Rủi ro đồng thời cho Top BUY Candidates
+  // 6. Xếp hạng & Phân bổ Vốn/Rủi ro đồng thời (có Two-Tranche Sizing V4.0)
   buyCandidates.sort((a, b) => (b.score - a.score) || ((b.tradePlan?.rrNet || 0) - (a.tradePlan?.rrNet || 0)) || a.symbol.localeCompare(b.symbol));
 
   const effectiveLedger = ledgerSnapshot || {
@@ -563,6 +665,18 @@ function runDecisionPipeline({
     .sort((a, b) => b.score - a.score)
     .slice(0, cfg.notifications.topWatch);
 
+  // Lọc trùng Early Radar (không lặp các mã đã vào BUY)
+  const approvedSet = new Set(approvedBuys.map(b => b.symbol));
+  const dedupEarlyMap = new Map();
+  for (const er of earlyRadarCandidates) {
+    if (approvedSet.has(er.symbol)) continue;
+    const prev = dedupEarlyMap.get(er.symbol);
+    if (!prev || er.priorityScore > prev.priorityScore) dedupEarlyMap.set(er.symbol, er);
+  }
+  const earlyRadarList = Array.from(dedupEarlyMap.values())
+    .sort((a, b) => b.priorityScore - a.priorityScore)
+    .slice(0, cfg.notifications.topEarlyRadar || 6);
+
   specialWatchList.sort((a, b) => {
     const order = { B5_CONFIRMED: 5, B4_RECLAIM: 4, B3_STABILIZING: 3, B2_CLIMAX_OR_SPRING: 2, B1_OVERSOLD_WATCH: 1 };
     return (order[b.state] || 0) - (order[a.state] || 0) || ((b.exhaustionScore || 0) - (a.exhaustionScore || 0));
@@ -572,7 +686,7 @@ function runDecisionPipeline({
 
   const overallAction = approvedBuys.length > 0
     ? (isSessionOpenContinuous ? 'BUY_OPPORTUNITIES' : 'NEXT_SESSION_PREP')
-    : 'NO_TRADE';
+    : (earlyRadarList.length > 0 ? 'EARLY_RADAR_WATCH' : 'NO_TRADE');
 
   return {
     schemaVersion: cfg.schemaVersion,
@@ -585,6 +699,7 @@ function runDecisionPipeline({
     portfolioRiskState,
     exitDecisions,
     buySignals: approvedBuys,
+    earlyRadarList,
     watchList: topWatch,
     specialWatchList: specialWatchList.slice(0, cfg.notifications.topSpecialWatch),
     avoidList: avoidCandidates.slice(0, cfg.notifications.topAvoid),
