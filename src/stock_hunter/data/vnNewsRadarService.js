@@ -54,7 +54,7 @@ const SECTOR_KEYWORDS = {
   INDUSTRIAL_RE: ['khu công nghiệp', 'vốn fdi', 'thuế quan', 'đàm phán thương mại'],
   STEEL_MAT: ['thép', 'hrc', 'chống bán phá giá', 'quặng sắt'],
   OIL_GAS: ['giá dầu', 'dầu thô', 'brent', 'lô b', 'ô môn', 'opec'],
-  TECH: ['ai', 'bán dẫn', 'nvidia', 'chuyển đổi số', 'viễn thông', '5g'],
+  TECH: ['trí tuệ nhân tạo', 'chip ai', 'bán dẫn', 'nvidia', 'chuyển đổi số', 'viễn thông', '5g', 'công nghệ thông tin', 'trung tâm dữ liệu', 'phần mềm'],
   SEAPORT: ['cảng biển', 'cước tàu', 'container', 'xuất nhập khẩu', 'biển đỏ'],
   INFRASTRUCTURE: ['đầu tư công', 'cao tốc', 'sân bay long thành', 'đường sắt'],
   CHEMICALS: ['phân bón', 'phốt pho', 'hóa chất', 'cao su'],
@@ -348,7 +348,7 @@ async function pollVietnamNewsCatalysts({ useAI = true } = {}) {
  * Tầng 3 (Deterministic): Đối chiếu Tin Tức × Bảng Điện cho 1 mã cụ thể
  * Phân biệt dứt khoát CONFIRMED_BULL_CATALYST vs SELL_THE_NEWS_TRAP vs NEGATIVE_CATALYST!
  */
-function evaluateSymbolCatalyst({ symbol, sectorCode = null, activeCatalysts = [], feature = null, orderbook = null }) {
+function evaluateSymbolCatalyst({ symbol, sectorCode = null, activeCatalysts = [], feature = null, orderbook = null, asOf = null }) {
   if (!Array.isArray(activeCatalysts) || activeCatalysts.length === 0) return null;
 
   // Tìm catalyst mạnh nhất tác động trực tiếp đến mã, ngành, hoặc vĩ mô
@@ -369,12 +369,20 @@ function evaluateSymbolCatalyst({ symbol, sectorCode = null, activeCatalysts = [
   });
 
   const top = matching[0];
+  const isDirectTarget = (top.affectedSymbols || []).includes(symbol) ||
+    (sectorCode && (top.affectedSectors || []).includes(sectorCode));
   const curM = feature?.daily?.currentMetrics;
   const aboveVwap = orderbook?.available ? orderbook.aboveVwap : (feature?.daily?.vwapVnd ? feature.currentPrice >= feature.daily.vwapVnd : true);
   const clv = curM?.clv ?? 0.5;
   const upperWick = curM?.upperWickRatio ?? 0;
 
+  // Nếu tin đăng SAU thời điểm nến hiện tại (VD: tin cuối tuần đối chiếu phiên thứ 6) -> chưa thể kết luận Sell-the-News
+  const pubMs = top.publishedAt ? Date.parse(top.publishedAt) : NaN;
+  const asOfMs = asOf instanceof Date ? asOf.getTime() : (asOf ? Date.parse(asOf) : NaN);
+  const newsAfterTape = Number.isFinite(pubMs) && Number.isFinite(asOfMs) && pubMs > asOfMs;
+
   if (top.sentiment === 'BEARISH') {
+    if (!isDirectTarget && top.impactScope !== 'MACRO') return null;
     return {
       verdict: 'NEGATIVE_CATALYST',
       impactStrength: top.impactStrength,
@@ -385,8 +393,17 @@ function evaluateSymbolCatalyst({ symbol, sectorCode = null, activeCatalysts = [
   }
 
   if (top.sentiment === 'BULLISH') {
-    // Bẫy ra tin xả hàng (Sell the News): tin tốt nhưng bị xả râu trên dài & tụt dưới VWAP / CLV yếu
-    const isSellTheNews = !aboveVwap && upperWick >= 0.35 && clv <= 0.45;
+    if (newsAfterTape) {
+      return {
+        verdict: 'PENDING_BULL_CATALYST',
+        impactStrength: top.impactStrength,
+        impactScope: top.impactScope,
+        summary: top.oneLineTakeaway || top.title,
+        newsId: top.newsId,
+      };
+    }
+    // Bẫy ra tin xả hàng (Sell the News): chỉ gắn khi tin trực tiếp nhắm mã/ngành (hoặc gắn cờ sellTheNewsRisk) + bị xả râu trên dài dưới VWAP
+    const isSellTheNews = (isDirectTarget || top.sellTheNewsRisk === true) && !aboveVwap && upperWick >= 0.35 && clv <= 0.45;
     if (isSellTheNews) {
       return {
         verdict: 'SELL_THE_NEWS_TRAP',

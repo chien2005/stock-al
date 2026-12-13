@@ -11,6 +11,10 @@
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { toVnComponents } = require('../core/calendar');
 
+function escHtml(s = '') {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 const MODE_LABELS = {
   paper: 'Giả lập',
   research: 'Nghiên cứu',
@@ -108,6 +112,7 @@ const REASON_LABELS = {
   ONEIL_UNDERCUT_LOW: 'Rũ thủng đáy ngắn rồi kéo ngược (U&R)',
   ABOVE_VWAP: 'Giữ vững trên VWAP phiên',
   SHAKEOUT_PROBATION_WAIT_MA9: 'Đang giữ đáy sau cú rũ, canh vượt lại MA9',
+  SHAKEOUT_WICK_ABSORPTION: 'Nến rũ có râu dưới hấp thụ cầu',
   INTRADAY_ATR_REBOUND: 'Rút chân mạnh theo ATR trong phiên',
   VWAP_RECLAIM_CONFIRMED: 'Giành lại VWAP (avePrice)',
   MARKET_INTRADAY_BULL_SHOCK: 'Đồng thuận sốc đảo chiều toàn sàn',
@@ -283,7 +288,7 @@ function formatMainScanReport(result, label = null) {
     lines.push(`<b>🚫 DANH SÁCH TRÁNH XA (Tối đa 10 mã):</b>`);
     for (const av of result.avoidList.slice(0, 10)) {
       const codeVi = AVOID_LABELS[av.primaryCode] || av.primaryCode;
-      lines.push(`• <b>${av.symbol}</b> — ${codeVi}: ${av.detail}`);
+      lines.push(`• <b>${av.symbol}</b> — ${escHtml(codeVi)}: ${escHtml(av.detail)}`);
     }
     lines.push('');
   }

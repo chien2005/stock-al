@@ -261,11 +261,14 @@ function classifyMarketRegime({
     reasonCodes.push('DERIV_LEAD_DOWN_RISK');
   }
 
-  // ── HYSTERESIS (Test M04) ──
+  // ── HYSTERESIS (Test M04) — chỉ áp dụng trong cùng phiên/ngày gần nhất, không giữ trạng thái cũ qua ngày khác! ──
   let finalRegime = candidateRegime;
   let pendingTransition = null;
 
-  if (priorRegimeState && priorRegimeState.baseRegime && priorRegimeState.baseRegime !== 'UNKNOWN') {
+  const priorAsOfDate = priorRegimeState?.asOf ? toVnComponents(new Date(priorRegimeState.asOf)).dateStr : null;
+  const isSameDayPrior = !priorAsOfDate || priorAsOfDate === vnNow.dateStr;
+
+  if (priorRegimeState && isSameDayPrior && priorRegimeState.baseRegime && priorRegimeState.baseRegime !== 'UNKNOWN') {
     const prev = priorRegimeState.baseRegime;
     if (candidateRegime !== prev && candidateRegime !== 'PANIC') {
       const prevPending = priorRegimeState.pendingTransition;

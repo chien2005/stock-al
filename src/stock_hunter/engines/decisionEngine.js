@@ -260,7 +260,7 @@ function runDecisionPipeline({
     });
     const catEval = newsCatalystsBySymbol[sym] || (
       Array.isArray(activeCatalysts) && activeCatalysts.length > 0
-        ? evaluateSymbolCatalyst({ symbol: sym, sectorCode: inst.sectorCode, activeCatalysts, feature: feat, orderbook: ob })
+        ? evaluateSymbolCatalyst({ symbol: sym, sectorCode: inst.sectorCode, activeCatalysts, feature: feat, orderbook: ob, asOf })
         : null
     );
 

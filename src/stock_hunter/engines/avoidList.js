@@ -88,7 +88,7 @@ function evaluateAvoidReasons({
       code: 'A04_STRUCTURAL_DOWN',
       severity: isStage4RealDown ? 82 : 75,
       detail: isStage4RealDown
-        ? `Stage 4 Đạp Thật (MA9<MA20<MA50 dốc xuống, RS20 ${feature?.rs20 ?? 'N/A'})`
+        ? `Stage 4 Đạp Thật (MA9 dưới MA20/MA50 dốc xuống, RS20 ${feature?.rs20 ?? 'N/A'})`
         : `Cấu trúc LH-LL dưới MA20/MA50, RS20 ${feature.rs20 ?? 'N/A'}`,
     });
   }
