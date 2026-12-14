@@ -266,6 +266,7 @@ class BrokerReconciler {
       tp1ClosedQty: matchesPriorPos ? (priorPosition.tp1ClosedQty || 0) : 0,
       tp2ClosedQty: matchesPriorPos ? (priorPosition.tp2ClosedQty || 0) : 0,
       isOvernightRestored: Boolean(options.isStartup),
+      brokerDealVerified: true,
       fillTs: matchesPriorPos ? priorPosition.firstFillTs : now,
       signalPrice: matchesPendingEntry ? priorPending.signalPrice : deal.avgEntryPrice,
       reason: matchesPriorPos
@@ -291,6 +292,104 @@ class BrokerReconciler {
       reconciledPendingEntry: matchesPendingEntry,
       balance: balanceRes,
       deal,
+    };
+  }
+
+  /**
+   * Mandatory post-order broker truth verification (GET /derivative/deals + /derivative/orders).
+   * Polls briefly until broker deals reflect expected post-order exposure so we NEVER falsely mark
+   * an entry/TP/SL/close task complete before the broker account state confirms it!
+   */
+  async verifyPostOrderBrokerState({
+    leg, // 'ENTRY' | 'EXIT'
+    contractId,
+    positionSide,
+    priorOpenQty = 0,
+    expectedQty = 0, // expected openQty after order completes (e.g. 5 after entry, 2 after TP1, 0 after full close)
+    maxAttempts = null,
+  }) {
+    const normalizedSide = String(positionSide || '').toUpperCase();
+    const attempts = Number.isInteger(maxAttempts) && maxAttempts > 0 ? maxAttempts : this.verifyPollAttempts;
+    let lastDealsRes = null;
+    let lastBrokerQty = null;
+    let lastDeal = null;
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      if (attempt > 1 && this.verifyPollIntervalMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, this.verifyPollIntervalMs));
+      }
+
+      const dealsRes = await this.adapter.fetchDeals();
+      lastDealsRes = dealsRes;
+      if (!dealsRes || !dealsRes.success) {
+        continue;
+      }
+
+      const matchingDeal = (dealsRes.deals || []).find(
+        d => d.status === 'OPEN' && d.symbol === contractId && d.side === normalizedSide && d.openQty > 0
+      ) || null;
+      const brokerOpenQty = matchingDeal ? matchingDeal.openQty : 0;
+      lastBrokerQty = brokerOpenQty;
+      lastDeal = matchingDeal;
+
+      if (leg === 'ENTRY') {
+        if (brokerOpenQty > priorOpenQty) {
+          return {
+            verified: true,
+            brokerResponded: true,
+            brokerOpenQty,
+            deal: matchingDeal,
+            avgEntryPrice: matchingDeal?.avgEntryPrice || null,
+            reasonCode: brokerOpenQty === expectedQty ? 'BROKER_ENTRY_EXACT_MATCH' : 'BROKER_ENTRY_QTY_SYNCED',
+          };
+        }
+      } else if (leg === 'EXIT') {
+        if (expectedQty === 0 && brokerOpenQty === 0) {
+          return {
+            verified: true,
+            brokerResponded: true,
+            brokerOpenQty: 0,
+            deal: null,
+            reasonCode: 'BROKER_CONFIRMED_FLAT',
+          };
+        }
+        if (expectedQty > 0 && brokerOpenQty > 0 && brokerOpenQty <= expectedQty) {
+          return {
+            verified: true,
+            brokerResponded: true,
+            brokerOpenQty,
+            deal: matchingDeal,
+            reasonCode: brokerOpenQty === expectedQty ? 'BROKER_PARTIAL_EXACT_MATCH' : 'BROKER_PARTIAL_QTY_SYNCED',
+          };
+        }
+        if (expectedQty > 0 && brokerOpenQty === 0) {
+          return {
+            verified: true,
+            brokerResponded: true,
+            brokerOpenQty: 0,
+            deal: null,
+            reasonCode: 'BROKER_CONFIRMED_FULL_CLOSE_ON_PARTIAL',
+          };
+        }
+      }
+    }
+
+    if (!lastDealsRes || !lastDealsRes.success) {
+      return {
+        verified: false,
+        brokerResponded: false,
+        brokerOpenQty: null,
+        deal: null,
+        reasonCode: lastDealsRes?.code || 'BROKER_STATE_VERIFY_UNAVAILABLE',
+      };
+    }
+
+    return {
+      verified: false,
+      brokerResponded: true,
+      brokerOpenQty: lastBrokerQty,
+      deal: lastDeal,
+      reasonCode: leg === 'ENTRY' ? 'BROKER_ENTRY_NOT_VISIBLE_IN_DEALS' : 'BROKER_EXIT_RESIDUAL_STILL_OPEN',
     };
   }
 

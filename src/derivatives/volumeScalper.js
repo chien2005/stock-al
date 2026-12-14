@@ -54,10 +54,21 @@ function getDayManager() {
       executionMode: config.executionMode,
       chatId: config.telegram?.chatIdTradingDemo || null,
       stateFilePath: OMS_STATE_FILE_PATH,
+      initialOmsState: 'RECONCILING', // Không bao giờ tự coi là FLAT trước khi đối soát thực tế từ sàn Entrade!
       defaultContracts: entradeConfig.riskRules.defaultContracts || 5,
     });
   }
   return _dayManager;
+}
+
+async function _ensureMorningReconciledForToday() {
+  if (!config.entradeDemoEnabled) return;
+  const dayMgr = getDayManager();
+  const todayStr = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
+  if (dayMgr.lastMorningDate !== todayStr || dayMgr.omsState === 'RECONCILING') {
+    await dayMgr.startMorningRoutine();
+    _syncStateFromOms();
+  }
 }
 
 function _syncStateFromOms() {
@@ -111,7 +122,7 @@ function _syncStateFromOms() {
 // ─── CONSTANTS ───────────────────────────────────────────────
 const POLL_INTERVAL_MS = 60 * 1000;       // 60 giây (Nến 1p)
 const FAST_TICK_INTERVAL_MS = 5 * 1000;   // 5 giây khi trống lệnh (FLAT)
-const FAST_TICK_OPEN_POS_MS = 2 * 1000;   // 2 giây khi đang cầm vị thế / pending (ưu tiên khớp sát SL/TP, chống kéo giật)
+const FAST_TICK_OPEN_POS_MS = 4 * 1000;   // 4 giây (nhịp 3-5s) khi đang cầm vị thế / pending
 const START_TIME = '09:00';               // Giám sát toàn phiên từ 09:00
 const STOP_ENTRY_TIME = '14:20';          // Không mở mới sau 14:20
 const END_TIME = '14:35';                 // Dừng poll nến 1p sau ATC
@@ -1722,6 +1733,7 @@ async function fastTickCycle() {
     try {
       const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
       if (dayMgr) {
+        await _ensureMorningReconciledForToday();
         if (!dayMgr.activePosition && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
           await dayMgr.syncPendingStateWithBroker();
           _syncStateFromOms();
@@ -2384,6 +2396,7 @@ async function pollCycle() {
 
   _pollInFlight = true;
   try {
+    await _ensureMorningReconciledForToday();
     _syncStateFromOms();
 
     const [rawIntraday1m, rawIntraday5m, oiData, rawVN301m, pillarAnalysis, liquidityInfo] = await Promise.all([
@@ -2519,7 +2532,7 @@ function start() {
     pollCycle().catch(e => console.error('   ⚠️ [Scalper] cycle error:', e.message));
   }, POLL_INTERVAL_MS);
 
-  // Adaptive Fast Tick: 2 giây/lần khi đang cầm vị thế hoặc pending (ưu tiên khớp sát SL/TP), 5 giây/lần khi FLAT
+  // Adaptive Fast Tick: 4 giây/lần khi đang cầm vị thế hoặc pending (nhịp 3-5s), 5 giây/lần khi FLAT
   const scheduleNextFastTick = () => {
     const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
     const hasActiveOrPending = Boolean(

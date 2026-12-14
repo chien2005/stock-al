@@ -780,3 +780,118 @@ test('Exit order confirms fill via deals delta fallback when Papertrade clears a
   assert.equal(manager.activePosition, null);
   assert.equal(manager.omsState, 'FLAT');
 });
+
+test('Mandatory post-order broker verification refuses false FLAT or false TP completion until GET /derivative/deals confirms actual qty', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  let brokerOpenQty = 5;
+  let closeAttempt = 0;
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 8897 });
+  client.token = 'mock-jwt';
+  client.getAccountBalance = async () => ({ success: true, totalCash: 900000000, availableCash: 900000000 });
+  client.getOrdersResult = async () => ({ success: true, data: [] });
+  client.getDealsResult = async () => ({
+    success: true,
+    data: brokerOpenQty > 0 ? [{
+      id: 9101,
+      symbol: '41I1GC000',
+      side: 'NS',
+      averageCostPrice: 1774.0,
+      openQuantity: brokerOpenQty,
+      initialQuantity: 5,
+      status: 'ACTIVE',
+      state: 'OPEN',
+      closed: false,
+    }] : [],
+  });
+  client.placeOrder = async (order) => {
+    if (order.side === 'SHORT') {
+      brokerOpenQty = 5;
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: 'PV-OPEN-1', symbol: order.symbol, side: 'NS', quantity: 5, matchedQuantity: 5, matchedPrice: 1774.0, status: 'FILLED', matchedTime: nowTs },
+      };
+    }
+    closeAttempt += 1;
+    // Attempt 1 (TP1): HTTP says FILLED 3 HĐ, BUT broker deals STILL shows 5 HĐ (not actually closed on account!)
+    if (closeAttempt === 1) {
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: 'PV-TP1-FAKE', symbol: order.symbol, side: 'NB', quantity: 3, matchedQuantity: 3, matchedPrice: 1771.0, status: 'FILLED', matchedTime: nowTs },
+      };
+    }
+    // Attempt 2 (TP1 retry): broker deals ACTUALLY drops 5 -> 2 HĐ!
+    if (closeAttempt === 2) {
+      brokerOpenQty = 2;
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: 'PV-TP1-REAL', symbol: order.symbol, side: 'NB', quantity: 3, matchedQuantity: 3, matchedPrice: 1771.0, status: 'FILLED', matchedTime: nowTs },
+      };
+    }
+    // Attempt 3 (SL full close): HTTP says FILLED 2 HĐ, BUT broker deals STILL shows 2 HĐ!
+    if (closeAttempt === 3) {
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: 'PV-SL-FAKE', symbol: order.symbol, side: 'NB', quantity: 2, matchedQuantity: 2, matchedPrice: 1774.0, status: 'FILLED', matchedTime: nowTs },
+      };
+    }
+    // Attempt 4 (SL retry): broker deals ACTUALLY drops 2 -> 0 HĐ (FLAT confirmed)!
+    brokerOpenQty = 0;
+    return {
+      success: true,
+      outcome: 'ACK',
+      order: { orderId: 'PV-SL-REAL', symbol: order.symbol, side: 'NB', quantity: 2, matchedQuantity: 2, matchedPrice: 1774.0, status: 'FILLED', matchedTime: nowTs },
+    };
+  };
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialEquity: 900000000,
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(manager, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  // 1. Open 5 HĐ SHORT -> verified on broker deals (5 HĐ)
+  const pos = await manager.openPosition({ side: 'SHORT', entryPrice: 1774.0, slPrice: 1778.5 });
+  assert.ok(pos);
+  assert.equal(pos.brokerDealVerified, true);
+  assert.equal(pos.confirmedQty, 5);
+  assert.equal(sent.length, 1);
+
+  // 2. TP1 attempt 1 -> broker deals still shows 5 HĐ -> MUST NOT mark tp1Hit or notify TP1!
+  nowTs += 4000;
+  await manager.onPriceTick(1771.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 5, 'Must keep 5 HĐ when broker deals did not decrease');
+  assert.equal(manager.activePosition.tp1Hit, false, 'Must NOT mark TP1 done until broker deals confirms');
+  assert.equal(sent.length, 1, 'Must NOT send TP1 Telegram notification if broker still holds 5 HĐ');
+
+  // 3. TP1 attempt 2 -> broker deals confirms 2 HĐ remaining -> marks TP1 done, moves SL to 1774.0, sends TP1 noti!
+  nowTs += 4000;
+  await manager.onPriceTick(1771.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.tp1Hit, true);
+  assert.equal(manager.activePosition.hardStop, 1774.0);
+  assert.equal(sent.length, 2);
+
+  // 4. SL attempt 1 -> broker deals still shows 2 HĐ -> MUST NOT declare FLAT or send false close noti!
+  nowTs += 4000;
+  await manager.onPriceTick(1774.0, { observedAt: nowTs });
+  assert.equal(manager.omsState, 'OPEN', 'Must NOT claim FLAT while broker deals still shows 2 HĐ');
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(sent.length, 2, 'Must NOT send false CLOSE notification when broker still holds exposure');
+
+  // 5. SL retry -> broker deals confirms 0 HĐ -> NOW declares FLAT and sends confirmed close noti!
+  nowTs += 4000;
+  await manager.onPriceTick(1774.0, { observedAt: nowTs });
+  assert.equal(manager.omsState, 'FLAT');
+  assert.equal(manager.activePosition, null);
+  assert.equal(sent.length, 3);
+});

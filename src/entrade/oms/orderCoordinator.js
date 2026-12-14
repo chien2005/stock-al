@@ -422,13 +422,41 @@ class OrderCoordinator {
       }
 
       // Case D: FILLED or PARTIAL fill confirmed! (O03, O13)
-      const filledQty = outcome.matchedQty;
-      const fillPrice = outcome.fillPrice;
+      let filledQty = outcome.matchedQty;
+      let fillPrice = outcome.fillPrice;
       const fillTs = outcome.fillTs || this.clock.now();
 
       if (outcome.resolution === 'PARTIAL' && outcome.remainingQty > 0) {
         // Attempt to cancel remaining working qty; protect filled exposure immediately (O03)
         await this.adapter.cancelOrder(outcome.orderId);
+      }
+
+      // Mandatory post-order broker state check (GET /derivative/deals): xác nhận chính xác số HĐ thực tế đang mở trên sàn!
+      let brokerDealVerified = false;
+      if (typeof this.reconciler.verifyPostOrderBrokerState === 'function') {
+        const postCheck = await this.reconciler.verifyPostOrderBrokerState({
+          leg: 'ENTRY',
+          contractId,
+          positionSide: side,
+          priorOpenQty: 0,
+          expectedQty: filledQty,
+          maxAttempts: submitRes.orderSnapshot?.status === 'FILLED' ? 1 : null,
+        });
+        this.journal?.logEvent('POST_ORDER_BROKER_VERIFY', {
+          leg: 'ENTRY',
+          orderIntentId,
+          verified: postCheck.verified,
+          brokerOpenQty: postCheck.brokerOpenQty,
+          expectedQty: filledQty,
+          reasonCode: postCheck.reasonCode,
+        }, this.clock.now());
+        if (postCheck.verified && postCheck.brokerOpenQty > 0) {
+          brokerDealVerified = true;
+          filledQty = postCheck.brokerOpenQty;
+          if (Number.isFinite(postCheck.avgEntryPrice) && postCheck.avgEntryPrice > 0) {
+            fillPrice = postCheck.avgEntryPrice;
+          }
+        }
       }
 
       this.fillLedger.recordEntryFill({
@@ -472,6 +500,7 @@ class OrderCoordinator {
         tp2: fillAlignedTp2,
         tp3: fillAlignedTp3,
         tpTarget: fillAlignedTpTarget,
+        brokerDealVerified,
         fillTs,
         signalPrice: intent.signalPrice,
         decisionQuote: intent.decisionQuote,
@@ -851,12 +880,97 @@ class OrderCoordinator {
     }
 
     // Confirmed full or partial exit fill! (O08, O13)
-    const closedQty = outcome.matchedQty;
+    let closedQty = outcome.matchedQty;
     const fillPrice = outcome.fillPrice;
     const fillTs = outcome.fillTs || this.clock.now();
 
     if (outcome.resolution === 'PARTIAL' && outcome.remainingQty > 0 && outcome.orderId) {
       await this.adapter.cancelOrder(outcome.orderId);
+    }
+
+    // Mandatory post-exit broker state verification (GET /derivative/deals):
+    // Bắn API kiểm tra lại tài khoản xem thực sự đã đóng hết hay còn bao nhiêu HĐ trước khi xác nhận hoàn thành nhiệm vụ!
+    const expectedRemainingAfterClose = Math.max(0, pos.confirmedQty - closedQty);
+    let brokerVerifiedExit = false;
+    if (typeof this.reconciler.verifyPostOrderBrokerState === 'function') {
+      const postExitCheck = await this.reconciler.verifyPostOrderBrokerState({
+        leg: 'EXIT',
+        contractId: pos.contractId,
+        positionSide: pos.side,
+        priorOpenQty: pos.confirmedQty,
+        expectedQty: expectedRemainingAfterClose,
+      });
+      this.journal?.logEvent('POST_ORDER_BROKER_VERIFY', {
+        leg: 'EXIT',
+        orderIntentId,
+        reasonCode,
+        verified: postExitCheck.verified,
+        brokerOpenQty: postExitCheck.brokerOpenQty,
+        expectedRemainingQty: expectedRemainingAfterClose,
+        verifyCode: postExitCheck.reasonCode,
+      }, this.clock.now());
+
+      if (!postExitCheck.brokerResponded) {
+        // Không gọi được API kiểm tra số dư vị thế trên sàn -> KHÔNG xác nhận hoàn thành, chuyển RECONCILING để đối soát lại!
+        this.positionStore.setReconciling('EXIT_POST_VERIFY_API_FAILED', { orderIntentId });
+        return {
+          accepted: true,
+          closed: false,
+          partial: false,
+          unknownOutcome: true,
+          orderIntentId,
+          state: OMS_STATES.RECONCILING,
+          reasonCode: 'EXIT_POST_VERIFY_API_FAILED',
+        };
+      }
+
+      if (expectedRemainingAfterClose === 0 && postExitCheck.brokerOpenQty > 0) {
+        // Muốn đóng hết (SL/TP3/EOD) nhưng kiểm tra sàn VẪN CÒN VỊ THẾ -> KHÔNG báo FLAT!
+        const actualClosedByBroker = Math.max(0, pos.confirmedQty - postExitCheck.brokerOpenQty);
+        if (actualClosedByBroker === 0) {
+          this.positionStore.retainOpenAfterExitAttempt({
+            closedQty: 0,
+            reason: 'BROKER_STILL_HOLDS_EXPOSURE_AFTER_EXIT',
+          });
+          return {
+            accepted: false,
+            closed: false,
+            partial: false,
+            orderIntentId,
+            residualQty: postExitCheck.brokerOpenQty,
+            state: OMS_STATES.OPEN,
+            reasonCode: 'BROKER_STILL_HOLDS_EXPOSURE_AFTER_EXIT',
+          };
+        }
+        // Đóng được 1 phần trên sàn -> ghi nhận đúng phần đã đóng, giữ nguyên phần còn lại OPEN!
+        closedQty = actualClosedByBroker;
+        brokerVerifiedExit = true;
+      } else if (expectedRemainingAfterClose > 0 && postExitCheck.brokerOpenQty >= pos.confirmedQty) {
+        // Muốn chốt 1 phần (TP1/TP2) nhưng kiểm tra sàn số HĐ không giảm -> KHÔNG đánh dấu hoàn thành TP!
+        this.positionStore.retainOpenAfterExitAttempt({
+          closedQty: 0,
+          reason: 'BROKER_QTY_UNCHANGED_AFTER_PARTIAL_TP',
+        });
+        return {
+          accepted: false,
+          closed: false,
+          partial: false,
+          orderIntentId,
+          residualQty: postExitCheck.brokerOpenQty,
+          state: OMS_STATES.OPEN,
+          reasonCode: 'BROKER_QTY_UNCHANGED_AFTER_PARTIAL_TP',
+        };
+      } else if (expectedRemainingAfterClose > 0 && postExitCheck.brokerOpenQty === 0 && pos.brokerDealVerified === true) {
+        // Trên sàn thật đã đóng sạch về 0 HĐ -> đồng bộ đóng hết về FLAT!
+        closedQty = pos.confirmedQty;
+        brokerVerifiedExit = true;
+      } else if (expectedRemainingAfterClose > 0 && postExitCheck.brokerOpenQty > 0) {
+        // Sàn xác nhận số HĐ còn lại khớp thực tế (ví dụ 5 -> 2 sau TP1, hoặc 2 -> 1 sau TP2)
+        closedQty = Math.max(1, Math.min(pos.confirmedQty, pos.confirmedQty - postExitCheck.brokerOpenQty));
+        brokerVerifiedExit = true;
+      } else if (expectedRemainingAfterClose === 0 && postExitCheck.brokerOpenQty === 0) {
+        brokerVerifiedExit = true;
+      }
     }
 
     const ledgerRes = this.fillLedger.recordExitFill({
@@ -894,6 +1008,7 @@ class OrderCoordinator {
         accepted: true,
         closed: false,
         partial: true,
+        brokerVerified: brokerVerifiedExit,
         closedQty,
         residualQty: totalRemainingInPosition,
         fillPrice,
@@ -910,6 +1025,7 @@ class OrderCoordinator {
       orderId: outcome.orderId,
       fillPrice,
       closedQty,
+      brokerVerified: brokerVerifiedExit,
     });
 
     // If consecutive losses reached limit, latch pause in RiskGate (Section 4.3)
@@ -933,6 +1049,7 @@ class OrderCoordinator {
       accepted: true,
       closed: true,
       partial: false,
+      brokerVerified: brokerVerifiedExit,
       closedQty,
       residualQty: 0,
       fillPrice,
