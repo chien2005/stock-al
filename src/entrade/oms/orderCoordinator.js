@@ -46,6 +46,23 @@ class AsyncMutex {
   }
 }
 
+function roundToTick(price, tickSize = 0.1) {
+  if (!Number.isFinite(price)) return null;
+  const factor = Math.round(1 / tickSize);
+  return Math.round(price * factor) / factor;
+}
+
+/**
+ * Computes an aggressive marketable LO auto-price near reference price
+ * to match immediately while protecting against wild slippage spikes.
+ */
+function computeMarketableLoPrice({ side, referencePrice, slippagePts = 0.3, tickSize = 0.1 }) {
+  if (!Number.isFinite(referencePrice) || referencePrice <= 0) return null;
+  const isBuy = String(side || '').toUpperCase() === 'LONG';
+  const raw = isBuy ? (referencePrice + slippagePts) : (referencePrice - slippagePts);
+  return roundToTick(Math.max(tickSize, raw), tickSize);
+}
+
 class OrderCoordinator {
   constructor({
     adapter,
@@ -273,7 +290,47 @@ class OrderCoordinator {
 
       this._emitAsyncAlert({ type: 'ORDER_SUBMITTED', intent, riskEval });
 
-      const submitRes = await this.adapter.submitOrder(intent);
+      let submitRes = await this.adapter.submitOrder(intent);
+
+      // Auto-Price Marketable LO Fallback for entry if MTL is rejected (non-TLS, non-unknown, finite ref price)
+      const allowAutoFallback = entradeConfig.riskRules.enableAutoPriceLoFallback !== false;
+      const nonRetryableRejectCodes = new Set([
+        'TLS_CERT_VERIFICATION_FAILED',
+        'UNSAFE_TLS_FORBIDDEN',
+        'LIVE_MODE_FORBIDDEN',
+        'INVALID_CONTRACT_SYMBOL',
+        'INVALID_ORDER_PARAMS',
+        'MISSING_CREDENTIALS',
+      ]);
+      if (
+        allowAutoFallback &&
+        submitRes.outcome === 'REJECTED' &&
+        !submitRes.isTlsError &&
+        !nonRetryableRejectCodes.has(submitRes.code) &&
+        intent.orderType === 'MTL' &&
+        /MTL|ORDER_TYPE|MATCH|PRICE|LIMIT/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`)
+      ) {
+        const refPx = Number.isFinite(intent.worstExecutableEntry) ? intent.worstExecutableEntry : intent.entryPrice;
+        const autoLoPrice = computeMarketableLoPrice({
+          side,
+          referencePrice: refPx,
+          slippagePts: entradeConfig.riskRules.entryAutoLoSlippagePts ?? 0.3,
+          tickSize: entradeConfig.riskRules.tickSize || 0.1,
+        });
+        if (Number.isFinite(autoLoPrice)) {
+          this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+            leg: 'ENTRY',
+            orderIntentId,
+            priorError: submitRes.error,
+            autoLoPrice,
+          }, this.clock.now());
+          submitRes = await this.adapter.submitOrder({
+            ...intent,
+            orderType: 'LO',
+            limitPrice: autoLoPrice,
+          });
+        }
+      }
 
       // Case A: Timeout / Ambiguous network outcome -> RECONCILING, NO duplicate POST (O04)
       if (submitRes.outcome === 'UNKNOWN') {
@@ -391,6 +448,17 @@ class OrderCoordinator {
         actualTaxVnd: outcome.actualTaxVnd,
       });
 
+      // Re-anchor TP1/TP2 to ACTUAL confirmed fillPrice so ProfitLockGuard and Telegram stay 100% aligned after slippage
+      const isLongEntry = side === 'LONG';
+      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+      const fillAlignedTp1 = roundToTick(isLongEntry ? fillPrice + tp1Pts : fillPrice - tp1Pts, entradeConfig.riskRules.tickSize || 0.1);
+      const fillAlignedTp2 = roundToTick(isLongEntry ? fillPrice + tp2Pts : fillPrice - tp2Pts, entradeConfig.riskRules.tickSize || 0.1);
+      const fillAlignedTp3 = Number.isFinite(intent.tp3) && (isLongEntry ? intent.tp3 > fillAlignedTp2 : intent.tp3 < fillAlignedTp2)
+        ? intent.tp3
+        : null;
+      const fillAlignedTpTarget = `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đảo chiều'} (20%)`;
+
       this.positionStore.confirmOpenPosition({
         contractId,
         chartCode: intent.chartCode,
@@ -400,10 +468,10 @@ class OrderCoordinator {
         avgEntryPrice: fillPrice,
         hardStop: intent.hardStop,
         softStop: intent.softStop,
-        tp1: intent.tp1,
-        tp2: intent.tp2,
-        tp3: intent.tp3,
-        tpTarget: intent.tpTarget,
+        tp1: fillAlignedTp1,
+        tp2: fillAlignedTp2,
+        tp3: fillAlignedTp3,
+        tpTarget: fillAlignedTpTarget,
         fillTs,
         signalPrice: intent.signalPrice,
         decisionQuote: intent.decisionQuote,
@@ -639,7 +707,47 @@ class OrderCoordinator {
     this.journal?.logEvent('INTENT', closeIntent, submitTs);
     this.positionStore.beginExitPending(closeIntent);
 
-    const submitRes = await this.adapter.submitOrder(closeIntent);
+    let submitRes = await this.adapter.submitOrder(closeIntent);
+
+    // Auto-Price Marketable LO Fallback for exit (SL/TP/EOD) if MTL is rejected (non-TLS), avoiding stuck positions on fast markets!
+    const allowCloseAutoFallback = entradeConfig.riskRules.enableAutoPriceLoFallback !== false;
+    const isHardStopOrUrgent = /STOP|FLASH|EOD|DRIFT|SHOCK/i.test(String(reasonCode || ''));
+    const closeRefPrice = Number.isFinite(triggerPrice) && triggerPrice > 0
+      ? triggerPrice
+      : (pos.lastPrice || pos.avgEntryPrice);
+    if (
+      allowCloseAutoFallback &&
+      submitRes.outcome === 'REJECTED' &&
+      !submitRes.isTlsError &&
+      closeIntent.orderType === 'MTL' &&
+      Number.isFinite(closeRefPrice) &&
+      /MTL|ORDER_TYPE|MATCH|PRICE|LIMIT/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`)
+    ) {
+      const slipPts = isHardStopOrUrgent
+        ? (entradeConfig.riskRules.slAutoLoSlippagePts ?? 0.8)
+        : (entradeConfig.riskRules.tpAutoLoSlippagePts ?? 0.3);
+      const autoLoPrice = computeMarketableLoPrice({
+        side: closeSide,
+        referencePrice: closeRefPrice,
+        slippagePts: slipPts,
+        tickSize: entradeConfig.riskRules.tickSize || 0.1,
+      });
+      if (Number.isFinite(autoLoPrice)) {
+        this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+          leg: 'EXIT',
+          orderIntentId,
+          reasonCode,
+          priorError: submitRes.error,
+          autoLoPrice,
+          slipPts,
+        }, this.clock.now());
+        submitRes = await this.adapter.submitOrder({
+          ...closeIntent,
+          orderType: 'LO',
+          limitPrice: autoLoPrice,
+        });
+      }
+    }
 
     // Timeout / Unknown on close -> RECONCILING, never claim flat (O04)
     if (submitRes.outcome === 'UNKNOWN') {
@@ -694,6 +802,10 @@ class OrderCoordinator {
       side: closeSide,
       expectedQty: closeQty,
       immediateSnapshot: submitRes.orderSnapshot,
+      isExit: true,
+      priorOpenQty: pos.confirmedQty,
+      positionSide: pos.side,
+      fallbackPrice: closeRefPrice,
     });
 
     if (outcome.resolution === 'PENDING') {
@@ -742,6 +854,10 @@ class OrderCoordinator {
     const closedQty = outcome.matchedQty;
     const fillPrice = outcome.fillPrice;
     const fillTs = outcome.fillTs || this.clock.now();
+
+    if (outcome.resolution === 'PARTIAL' && outcome.remainingQty > 0 && outcome.orderId) {
+      await this.adapter.cancelOrder(outcome.orderId);
+    }
 
     const ledgerRes = this.fillLedger.recordExitFill({
       fillId: `FILL_EXT_${outcome.orderId || orderIntentId}_${closedQty}`,
@@ -915,4 +1031,6 @@ module.exports = {
   OrderCoordinator,
   AsyncMutex,
   computeOrderIntentId,
+  computeMarketableLoPrice,
+  roundToTick,
 };

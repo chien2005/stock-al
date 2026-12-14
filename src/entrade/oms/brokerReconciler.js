@@ -297,6 +297,7 @@ class BrokerReconciler {
   /**
    * Resolves a specific submitted order by querying broker orders & deals (ACK -> FILL / PARTIAL / REJECT).
    * Polls briefly when broker returns PENDING (Entrade Papertrade MTL matching takes ~150-600ms).
+   * Supports deals-based fill verification for BOTH entry and exit (Papertrade removes matched orders from active orders list).
    */
   async VerifyOrderOutcome({
     orderId = null,
@@ -305,6 +306,10 @@ class BrokerReconciler {
     expectedQty,
     immediateSnapshot = null,
     isEntry = false,
+    isExit = false,
+    priorOpenQty = null,
+    positionSide = null,
+    fallbackPrice = null,
   }) {
     // 1. If immediate ACK snapshot already contains full verified fill
     if (
@@ -383,6 +388,39 @@ class BrokerReconciler {
                 actualFeeVnd: null,
                 actualTaxVnd: null,
               };
+            }
+          }
+        }
+
+        // On Entrade Papertrade, a freshly matched MTL exit may disappear from active orders and immediately reduce/close the deal
+        if (isExit && Number.isInteger(priorOpenQty) && priorOpenQty > 0 && typeof this.adapter.fetchDeals === 'function') {
+          const dealsRes = await this.adapter.fetchDeals();
+          if (dealsRes?.success) {
+            const targetPosSide = positionSide || (side === 'LONG' ? 'SHORT' : 'LONG');
+            const matchingDeal = (dealsRes.deals || []).find(
+              d => d.status === 'OPEN' && d.symbol === contractId && d.side === targetPosSide
+            );
+            const currentBrokerQty = matchingDeal ? matchingDeal.openQty : 0;
+            const deltaClosed = priorOpenQty - currentBrokerQty;
+            if (deltaClosed > 0) {
+              const closedQty = Math.min(expectedQty, deltaClosed);
+              const isFull = closedQty >= expectedQty;
+              const dealClosedPx = Number(matchingDeal?.raw?.averageClosedPrice || 0);
+              const resolvedPx = dealClosedPx > 0
+                ? dealClosedPx
+                : (Number.isFinite(fallbackPrice) && fallbackPrice > 0 ? fallbackPrice : null);
+              if (resolvedPx > 0) {
+                return {
+                  resolution: isFull ? 'FILLED' : 'PARTIAL',
+                  orderId: immediateSnapshot?.orderId || orderId || matchingDeal?.dealId || null,
+                  matchedQty: closedQty,
+                  remainingQty: Math.max(0, expectedQty - closedQty),
+                  fillPrice: resolvedPx,
+                  fillTs: this.clock.now(),
+                  actualFeeVnd: null,
+                  actualTaxVnd: null,
+                };
+              }
             }
           }
         }

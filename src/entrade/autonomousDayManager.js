@@ -523,7 +523,7 @@ ${resultIcon}${suffix}
       chartCode,
       side: orderPlan.side,
       quantity: qtyToOpen,
-      orderType: orderPlan.orderType || 'MTL',
+      orderType: orderPlan.orderType || entradeConfig.riskRules.defaultEntryOrderType || 'MTL',
       limitPrice: orderPlan.limitPrice ?? null,
       entryPrice: entryNum,
       signalPrice: Number.isFinite(orderPlan.signalPrice) ? orderPlan.signalPrice : entryNum,
@@ -759,6 +759,8 @@ ${resultIcon}${suffix}
     const res = await this.oms.coordinator.submitClose({
       triggerPrice: Number(exitTriggerPrice),
       quantity: closeMeta.quantity ?? null,
+      orderType: closeMeta.orderType || entradeConfig.riskRules.defaultExitOrderType || 'MTL',
+      limitPrice: closeMeta.limitPrice ?? null,
       reasonCode: closeMeta.reasonCode || 'CLOSE_POSITION',
       reason,
       sourceRule: closeMeta.sourceRule || 'EXIT_ARBITER',

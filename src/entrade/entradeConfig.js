@@ -153,6 +153,14 @@ const riskRules = {
   trailingTriggerPoint: 13.0,
   trailingDistance: 2.8,
 
+  // Order execution settings (MTL ưu tiên khớp nhanh + Auto-Price LO fallback chống kéo giật/trôi giá)
+  defaultEntryOrderType: cleanEnvString(process.env.V11_ENTRY_ORDER_TYPE).toUpperCase() || 'MTL',
+  defaultExitOrderType: cleanEnvString(process.env.V11_EXIT_ORDER_TYPE).toUpperCase() || 'MTL',
+  enableAutoPriceLoFallback: parseBoolFlag(process.env.V11_AUTO_PRICE_LO_FALLBACK, true),
+  entryAutoLoSlippagePts: 0.3,  // Đệm giá LO tự động khi mở lệnh (0.3đ sát giá thị trường)
+  tpAutoLoSlippagePts: 0.3,     // Đệm giá LO tự động khi chốt TP1/TP2/TP3 (sát đúng mốc TP)
+  slAutoLoSlippagePts: 0.8,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (thoát chắc chắn, chống trôi giá sâu)
+
   minInitialSL: 3.5,
   maxInitialSL: 5.8,
   closeConfirmInitialSL: true,

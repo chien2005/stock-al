@@ -110,7 +110,8 @@ function _syncStateFromOms() {
 
 // ─── CONSTANTS ───────────────────────────────────────────────
 const POLL_INTERVAL_MS = 60 * 1000;       // 60 giây (Nến 1p)
-const FAST_TICK_INTERVAL_MS = 5 * 1000;   // 5 giây (Bắt Flash Crash & Gia tốc Realtime)
+const FAST_TICK_INTERVAL_MS = 5 * 1000;   // 5 giây khi trống lệnh (FLAT)
+const FAST_TICK_OPEN_POS_MS = 2 * 1000;   // 2 giây khi đang cầm vị thế / pending (ưu tiên khớp sát SL/TP, chống kéo giật)
 const START_TIME = '09:00';               // Giám sát toàn phiên từ 09:00
 const STOP_ENTRY_TIME = '14:20';          // Không mở mới sau 14:20
 const END_TIME = '14:35';                 // Dừng poll nến 1p sau ATC
@@ -1296,11 +1297,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       if (config.entradeDemoEnabled) {
         try {
           const dayMgr = getDayManager();
+          const freshQuote = (_state.lastQuote && (Date.now() - _state.lastQuote.ts) <= 15000)
+            ? { bid: _state.lastQuote.bid, ask: _state.lastQuote.ask }
+            : null;
           const confirmedPos = await dayMgr.openPosition({
             side: proposedDirection,
             quantity: entradeConfig.riskRules.defaultContracts || 5,
             entryPrice: candle.close,
             signalPrice: candle.close,
+            decisionQuote: freshQuote,
             slPrice: plan.hardStop ?? plan.sl,
             hardStop: plan.hardStop ?? plan.sl,
             softStop: plan.softStop ?? plan.sl,
@@ -1406,12 +1411,16 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
     _state.breakevenActive = true;
   }
 
-  // 5. Climax Long cực mạnh (> climax threshold) -> chốt lời vùng cực trị
-  if (candle.isGreen && candle.volume > vt.climax) {
+  // Khi chạy kèm OMS: chỉ để 1M Climax / nến đối ứng chốt phần runner sau khi đã đạt TP2 (tránh cắt non 5 HĐ trước TP1/TP2!)
+  const omsActivePos = config.entradeDemoEnabled ? getDayManager()?.activePosition : null;
+  const isRunnerStage = !omsActivePos || Boolean(omsActivePos.tp2Hit);
+
+  // 5. Climax Long cực mạnh (> climax threshold) -> chốt lời vùng cực trị cho 1 HĐ runner (hoặc standalone)
+  if (isRunnerStage && candle.isGreen && candle.volume > vt.climax) {
     const hasLongWick = candle.upperWick >= 1.2;
     return {
       exitPrice: candle.close,
-      reason: `🔥 Nổ vol Long Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút râu ${candle.upperWick}đ` : ' → Chốt lời'}`,
+      reason: `🔥 Nổ vol Long Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút râu ${candle.upperWick}đ` : ' → Chốt lời đảo chiều'}`,
       shouldReverse: hasLongWick,
     };
   }
@@ -1425,8 +1434,8 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
     };
   }
 
-  // 7. Cây đối ứng ĐỎ nổ vol cực mạnh vượt ngưỡng exitOppositeMax (gãy nền cấu trúc thực sự, không exit vì nhiễu 1-2đ)
-  if (!candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close < (_state.entryPrice - 2.0) || _state.maxProfit >= 5.0)) {
+  // 7. Cây đối ứng ĐỎ nổ vol cực mạnh vượt ngưỡng exitOppositeMax (gãy nền cấu trúc / đảo chiều runner)
+  if (isRunnerStage && !candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close < (_state.entryPrice - 2.0) || _state.maxProfit >= 5.0)) {
     const isBearTrap = candle.lowerWick >= WICK_TRAP_MIN && candle.lowerWick > candle.body;
     return {
       exitPrice: candle.close,
@@ -1476,12 +1485,16 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
     _state.breakevenActive = true;
   }
 
-  // 5. Climax Short cực mạnh (> climax threshold) -> chốt lời vùng cực trị
-  if (!candle.isGreen && candle.volume > vt.climax) {
+  // Khi chạy kèm OMS: chỉ để 1M Climax / nến đối ứng chốt phần runner sau khi đã đạt TP2 (tránh cắt non 5 HĐ trước TP1/TP2!)
+  const omsActivePosShort = config.entradeDemoEnabled ? getDayManager()?.activePosition : null;
+  const isShortRunnerStage = !omsActivePosShort || Boolean(omsActivePosShort.tp2Hit);
+
+  // 5. Climax Short cực mạnh (> climax threshold) -> chốt lời vùng cực trị cho 1 HĐ runner (hoặc standalone)
+  if (isShortRunnerStage && !candle.isGreen && candle.volume > vt.climax) {
     const hasLongWick = candle.lowerWick >= 1.2;
     return {
       exitPrice: candle.close,
-      reason: `🔥 Nổ vol Short Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút chân ${candle.lowerWick}đ` : ' → Chốt lời'}`,
+      reason: `🔥 Nổ vol Short Climax ${candle.volume.toLocaleString()} HĐ${hasLongWick ? ` + Rút chân ${candle.lowerWick}đ` : ' → Chốt lời đảo chiều'}`,
       shouldReverse: hasLongWick,
     };
   }
@@ -1495,8 +1508,8 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
     };
   }
 
-  // 7. Cây đối ứng XANH nổ vol cực mạnh vượt ngưỡng exitOppositeMax (phá cấu trúc thực sự, không exit vì nhiễu)
-  if (candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close > (_state.entryPrice + 2.0) || _state.maxProfit >= 5.0)) {
+  // 7. Cây đối ứng XANH nổ vol cực mạnh vượt ngưỡng exitOppositeMax (phá cấu trúc / đảo chiều runner)
+  if (isShortRunnerStage && candle.isGreen && candle.volume >= vt.exitOppositeMax && (candle.close > (_state.entryPrice + 2.0) || _state.maxProfit >= 5.0)) {
     const isBullTrap = candle.upperWick >= WICK_TRAP_MIN && candle.upperWick > candle.body;
     return {
       exitPrice: candle.close,
@@ -1696,6 +1709,9 @@ async function fastTickCycle() {
 
     const currentPrice = futuresPrice.price;
     const now = Date.now();
+    const bestBid = Number(futuresPrice.orderbook?.bestBid) > 0 ? Number(futuresPrice.orderbook.bestBid) : null;
+    const bestAsk = Number(futuresPrice.orderbook?.bestAsk) > 0 ? Number(futuresPrice.orderbook.bestAsk) : null;
+    _state.lastQuote = { price: currentPrice, bid: bestBid, ask: bestAsk, ts: now };
 
     _state.priceTicks.push({ time: now, price: currentPrice });
 
@@ -1712,6 +1728,8 @@ async function fastTickCycle() {
         }
         if (dayMgr.activePosition) {
           await dayMgr.onPriceTick(currentPrice, {
+            bid: bestBid,
+            ask: bestAsk,
             observedAt: futuresPrice.receivedTs || now,
             contractId: futuresPrice.contractId || futuresPrice.symbol || null,
             source: futuresPrice.source,
@@ -2501,10 +2519,27 @@ function start() {
     pollCycle().catch(e => console.error('   ⚠️ [Scalper] cycle error:', e.message));
   }, POLL_INTERVAL_MS);
 
-  // Fast tick mỗi 5s bắt Flash Crash & Bẫy Realtime & Profit Lock Guard
-  _state.fastTimer = setInterval(() => {
-    fastTickCycle().catch(e => console.error('   ⚠️ [Scalper] fast tick error:', e.message));
-  }, FAST_TICK_INTERVAL_MS);
+  // Adaptive Fast Tick: 2 giây/lần khi đang cầm vị thế hoặc pending (ưu tiên khớp sát SL/TP), 5 giây/lần khi FLAT
+  const scheduleNextFastTick = () => {
+    const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+    const hasActiveOrPending = Boolean(
+      dayMgr?.activePosition ||
+      (dayMgr && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) ||
+      _state.position !== 'NONE'
+    );
+    const delayMs = hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS;
+    _state.fastTimer = setTimeout(async () => {
+      try {
+        await fastTickCycle();
+      } catch (e) {
+        console.error('   ⚠️ [Scalper] fast tick error:', e.message);
+      }
+      if (_state.timer) {
+        scheduleNextFastTick();
+      }
+    }, delayMs);
+  };
+  scheduleNextFastTick();
 
   // Chạy ngay lần đầu sau 3s
   setTimeout(() => {
@@ -2519,6 +2554,7 @@ function stop() {
     _state.timer = null;
   }
   if (_state.fastTimer) {
+    clearTimeout(_state.fastTimer);
     clearInterval(_state.fastTimer);
     _state.fastTimer = null;
   }

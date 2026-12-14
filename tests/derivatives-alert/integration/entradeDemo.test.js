@@ -637,3 +637,146 @@ test('Pending ENTRY_PENDING self-heals via syncPendingStateWithBroker when broke
   assert.equal(manager.activePosition.tp3, 1764.0, 'Must preserve planned TP3 from pending intent');
   assert.equal(sent.length, 1, 'Must dispatch confirmed entry fill notification upon self-heal');
 });
+
+test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry +0.3đ, TP 0.3đ, SL 0.8đ) & re-anchors TP1/TP2 to actual fill', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  const placedOrders = [];
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 8899 });
+  client.token = 'mock-jwt';
+  client.getAccountBalance = async () => ({ success: true, totalCash: 900000000, availableCash: 900000000 });
+  client.getOrdersResult = async () => ({ success: true, data: [] });
+  client.getDealsResult = async () => ({ success: true, data: [] });
+  client.placeOrder = async (order) => {
+    placedOrders.push(order);
+    // Reject MTL to test automatic fallback to marketable LO auto-price!
+    if (order.orderType === 'MTL') {
+      return { success: false, outcome: 'REJECTED', code: 'MTL_NOT_SUPPORTED_NOW', error: 'MTL order type rejected by session' };
+    }
+    // Fill marketable LO cleanly
+    const fillPx = order.side === 'SHORT' && placedOrders.length <= 2
+      ? 1774.6 // Entry fill slipped +0.6đ better than signal 1774.0
+      : order.price;
+    return {
+      success: true,
+      outcome: 'ACK',
+      order: {
+        orderId: `LO-AUTO-${placedOrders.length}`,
+        symbol: order.symbol,
+        side: order.side === 'LONG' ? 'NB' : 'NS',
+        quantity: order.quantity,
+        matchedQuantity: order.quantity,
+        matchedPrice: fillPx,
+        status: 'FILLED',
+        matchedTime: nowTs,
+      },
+    };
+  };
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialEquity: 900000000,
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  t.mock.method(manager, 'sendNoti', async () => true);
+
+  // 1. Entry SHORT @ signal 1774.0 -> MTL rejected -> Auto-Price LO @ 1773.7 (-0.3đ) -> fills at 1774.6!
+  const pos = await manager.openPosition({
+    side: 'SHORT',
+    entryPrice: 1774.0,
+    slPrice: 1779.0,
+    tp3: 1762.0,
+    reason: 'Auto-LO fallback test',
+  });
+  assert.ok(pos);
+  assert.equal(placedOrders[0].orderType, 'MTL');
+  assert.equal(placedOrders[1].orderType, 'LO');
+  assert.equal(placedOrders[1].price, 1773.7, 'Entry SHORT auto-LO should be refPrice - 0.3đ');
+  // TP1/TP2 must re-anchor to actual fillPrice 1774.6 (1771.6 and 1768.1), NOT signal 1774.0!
+  assert.equal(pos.avgEntryPrice, 1774.6);
+  assert.equal(pos.tp1, 1771.6, 'TP1 must re-anchor to actual fillPrice - 3.0đ');
+  assert.equal(pos.tp2, 1768.1, 'TP2 must re-anchor to actual fillPrice - 6.5đ');
+
+  // 2. TP1 hit @ 1771.6 -> MTL rejected -> Auto-Price LO buy @ 1771.9 (+0.3đ) closes 3 HĐ!
+  nowTs += 5000;
+  await manager.onPriceTick(1771.6, { observedAt: nowTs });
+  assert.equal(placedOrders[2].orderType, 'MTL');
+  assert.equal(placedOrders[3].orderType, 'LO');
+  assert.equal(placedOrders[3].price, 1771.9, 'TP1 close SHORT auto-LO should be triggerPrice + 0.3đ');
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.hardStop, 1774.6);
+
+  // 3. Rebound to breakeven SL @ 1774.6 -> MTL rejected -> Urgent Auto-Price LO buy @ 1775.4 (+0.8đ) closes remaining 2 HĐ -> FLAT!
+  nowTs += 5000;
+  await manager.onPriceTick(1774.6, { observedAt: nowTs });
+  assert.equal(placedOrders[4].orderType, 'MTL');
+  assert.equal(placedOrders[5].orderType, 'LO');
+  assert.equal(placedOrders[5].price, 1775.4, 'SL close SHORT auto-LO should be triggerPrice + 0.8đ');
+  assert.equal(manager.activePosition, null);
+  assert.equal(manager.omsState, 'FLAT');
+});
+
+test('Exit order confirms fill via deals delta fallback when Papertrade clears active orders list', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  let brokerOpenQty = 0;
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 8898 });
+  client.token = 'mock-jwt';
+  client.getAccountBalance = async () => ({ success: true, totalCash: 900000000, availableCash: 900000000 });
+  // Papertrade returns [] for getOrdersResult after match!
+  client.getOrdersResult = async () => ({ success: true, data: [] });
+  client.getDealsResult = async () => ({
+    success: true,
+    data: brokerOpenQty > 0 ? [{
+      id: 7771,
+      symbol: '41I1GC000',
+      side: 'NS',
+      averageCostPrice: 1774.0,
+      openQuantity: brokerOpenQty,
+      initialQuantity: 5,
+      status: 'ACTIVE',
+      state: 'OPEN',
+      closed: false,
+    }] : [],
+  });
+  client.placeOrder = async (order) => {
+    if (order.side === 'SHORT') {
+      brokerOpenQty += order.quantity;
+      return { success: true, outcome: 'ACK', order: { orderId: 'PT-OPEN-1', symbol: order.symbol, side: 'NS', quantity: order.quantity, matchedQuantity: 0, status: 'PENDING' } };
+    }
+    // Closing SHORT immediately reduces broker deal, while order ACK returns PENDING & getOrdersResult is []
+    brokerOpenQty = Math.max(0, brokerOpenQty - order.quantity);
+    return { success: true, outcome: 'ACK', order: { orderId: 'PT-CLOSE-1', symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: 0, status: 'PENDING' } };
+  };
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialEquity: 900000000,
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  t.mock.method(manager, 'sendNoti', async () => true);
+
+  // Entry confirmed via deals fallback
+  const pos = await manager.openPosition({ side: 'SHORT', entryPrice: 1774.0, slPrice: 1778.5 });
+  assert.ok(pos);
+  assert.equal(pos.confirmedQty, 5);
+
+  // TP1 (+3.0đ -> 1771.0) closes 3 HĐ -> confirmed immediately via deals delta (5 -> 2 = 3 HĐ)!
+  nowTs += 5000;
+  await manager.onPriceTick(1771.0, { observedAt: nowTs });
+  assert.equal(manager.omsState, 'OPEN');
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.hardStop, 1774.0);
+
+  // SL breakeven (1774.0) closes remaining 2 HĐ -> confirmed immediately via deals delta (2 -> 0 = 2 HĐ) -> FLAT!
+  nowTs += 5000;
+  await manager.onPriceTick(1774.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition, null);
+  assert.equal(manager.omsState, 'FLAT');
+});
