@@ -145,6 +145,7 @@ class PositionStore {
     tp1ClosedQty = 0,
     tp2ClosedQty = 0,
     isOvernightRestored = false,
+    postOpenPriceSynced = null,
     brokerDealVerified = false,
     fillTs = null,
     signalPrice = null,
@@ -219,6 +220,7 @@ class PositionStore {
       tp1ClosedQty: Number.isInteger(tp1ClosedQty) ? tp1ClosedQty : 0,
       tp2ClosedQty: Number.isInteger(tp2ClosedQty) ? tp2ClosedQty : 0,
       isOvernightRestored: Boolean(isOvernightRestored),
+      postOpenPriceSynced: postOpenPriceSynced !== null ? Boolean(postOpenPriceSynced) : !Boolean(isOvernightRestored),
       brokerDealVerified: Boolean(brokerDealVerified),
       firstFillTs: this.position?.firstFillTs || effectiveFillTs,
       fillTs: effectiveFillTs,
@@ -393,6 +395,79 @@ class PositionStore {
       hardStop: this.position.hardStop,
       softStop: this.position.softStop,
     };
+  }
+
+  /**
+   * Re-anchors an overnight restored position when Entrade/VSDC resets cost price to settlement/open price at 09:00.
+   * Ensures SL, TP1, TP2, TP3 stay strictly on the valid side of the broker's active cost price.
+   */
+  reanchorOvernightPosition({
+    newAvgEntryPrice,
+    newHardStop,
+    newSoftStop = null,
+    newTp1 = null,
+    newTp2 = null,
+    newTp3 = null,
+    newTpTarget = null,
+    observedAt = null,
+  } = {}) {
+    if (!this.position || ![OMS_STATES.OPEN, OMS_STATES.RECONCILING].includes(this.state)) {
+      return { updated: false, reasonCode: 'NO_OPEN_POSITION' };
+    }
+    if (!Number.isFinite(newAvgEntryPrice) || newAvgEntryPrice <= 0 || !Number.isFinite(newHardStop) || newHardStop <= 0) {
+      return { updated: false, reasonCode: 'INVALID_REANCHOR_PARAMS' };
+    }
+    const ts = Number.isFinite(observedAt) ? observedAt : this.clock.now();
+    const oldEntry = this.position.avgEntryPrice;
+    const isLong = this.position.side === 'LONG';
+
+    this.position.avgEntryPrice = Number(newAvgEntryPrice.toFixed(1));
+    this.position.entryPrice = this.position.avgEntryPrice;
+    this.position.hardStop = Number(newHardStop.toFixed(1));
+    this.position.softStop = Number((Number.isFinite(newSoftStop) ? newSoftStop : newHardStop).toFixed(1));
+    this.position.initialSL = this.position.softStop;
+    this.position.currentSL = this.position.hardStop;
+    this.position.isLocked = isLong
+      ? this.position.hardStop >= this.position.avgEntryPrice
+      : this.position.hardStop <= this.position.avgEntryPrice;
+    this.position.tp1 = Number.isFinite(newTp1) ? Number(newTp1.toFixed(1)) : this.position.tp1;
+    this.position.tp2 = Number.isFinite(newTp2) ? Number(newTp2.toFixed(1)) : this.position.tp2;
+    this.position.tp3 = Number.isFinite(newTp3) ? Number(newTp3.toFixed(1)) : null;
+    if (newTpTarget) this.position.tpTarget = newTpTarget;
+    this.position.tp1Hit = false;
+    this.position.tp2Hit = false;
+    this.position.mfe = 0;
+    this.position.mae = 0;
+    this.position.maxProfitReached = 0;
+    this.position.stopVersion += 1;
+    this.position.stopEffectiveFromTs = ts;
+    this.position.postOpenPriceSynced = true;
+
+    this.journal?.logEvent('OVERNIGHT_PRICE_REANCHORED', {
+      positionId: this.position.positionId,
+      side: this.position.side,
+      oldAvgEntryPrice: oldEntry,
+      newAvgEntryPrice: this.position.avgEntryPrice,
+      hardStop: this.position.hardStop,
+      tp1: this.position.tp1,
+      tp2: this.position.tp2,
+    }, ts);
+    this._persistToDisk();
+    return {
+      updated: true,
+      oldAvgEntryPrice: oldEntry,
+      newAvgEntryPrice: this.position.avgEntryPrice,
+      hardStop: this.position.hardStop,
+      tp1: this.position.tp1,
+      tp2: this.position.tp2,
+    };
+  }
+
+  markPostOpenPriceSynced() {
+    if (!this.position) return false;
+    this.position.postOpenPriceSynced = true;
+    this._persistToDisk();
+    return true;
   }
 
   /**

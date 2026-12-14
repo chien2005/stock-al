@@ -317,6 +317,21 @@ class FillLedger {
     return true;
   }
 
+  /**
+   * Updates open lot entry price when Entrade/VSDC resets overnight position cost price to new open/settlement price.
+   */
+  reanchorOpenLotPrice(contractId, newAvgEntryPrice) {
+    if (!Number.isFinite(newAvgEntryPrice) || newAvgEntryPrice <= 0) return false;
+    let updated = false;
+    for (const lot of this.entryLots) {
+      if (lot.remainingQty > 0 && (!contractId || lot.contractId === contractId)) {
+        lot.fillPrice = Number(newAvgEntryPrice.toFixed(1));
+        updated = true;
+      }
+    }
+    return updated;
+  }
+
   getOpenQuantity(contractId = null) {
     return this.entryLots
       .filter(l => l.remainingQty > 0 && (!contractId || l.contractId === contractId))

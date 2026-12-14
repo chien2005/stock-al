@@ -198,8 +198,16 @@ class BrokerReconciler {
     }
 
     // Restore / confirm open position (O09: restart / 08:59 overnight check / ENTRY_PENDING fill confirmation!)
+    // Thòng sẵn 2 phương án qua đêm:
+    //   PA-A: Sàn giữ nguyên giá vốn gốc (vd 1774.6, chênh <= 0.5đ) -> giữ nguyên SL/TP cũ nếu hợp lệ.
+    //   PA-B: Sàn reset giá vốn về giá đóng cửa/mở cửa mới (vd 1768.8, chênh > 0.5đ) -> tự neo lại SL/TP1/TP2 quanh giá vốn mới!
     const matchesPriorPos = Boolean(
       priorPosition && priorPosition.contractId === deal.symbol && priorPosition.side === deal.side
+    );
+    const sameCostBasis = Boolean(
+      matchesPriorPos &&
+      Number.isFinite(priorPosition.avgEntryPrice) &&
+      Math.abs(deal.avgEntryPrice - priorPosition.avgEntryPrice) <= 0.5
     );
     const matchesPendingEntry = Boolean(
       priorPending &&
@@ -217,39 +225,58 @@ class BrokerReconciler {
     const defaultTp1 = Number((isLongDeal ? deal.avgEntryPrice + tp1Pts : deal.avgEntryPrice - tp1Pts).toFixed(1));
     const defaultTp2 = Number((isLongDeal ? deal.avgEntryPrice + tp2Pts : deal.avgEntryPrice - tp2Pts).toFixed(1));
 
-    const restoredStop = matchesPriorPos && Number.isFinite(priorPosition.hardStop)
+    const isValidStopForEntry = (stopVal) => Number.isFinite(stopVal) && stopVal > 0 && (
+      isLongDeal ? stopVal < deal.avgEntryPrice : stopVal > deal.avgEntryPrice
+    );
+    const isValidLockedOrInitialStop = (stopVal, locked) => Number.isFinite(stopVal) && stopVal > 0 && (
+      locked ? true : isValidStopForEntry(stopVal)
+    );
+
+    const candidatePriorStop = sameCostBasis && isValidLockedOrInitialStop(priorPosition.hardStop, priorPosition.tp1Hit || priorPosition.isLocked)
       ? priorPosition.hardStop
-      : (matchesPendingEntry && Number.isFinite(priorPending.hardStop) ? priorPending.hardStop : defaultStop);
-    const restoredSoftStop = matchesPriorPos && Number.isFinite(priorPosition.softStop)
+      : null;
+    const candidatePendingStop = matchesPendingEntry && isValidStopForEntry(priorPending.hardStop)
+      ? priorPending.hardStop
+      : null;
+    const restoredStop = candidatePriorStop ?? candidatePendingStop ?? defaultStop;
+
+    const restoredSoftStop = sameCostBasis && Number.isFinite(priorPosition.softStop) && isValidLockedOrInitialStop(priorPosition.softStop, priorPosition.tp1Hit || priorPosition.isLocked)
       ? priorPosition.softStop
-      : (matchesPendingEntry && Number.isFinite(priorPending.softStop) ? priorPending.softStop : restoredStop);
-    const restoredTp1 = matchesPriorPos && Number.isFinite(priorPosition.tp1)
+      : (matchesPendingEntry && isValidStopForEntry(priorPending.softStop) ? priorPending.softStop : restoredStop);
+
+    const restoredTp1 = sameCostBasis && Number.isFinite(priorPosition.tp1) && (isLongDeal ? priorPosition.tp1 > deal.avgEntryPrice : priorPosition.tp1 < deal.avgEntryPrice)
       ? priorPosition.tp1
-      : (matchesPendingEntry && Number.isFinite(priorPending.tp1) ? priorPending.tp1 : defaultTp1);
-    const restoredTp2 = matchesPriorPos && Number.isFinite(priorPosition.tp2)
+      : defaultTp1;
+    const restoredTp2 = sameCostBasis && Number.isFinite(priorPosition.tp2) && (isLongDeal ? priorPosition.tp2 > restoredTp1 : priorPosition.tp2 < restoredTp1)
       ? priorPosition.tp2
-      : (matchesPendingEntry && Number.isFinite(priorPending.tp2) ? priorPending.tp2 : defaultTp2);
-    const restoredTp3 = matchesPriorPos && Number.isFinite(priorPosition.tp3)
+      : defaultTp2;
+    const rawCandidateTp3 = sameCostBasis
       ? priorPosition.tp3
-      : (matchesPendingEntry && Number.isFinite(priorPending.tp3) ? priorPending.tp3 : null);
-    const restoredTpTarget = matchesPriorPos
-      ? priorPosition.tpTarget
-      : (matchesPendingEntry ? priorPending.tpTarget : `TP1 ${restoredTp1} (+${tp1Pts}đ) / TP2 ${restoredTp2} (+${tp2Pts}đ) / TP3 ${restoredTp3 ?? 'Đảo chiều'}`);
-    const restoredInitialQty = matchesPriorPos && Number.isInteger(priorPosition.initialQty)
+      : (matchesPendingEntry ? priorPending.tp3 : null);
+    const restoredTp3 = Number.isFinite(rawCandidateTp3) && (isLongDeal ? rawCandidateTp3 > restoredTp2 : rawCandidateTp3 < restoredTp2)
+      ? rawCandidateTp3
+      : null;
+
+    const restoredTpTarget = `TP1 ${restoredTp1.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${restoredTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(restoredTp3) ? restoredTp3.toFixed(1) : 'Đảo chiều'} (20%)`;
+    const restoredInitialQty = sameCostBasis && Number.isInteger(priorPosition.initialQty)
       ? Math.max(priorPosition.initialQty, deal.openQty)
       : Math.max(deal.initialQty || deal.openQty, deal.openQty);
+    const overnightCostReset = Boolean(matchesPriorPos && !sameCostBasis);
 
     this.fillLedger.seedOpenExposureFromReconcile({
       contractId: deal.symbol,
       side: deal.side,
       confirmedQty: deal.openQty,
       avgEntryPrice: deal.avgEntryPrice,
-      fillTs: priorPosition?.firstFillTs || now,
+      fillTs: sameCostBasis ? priorPosition.firstFillTs : now,
       dealId: deal.dealId,
     });
+    if (overnightCostReset) {
+      this.fillLedger.reanchorOpenLotPrice(deal.symbol, deal.avgEntryPrice);
+    }
 
     this.positionStore.confirmOpenPosition({
-      positionId: matchesPriorPos ? priorPosition.positionId : null,
+      positionId: sameCostBasis ? priorPosition.positionId : null,
       contractId: deal.symbol,
       side: deal.side,
       confirmedQty: deal.openQty,
@@ -261,15 +288,16 @@ class BrokerReconciler {
       tp2: restoredTp2,
       tp3: restoredTp3,
       tpTarget: restoredTpTarget,
-      tp1Hit: matchesPriorPos ? Boolean(priorPosition.tp1Hit) : false,
-      tp2Hit: matchesPriorPos ? Boolean(priorPosition.tp2Hit) : false,
-      tp1ClosedQty: matchesPriorPos ? (priorPosition.tp1ClosedQty || 0) : 0,
-      tp2ClosedQty: matchesPriorPos ? (priorPosition.tp2ClosedQty || 0) : 0,
+      tp1Hit: sameCostBasis ? Boolean(priorPosition.tp1Hit) : false,
+      tp2Hit: sameCostBasis ? Boolean(priorPosition.tp2Hit) : false,
+      tp1ClosedQty: sameCostBasis ? (priorPosition.tp1ClosedQty || 0) : 0,
+      tp2ClosedQty: sameCostBasis ? (priorPosition.tp2ClosedQty || 0) : 0,
       isOvernightRestored: Boolean(options.isStartup),
+      postOpenPriceSynced: !Boolean(options.isStartup),
       brokerDealVerified: true,
-      fillTs: matchesPriorPos ? priorPosition.firstFillTs : now,
+      fillTs: sameCostBasis ? priorPosition.firstFillTs : now,
       signalPrice: matchesPendingEntry ? priorPending.signalPrice : deal.avgEntryPrice,
-      reason: matchesPriorPos
+      reason: sameCostBasis
         ? priorPosition.reason
         : (matchesPendingEntry ? priorPending.reason : (options.isStartup ? 'OVERNIGHT_POSITION_RESTORED' : 'RESTORED_FROM_BROKER_RECONCILE')),
     });

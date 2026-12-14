@@ -588,6 +588,105 @@ ${resultIcon}${suffix}
   }
 
   /**
+   * Đồng bộ 1 lần giá vốn vị thế qua đêm ngay tick đầu tiên lúc mở phiên 09:00:
+   * - PA-A: Sàn vẫn giữ nguyên giá vốn gốc (vd 1774.6) -> tiếp tục SL/TP theo 1774.6.
+   * - PA-B: Sàn reset giá vốn sang giá đóng cửa/mở cửa mới (vd 1768.8) -> tự neo lại SL/TP1/TP2 quanh giá mới, không bị sai chiều TP/SL!
+   */
+  async syncOvernightAnchorAfterOpen(observedAt = this.clock.now()) {
+    const pos = this.activePosition;
+    if (!pos || !pos.isOvernightRestored || pos.postOpenPriceSynced) {
+      return { checked: false };
+    }
+    try {
+      const dealsRes = await this.oms.adapter.fetchDeals();
+      if (!dealsRes || !dealsRes.success) {
+        return { checked: false, reasonCode: 'DEALS_UNAVAILABLE' };
+      }
+
+      const matchingDeal = (dealsRes.deals || []).find(
+        d => d.status === 'OPEN' && d.symbol === pos.contractId && d.side === pos.side && d.openQty > 0
+      ) || null;
+
+      // PA-C: Vị thế qua đêm không còn tồn trên sàn lúc mở phiên
+      if (!matchingDeal) {
+        this.oms.positionStore.setReconciling('OVERNIGHT_POST_OPEN_CHECK');
+        this.oms.positionStore.confirmFlat('OVERNIGHT_DEAL_NO_LONGER_OPEN');
+        this.oms.fillLedger.entryLots = this.oms.fillLedger.entryLots.filter(l => l.contractId !== pos.contractId);
+        this.profitGuard = null;
+        this.exitArbiter.resetEpochTracking();
+        this._dispatchBackgroundLog(
+          `🔄 [09:00 ĐỐI SOÁT QUA ĐÊM] Không còn vị thế ${pos.contractId} trên sàn -> chuyển trạng thái về FLAT.`
+        );
+        return { checked: true, closedOnBroker: true };
+      }
+
+      const brokerEntry = matchingDeal.avgEntryPrice;
+      // Nếu sàn có thay đổi số HĐ qua đêm (vd khớp phần nào) -> đồng bộ luôn
+      if (Number.isInteger(matchingDeal.openQty) && matchingDeal.openQty > 0 && matchingDeal.openQty !== pos.confirmedQty) {
+        this.oms.positionStore.position.confirmedQty = matchingDeal.openQty;
+        this.oms.positionStore.position.quantity = matchingDeal.openQty;
+        this.oms.fillLedger.seedOpenExposureFromReconcile({
+          contractId: pos.contractId,
+          side: pos.side,
+          confirmedQty: matchingDeal.openQty,
+          avgEntryPrice: brokerEntry || pos.avgEntryPrice,
+          fillTs: pos.firstFillTs,
+          dealId: matchingDeal.dealId,
+        });
+      }
+
+      // PA-A: Giá vốn giữ nguyên (chênh <= 0.2đ, vd vẫn là 1774.6)
+      if (!Number.isFinite(brokerEntry) || Math.abs(brokerEntry - pos.avgEntryPrice) <= 0.2) {
+        this.oms.positionStore.markPostOpenPriceSynced();
+        this._dispatchBackgroundLog(
+          `✅ [09:00 ĐỐI SOÁT QUA ĐÊM — PA-A] Sàn giữ nguyên giá vốn ${pos.avgEntryPrice.toFixed(1)} (${pos.side} ${this.activePosition.confirmedQty} HĐ ${pos.contractId}). Tiếp tục TP1 ${pos.tp1} / TP2 ${pos.tp2} / SL ${pos.hardStop}.`
+        );
+        return { checked: true, mode: 'PA_A_KEPT_ORIGINAL_COST', avgEntryPrice: pos.avgEntryPrice };
+      }
+
+      // PA-B: Sàn reset giá vốn sang giá đóng cửa/mở cửa mới (vd 1774.6 -> 1768.8)
+      const isLong = pos.side === 'LONG';
+      const slDist = entradeConfig.riskRules.maxInitialSL || 5.8;
+      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+      const newHardStop = Number((isLong ? brokerEntry - slDist : brokerEntry + slDist).toFixed(1));
+      const newTp1 = Number((isLong ? brokerEntry + tp1Pts : brokerEntry - tp1Pts).toFixed(1));
+      const newTp2 = Number((isLong ? brokerEntry + tp2Pts : brokerEntry - tp2Pts).toFixed(1));
+      const newTpTarget = `TP1 ${newTp1.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${newTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 Đảo chiều (20%)`;
+
+      const oldEntry = pos.avgEntryPrice;
+      this.oms.positionStore.reanchorOvernightPosition({
+        newAvgEntryPrice: brokerEntry,
+        newHardStop,
+        newSoftStop: newHardStop,
+        newTp1,
+        newTp2,
+        newTp3: null,
+        newTpTarget,
+        observedAt,
+      });
+      this.oms.fillLedger.reanchorOpenLotPrice(pos.contractId, brokerEntry);
+      this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.exitArbiter.resetEpochTracking();
+
+      this._dispatchNotiNonBlocking(`
+🔄 <b>[09:00 ĐỒNG BỘ GIÁ VỐN QUA ĐÊM]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Vị thế:</b> <b>${isLong ? '🟢 LONG' : '🔴 SHORT'} ${this.activePosition.confirmedQty} HĐ</b> <code>${pos.contractId}</code>
+📍 <b>Sàn reset giá vốn:</b> <code>${oldEntry.toFixed(1)}</code> ➔ <code>${brokerEntry.toFixed(1)}</code>
+🛡️ <b>SL mới:</b> <code>${newHardStop.toFixed(1)}</code> (-${slDist.toFixed(1)}đ)
+🎯 <b>TP1 (+${tp1Pts.toFixed(1)}đ):</b> <code>${newTp1.toFixed(1)}</code> | <b>TP2 (+${tp2Pts.toFixed(1)}đ):</b> <code>${newTp2.toFixed(1)}</code>
+✅ Đã cập nhật lại mốc SL/TP theo giá vốn mới trên sàn, tránh lỗi chốt nhầm!
+`.trim());
+
+      return { checked: true, mode: 'PA_B_REANCHORED_RESET_COST', oldAvgEntryPrice: oldEntry, newAvgEntryPrice: brokerEntry };
+    } catch (err) {
+      console.warn('[DayManager] Overnight post-open sync warning:', err.message);
+      return { checked: false, error: err.message };
+    }
+  }
+
+  /**
    * Evaluates realtime tick strictly through ExitArbiter (ignores cached/fallback ticks — D01, A06).
    * Dời SL khóa lãi & theo dõi vị thế chạy ngầm 100%, KHÔNG bắn Telegram gây spam!
    */
@@ -609,6 +708,13 @@ ${resultIcon}${suffix}
     }
 
     const observedAt = tickMeta.observedAt ?? this.clock.now();
+    // Với vị thế cầm qua đêm: kiểm tra 1 lần ngay tick đầu tiên lúc mở phiên xem sàn giữ giá vốn cũ (PA-A) hay reset sang giá mở cửa mới (PA-B)
+    if (this.activePosition?.isOvernightRestored && !this.activePosition.postOpenPriceSynced) {
+      const syncRes = await this.syncOvernightAnchorAfterOpen(observedAt);
+      if (syncRes?.closedOnBroker || !this.activePosition) {
+        return { action: 'NO_POSITION' };
+      }
+    }
     const decision = this.exitArbiter.arbitrateTick({
       position: this.activePosition,
       price: currentPrice,

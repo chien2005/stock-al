@@ -58,6 +58,14 @@ function normalizeBrokerOrder(raw = {}) {
   };
 }
 
+function firstPositiveNumber(...values) {
+  for (const v of values) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  return 0;
+}
+
 function normalizeBrokerDeal(raw = {}) {
   const dealId = String(raw.id ?? raw.dealId ?? '').trim() || null;
   const symbol = String(raw.symbol ?? raw.contractId ?? '').trim().toUpperCase() || null;
@@ -66,9 +74,19 @@ function normalizeBrokerDeal(raw = {}) {
   const rawState = String(raw.state ?? '').trim().toUpperCase();
   const openQty = Number(raw.openQuantity ?? raw.netQuantity ?? raw.quantity ?? 0) || 0;
   const initialQty = Number(raw.initialQuantity ?? openQty) || openQty;
-  const avgEntryPrice = Number(
-    raw.costPrice ?? raw.averageCostPrice ?? raw.positionCostPrice ?? raw.avgPrice ?? raw.openPrice ?? raw.entryPrice ?? 0
-  ) || 0;
+  // Hỗ trợ cả 2 phương án qua đêm: giá vốn gốc (averageCostPrice/positionCostPrice) hoặc giá reset/settle mới (không bị 0 che khuất)
+  const avgEntryPrice = firstPositiveNumber(
+    raw.averageCostPrice,
+    raw.costPrice,
+    raw.positionCostPrice,
+    raw.adjustedCostPrice,
+    raw.avgPrice,
+    raw.openPrice,
+    raw.entryPrice,
+    raw.stockClosePrice,
+    raw.closePrice,
+    raw.marketPrice
+  );
   const isClosedFlag = raw.closed === true || rawStatus === 'CLOSED' || rawState === 'CLOSED';
   const isOpen = !isClosedFlag && openQty > 0;
   const createdRaw = raw.createdDate ?? raw.openTime ?? raw.createdAt;
@@ -80,7 +98,7 @@ function normalizeBrokerDeal(raw = {}) {
     side,
     openQty: isOpen ? openQty : 0,
     initialQty: initialQty > 0 ? initialQty : (isOpen ? openQty : 0),
-    avgEntryPrice: avgEntryPrice > 0 ? avgEntryPrice : null,
+    avgEntryPrice: avgEntryPrice > 0 ? Number(avgEntryPrice.toFixed(1)) : null,
     createdTs: Number.isFinite(createdTs) ? createdTs : null,
     status: isOpen ? 'OPEN' : 'CLOSED',
     raw,

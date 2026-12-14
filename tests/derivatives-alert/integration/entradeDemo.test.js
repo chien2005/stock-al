@@ -895,3 +895,86 @@ test('Mandatory post-order broker verification refuses false FLAT or false TP co
   assert.equal(manager.activePosition, null);
   assert.equal(sent.length, 3);
 });
+
+test('Overnight dual-plan PA-B: Entrade resets cost price at 09:00 open (1774.6 -> 1768.8) -> re-anchors SL/TP without false TP1 trigger', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  let brokerCostPrice = 1774.6;
+  let brokerOpenQty = 2;
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 8896 });
+  client.token = 'mock-jwt';
+  client.login = async () => ({ success: true });
+  client.getAccountBalance = async () => ({ success: true, totalCash: 939197802, availableCash: 873608586 });
+  client.getOrdersResult = async () => ({ success: true, data: [] });
+  client.getDealsResult = async () => ({
+    success: true,
+    data: brokerOpenQty > 0 ? [{
+      id: 3513621,
+      symbol: '41I1GC000',
+      side: 'NS',
+      costPrice: 0, // test zero costPrice never masks valid averageCostPrice!
+      averageCostPrice: brokerCostPrice,
+      stockClosePrice: 1768.8,
+      openQuantity: brokerOpenQty,
+      initialQuantity: 2,
+      status: 'ACTIVE',
+      state: 'OPEN',
+      closed: false,
+    }] : [],
+  });
+  client.placeOrder = async (order) => {
+    brokerOpenQty = Math.max(0, brokerOpenQty - order.quantity);
+    return {
+      success: true,
+      outcome: 'ACK',
+      order: {
+        orderId: `PA-B-${brokerOpenQty}`,
+        symbol: order.symbol,
+        side: 'NB',
+        quantity: order.quantity,
+        matchedQuantity: order.quantity,
+        matchedPrice: 1765.8,
+        status: 'FILLED',
+        matchedTime: nowTs,
+      },
+    };
+  };
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialOmsState: 'RECONCILING',
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(manager, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  // 1. 08:59 check sees 1774.6 initially
+  await manager.startMorningRoutine({ force: true });
+  assert.equal(manager.activePosition.avgEntryPrice, 1774.6);
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.postOpenPriceSynced, false);
+
+  // 2. At 09:00 open, Entrade resets cost price to 1768.8! First tick is 1768.8 (which would look like +5.8đ if not re-anchored!)
+  brokerCostPrice = 1768.8;
+  nowTs += 60000;
+  await manager.onPriceTick(1768.8, { observedAt: nowTs });
+
+  // Must re-anchor to 1768.8, NOT falsely trigger TP1 at 1768.8, keep all 2 HĐ with new SL 1774.6 & TP1 1765.8!
+  assert.equal(manager.activePosition.postOpenPriceSynced, true);
+  assert.equal(manager.activePosition.avgEntryPrice, 1768.8);
+  assert.equal(manager.activePosition.confirmedQty, 2, 'Must NOT falsely close TP1 when broker reset cost to 1768.8');
+  assert.equal(manager.activePosition.hardStop, 1774.6);
+  assert.equal(manager.activePosition.tp1, 1765.8);
+  assert.equal(manager.activePosition.tp2, 1762.3);
+  assert.match(sent[1], /09:00 ĐỒNG BỘ GIÁ VỐN QUA ĐÊM/);
+
+  // 3. Price drops to new TP1 (1765.8, +3.0đ from 1768.8) -> closes 1 HĐ, moves SL to new breakeven 1768.8!
+  nowTs += 4000;
+  await manager.onPriceTick(1765.8, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 1);
+  assert.equal(manager.activePosition.tp1Hit, true);
+  assert.equal(manager.activePosition.hardStop, 1768.8);
+});
