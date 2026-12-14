@@ -14,6 +14,7 @@
  * ╚═══════════════════════════════════════════════════════════════╝
  */
 
+const path = require('path');
 const dataFetcher = require('./dataFetcher');
 const oiEstimator = require('./oiEstimator');
 const marketContext = require('./marketContext');
@@ -44,12 +45,16 @@ let _dayManager = null;
 let _pollInFlight = false;
 let _fastTickInFlight = false;
 
+const OMS_STATE_FILE_PATH = path.join(__dirname, '../../data/entrade_oms_state.json');
+
 function getDayManager() {
   if (!_dayManager) {
     _dayManager = new AutonomousDayManager({
       env: 'DEMO',
       executionMode: config.executionMode,
       chatId: config.telegram?.chatIdTradingDemo || null,
+      stateFilePath: OMS_STATE_FILE_PATH,
+      defaultContracts: entradeConfig.riskRules.defaultContracts || 5,
     });
   }
   return _dayManager;
@@ -60,11 +65,46 @@ function _syncStateFromOms() {
   const dayMgr = getDayManager();
   const proj = dayMgr.getOmsProjection();
   if (proj.hasOpenExposure && proj.position) {
-    _state.position = proj.position.side;
-    _state.marketState = proj.position.side === 'LONG' ? 'HOLD_LONG' : 'HOLD_SHORT';
-    _state.entryPrice = proj.position.avgEntryPrice;
+    const pos = proj.position;
+    _state.position = pos.side;
+    _state.marketState = pos.side === 'LONG' ? 'HOLD_LONG' : 'HOLD_SHORT';
+    _state.entryPrice = pos.avgEntryPrice;
+    if (!_state.entryTime) {
+      _state.entryTime = pos.isOvernightRestored ? 'OVERNIGHT' : 'RESTORED';
+    }
+    _state.breakevenActive = Boolean(pos.tp1Hit || pos.isLocked);
+    if (!_state.currentPlan || _state.currentPlan.entry !== pos.avgEntryPrice) {
+      const entryPx = pos.avgEntryPrice;
+      const slPx = pos.hardStop;
+      const tp3Px = Number.isFinite(pos.tp3) ? pos.tp3 : null;
+      _state.currentPlan = {
+        valid: true,
+        entry: entryPx,
+        sl: slPx,
+        hardStop: pos.hardStop,
+        softStop: pos.softStop ?? pos.hardStop,
+        tp1: Number.isFinite(pos.tp1) ? pos.tp1 : null,
+        tp2: Number.isFinite(pos.tp2) ? pos.tp2 : null,
+        tp3: tp3Px,
+        slDistance: Number(Math.abs(entryPx - slPx).toFixed(1)),
+        tp2Distance: Number.isFinite(tp3Px) ? Number(Math.abs(tp3Px - entryPx).toFixed(1)) : null,
+      };
+    } else {
+      _state.currentPlan.sl = pos.hardStop;
+      _state.currentPlan.hardStop = pos.hardStop;
+      _state.currentPlan.softStop = pos.softStop ?? pos.hardStop;
+      if (Number.isFinite(pos.tp1)) _state.currentPlan.tp1 = pos.tp1;
+      if (Number.isFinite(pos.tp2)) _state.currentPlan.tp2 = pos.tp2;
+      if (Number.isFinite(pos.tp3)) _state.currentPlan.tp3 = pos.tp3;
+    }
   } else if (proj.state === 'FLAT') {
     _state.position = 'NONE';
+    _state.marketState = 'STAND_ASIDE';
+    _state.currentPlan = null;
+    _state.entryPrice = 0;
+    _state.entryTime = '';
+    _state.maxProfit = 0;
+    _state.breakevenActive = false;
   }
 }
 
@@ -165,8 +205,8 @@ const FLASH_DROP_1M_PTS = 7.0;            // Tụt >= 7 điểm trong vòng 60 g
 // Triple Top Tolerance
 const TRIPLE_TOP_TOLERANCE = 3.0;         // Đỉnh 3 chớm vượt đỉnh 1 & 2 từ 1-3đ
 
-// Breakeven
-const BREAKEVEN_THRESHOLD = 4.5;          // Lãi >= 4.5đ mới dời hòa vốn (bỏ chặn non 1-3đ)
+// Breakeven (đồng bộ TP1 +3.0đ -> dời SL về giá vốn)
+const BREAKEVEN_THRESHOLD = 3.0;
 
 // Technical Indicator Periods
 const MA9_PERIOD = 9;
@@ -904,11 +944,19 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
         try {
           const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+          const tp1Rev = Number((candle.close - (entradeConfig.riskRules.tp1Points ?? 3.0)).toFixed(1));
+          const tp2Rev = Number((candle.close - (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
           await dayMgr?.openPosition({
             side: 'SHORT',
+            quantity: entradeConfig.riskRules.defaultContracts || 5,
             entryPrice: candle.close,
-            slPrice: newPlan.sl,
-            tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
+            slPrice: newPlan.hardStop ?? newPlan.sl,
+            hardStop: newPlan.hardStop ?? newPlan.sl,
+            softStop: newPlan.softStop ?? newPlan.sl,
+            tp1: tp1Rev,
+            tp2: tp2Rev,
+            tp3: newPlan.tp2,
+            tpTarget: `TP1 ${tp1Rev} (+3.0đ, 60%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
             reason: `Đảo chiều SHORT sau đóng LONG: ${exitResult.reason}`,
             timeframe: '1M',
             orderTime: candle.time,
@@ -1025,11 +1073,19 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
         try {
           const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+          const tp1Rev = Number((candle.close + (entradeConfig.riskRules.tp1Points ?? 3.0)).toFixed(1));
+          const tp2Rev = Number((candle.close + (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
           await dayMgr?.openPosition({
             side: 'LONG',
+            quantity: entradeConfig.riskRules.defaultContracts || 5,
             entryPrice: candle.close,
-            slPrice: newPlan.sl,
-            tpTarget: `TP1 ${newPlan.tp1} (+${newPlan.tp1Distance}đ) / TP2 ${newPlan.tp2} (+${newPlan.tp2Distance}đ)`,
+            slPrice: newPlan.hardStop ?? newPlan.sl,
+            hardStop: newPlan.hardStop ?? newPlan.sl,
+            softStop: newPlan.softStop ?? newPlan.sl,
+            tp1: tp1Rev,
+            tp2: tp2Rev,
+            tp3: newPlan.tp2,
+            tpTarget: `TP1 ${tp1Rev} (+3.0đ, 60%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
             reason: `Đảo chiều LONG sau đóng SHORT: ${exitResult.reason}`,
             timeframe: '1M',
             orderTime: candle.time,
@@ -1228,27 +1284,35 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         return;
       }
 
-      // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO) — chỉ ghi state mở khi broker xác nhận FILL (A04, O01, O02)
+      // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO) — Mở 5 HĐ, chia TP1 (+3đ 60%) / TP2 (+6.5đ 20%) / TP3 (20% runner)
       let entryOpened = !config.entradeDemoEnabled;
       let actualEntryPrice = candle.close;
+      const isLongEntry = proposedDirection === 'LONG';
+      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+      const tp1Price = Number((isLongEntry ? candle.close + tp1Pts : candle.close - tp1Pts).toFixed(1));
+      const tp2Price = Number((isLongEntry ? candle.close + tp2Pts : candle.close - tp2Pts).toFixed(1));
+      const tp3Price = plan.tp2;
       if (config.entradeDemoEnabled) {
         try {
           const dayMgr = getDayManager();
           const confirmedPos = await dayMgr.openPosition({
             side: proposedDirection,
+            quantity: entradeConfig.riskRules.defaultContracts || 5,
             entryPrice: candle.close,
             signalPrice: candle.close,
             slPrice: plan.hardStop ?? plan.sl,
             hardStop: plan.hardStop ?? plan.sl,
             softStop: plan.softStop ?? plan.sl,
-            tp1: plan.tp1,
-            tp2: plan.tp2,
-            tpTarget: `TP1 ${plan.tp1} (+${plan.tp1Distance}đ) / TP2 ${plan.tp2} (+${plan.tp2Distance}đ)`,
+            tp1: tp1Price,
+            tp2: tp2Price,
+            tp3: tp3Price,
+            tpTarget: `TP1 ${tp1Price} (+${tp1Pts}đ, 60%) | TP2 ${tp2Price} (+${tp2Pts}đ, 20%) | TP3 ${tp3Price} (20%)`,
             reason: `${setupInfo.label || 'Tín hiệu 5 lớp'} (Conf: ${decision.confidence}%)`,
             confidence: decision.confidence,
             timeframe: '1M',
             orderTime: candle.time,
-          });
+          }, { enforceReentryCooldown: true });
           entryOpened = Boolean(confirmedPos);
           if (confirmedPos) {
             actualEntryPrice = confirmedPos.avgEntryPrice;
@@ -1269,7 +1333,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.entryVol = candle.volume;
         _state.maxProfit = 0;
         _state.breakevenActive = false;
-        _state.currentPlan = plan;
+        _state.currentPlan = { ...plan, tp1: tp1Price, tp2: tp2Price, tp3: tp3Price };
       } else {
         _syncStateFromOms();
       }
@@ -1326,13 +1390,14 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
     }
   }
 
-  // 2. Chốt lời TP2 hoàn tất (TP2 Hit)
-  if (currentPlan && currentPlan.tp2 && candle.high >= currentPlan.tp2) {
-    return { exitPrice: currentPlan.tp2, reason: `🎯 Chốt lời hoàn tất TP2 (+${currentPlan.tp2Distance}đ) — Đạt mục tiêu sóng`, shouldReverse: false };
+  // 2. Chốt lời TP3 hoàn tất (1 HĐ runner đạt mục tiêu sóng — TP1/TP2 chốt từng phần đã xử lý ở ExitArbiter)
+  const longFinalTp = currentPlan?.tp3 ?? null;
+  if (longFinalTp && candle.high >= longFinalTp) {
+    return { exitPrice: longFinalTp, reason: `🎯 Chốt lời hoàn tất TP3 (${longFinalTp.toFixed(1)}) — Đạt mục tiêu sóng`, shouldReverse: false };
   }
 
-  // 3. Breakeven bảo toàn vốn (chỉ khi từng chạm TP1 hoặc lãi >= 4.5đ)
-  if (_state.breakevenActive && candle.close <= _state.entryPrice) {
+  // 3. Breakeven bảo toàn vốn (chỉ khi chạy standalone không có OMS; khi có OMS, ExitArbiter tự xử lý SL giá vốn / +4đ)
+  if (!config.entradeDemoEnabled && _state.breakevenActive && candle.close <= _state.entryPrice) {
     return { exitPrice: _state.entryPrice, reason: `🛡️ Hòa vốn sau khi đạt mốc +${_state.maxProfit.toFixed(1)}đ`, shouldReverse: false };
   }
 
@@ -1395,13 +1460,14 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
     }
   }
 
-  // 2. Chốt lời TP2 hoàn tất (TP2 Hit)
-  if (currentPlan && currentPlan.tp2 && candle.low <= currentPlan.tp2) {
-    return { exitPrice: currentPlan.tp2, reason: `🎯 Chốt lời hoàn tất TP2 (+${currentPlan.tp2Distance}đ) — Đạt mục tiêu sóng`, shouldReverse: false };
+  // 2. Chốt lời TP3 hoàn tất (1 HĐ runner đạt mục tiêu sóng — TP1/TP2 chốt từng phần đã xử lý ở ExitArbiter)
+  const shortFinalTp = currentPlan?.tp3 ?? null;
+  if (shortFinalTp && candle.low <= shortFinalTp) {
+    return { exitPrice: shortFinalTp, reason: `🎯 Chốt lời hoàn tất TP3 (${shortFinalTp.toFixed(1)}) — Đạt mục tiêu sóng`, shouldReverse: false };
   }
 
-  // 3. Breakeven bảo toàn vốn (chỉ khi từng chạm TP1 hoặc lãi >= 4.5đ)
-  if (_state.breakevenActive && candle.close >= _state.entryPrice) {
+  // 3. Breakeven bảo toàn vốn (chỉ khi chạy standalone không có OMS; khi có OMS, ExitArbiter tự xử lý SL giá vốn / +4đ)
+  if (!config.entradeDemoEnabled && _state.breakevenActive && candle.close >= _state.entryPrice) {
     return { exitPrice: _state.entryPrice, reason: `🛡️ Hòa vốn sau khi đạt mốc +${_state.maxProfit.toFixed(1)}đ`, shouldReverse: false };
   }
 
@@ -1636,24 +1702,29 @@ async function fastTickCycle() {
     // Gọi Tape Reading & Volume Acceleration Engine xử lý gia tốc dồn dập & bẫy lật màu
     tapeAccelerationEngine.onFastTick({ ...futuresPrice, time: now }).catch(e => console.error('   ⚠️ [TapeEngine] tick error:', e.message));
 
-    // Đồng bộ giám sát PnL & ExitArbiter theo thời gian thực trên Entrade Demo
+    // Đồng bộ giám sát PnL, TP1/TP2/TP3 & ExitArbiter theo thời gian thực trên Entrade Demo + tự động giải cứu lệnh pending
     try {
       const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
-      if (dayMgr && dayMgr.activePosition) {
-        await dayMgr.onPriceTick(currentPrice, {
-          observedAt: futuresPrice.receivedTs || now,
-          contractId: futuresPrice.contractId || futuresPrice.symbol || null,
-          source: futuresPrice.source,
-          isTradable: isTradableTick,
-          isFallback: Boolean(futuresPrice.isFallback),
-          isCached: Boolean(futuresPrice.isCached),
-        });
-        if (!dayMgr.activePosition && _state.position !== 'NONE') {
-          console.log(`   🔒 [ExitArbiterSync] Lệnh đã xác nhận đóng trên Entrade -> Đồng bộ Scalper về STAND_ASIDE`);
-          _state.position = 'NONE';
-          _state.marketState = 'STAND_ASIDE';
-          _state.standAsideReason = 'Đã xác nhận đóng qua OMS / ExitArbiter';
-          _state.currentPlan = null;
+      if (dayMgr) {
+        if (!dayMgr.activePosition && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
+          await dayMgr.syncPendingStateWithBroker();
+          _syncStateFromOms();
+        }
+        if (dayMgr.activePosition) {
+          await dayMgr.onPriceTick(currentPrice, {
+            observedAt: futuresPrice.receivedTs || now,
+            contractId: futuresPrice.contractId || futuresPrice.symbol || null,
+            source: futuresPrice.source,
+            isTradable: isTradableTick,
+            isFallback: Boolean(futuresPrice.isFallback),
+            isCached: Boolean(futuresPrice.isCached),
+          });
+          const wasOpenInScalper = _state.position !== 'NONE';
+          _syncStateFromOms();
+          if (!dayMgr.activePosition && wasOpenInScalper) {
+            console.log(`   🔒 [ExitArbiterSync] Lệnh đã xác nhận đóng trên Entrade -> Đưa tài khoản về FLAT, tiếp tục theo dõi lệnh mới`);
+            _state.standAsideReason = 'Đã xác nhận đóng qua OMS / ExitArbiter — Trống vị thế, chờ điểm vào mới';
+          }
         }
       }
     } catch (e) {
@@ -1996,14 +2067,15 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         try {
           const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           if (dayMgr && dayMgr.activePosition) {
+            const isRunnerAfterTp2 = Boolean(dayMgr.activePosition.tp2Hit);
             await dayMgr.submitExitProposal({
-              ruleId: 'CLIMAX_5M_ADVISORY',
-              priority: EXIT_PRIORITY.P4_ADVISORY,
+              ruleId: isRunnerAfterTp2 ? 'RUNNER_CLIMAX_5M_REVERSAL' : 'CLIMAX_5M_ADVISORY',
+              priority: isRunnerAfterTp2 ? EXIT_PRIORITY.P3_PROFIT_MGMT : EXIT_PRIORITY.P4_ADVISORY,
               action: 'CLOSE',
               triggerPrice: candle5m.close,
               observedAt: candle5m.closeTs || now,
-              reasonCode: 'CLIMAX_5M_VOLUME_EVIDENCE',
-              reasonText: `5M Climax > 190% MA (${(volRatioAvg * 100).toFixed(0)}% MA)`,
+              reasonCode: isRunnerAfterTp2 ? 'RUNNER_5M_CLIMAX_REVERSAL_EXIT' : 'CLIMAX_5M_VOLUME_EVIDENCE',
+              reasonText: `5M Climax > 190% MA (${(volRatioAvg * 100).toFixed(0)}% MA)${isRunnerAfterTp2 ? ' -> Chốt 1 HĐ runner đảo chiều' : ''}`,
             });
             _syncStateFromOms();
           }
@@ -2060,14 +2132,15 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         try {
           const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
           if (dayMgr && dayMgr.activePosition) {
+            const isRunnerAfterTp2 = Boolean(dayMgr.activePosition.tp2Hit);
             await dayMgr.submitExitProposal({
-              ruleId: 'OPPOSITE_5M_VOL_ADVISORY',
-              priority: EXIT_PRIORITY.P4_ADVISORY,
+              ruleId: isRunnerAfterTp2 ? 'RUNNER_OPPOSITE_5M_REVERSAL' : 'OPPOSITE_5M_VOL_ADVISORY',
+              priority: isRunnerAfterTp2 ? EXIT_PRIORITY.P3_PROFIT_MGMT : EXIT_PRIORITY.P4_ADVISORY,
               action: 'CLOSE',
               triggerPrice: candle5m.close,
               observedAt: candle5m.closeTs || now,
-              reasonCode: 'OPPOSITE_5M_HIGH_VOLUME_EVIDENCE',
-              reasonText: `5M đối ứng vol ${candle5m.volume} HĐ (${(volRatioAvg * 100).toFixed(0)}% MA)`,
+              reasonCode: isRunnerAfterTp2 ? 'RUNNER_5M_REVERSAL_EXIT' : 'OPPOSITE_5M_HIGH_VOLUME_EVIDENCE',
+              reasonText: `5M đối ứng vol ${candle5m.volume} HĐ (${(volRatioAvg * 100).toFixed(0)}% MA)${isRunnerAfterTp2 ? ' -> Chốt 1 HĐ runner đảo chiều' : ''}`,
             });
             _syncStateFromOms();
           }
@@ -2173,24 +2246,32 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       if (_state.position === 'NONE') {
         let entry5mOpened = !config.entradeDemoEnabled;
         let actualEntry5m = entry;
+        const isLong5m = dir === 'LONG';
+        const tp1Pts5m = entradeConfig.riskRules.tp1Points ?? 3.0;
+        const tp2Pts5m = entradeConfig.riskRules.tp2Points ?? 6.5;
+        const tp1Price5m = Number((isLong5m ? entry + tp1Pts5m : entry - tp1Pts5m).toFixed(1));
+        const tp2Price5m = Number((isLong5m ? entry + tp2Pts5m : entry - tp2Pts5m).toFixed(1));
+        const tp3Price5m = plan.tp2;
         if (config.entradeDemoEnabled) {
           try {
             const dayMgr = getDayManager();
             const confirmedPos = await dayMgr.openPosition({
               side: dir,
+              quantity: entradeConfig.riskRules.defaultContracts || 5,
               entryPrice: entry,
               signalPrice: entry,
               slPrice: plan.hardStop ?? plan.sl,
               hardStop: plan.hardStop ?? plan.sl,
               softStop: plan.softStop ?? plan.sl,
-              tp1: plan.tp1,
-              tp2: plan.tp2,
-              tpTarget: `TP1 ${plan.tp1} (+${plan.tp1Distance}đ) / TP2 ${plan.tp2} (+${plan.tp2Distance}đ)`,
+              tp1: tp1Price5m,
+              tp2: tp2Price5m,
+              tp3: tp3Price5m,
+              tpTarget: `TP1 ${tp1Price5m} (+${tp1Pts5m}đ, 60%) | TP2 ${tp2Price5m} (+${tp2Pts5m}đ, 20%) | TP3 ${tp3Price5m} (20%)`,
               reason: `Breakout 5M bùng nổ (${(volRatioAvg * 100).toFixed(0)}% MA Vol, Conf: ${decision.confidence}%)`,
               confidence: decision.confidence,
               timeframe: '5M',
               orderTime: candle5m.time,
-            });
+            }, { enforceReentryCooldown: true });
             entry5mOpened = Boolean(confirmedPos);
             if (confirmedPos) actualEntry5m = confirmedPos.avgEntryPrice;
           } catch (err) {
@@ -2207,7 +2288,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
           _state.entryVol = candle5m.volume;
           _state.maxProfit = 0;
           _state.breakevenActive = false;
-          _state.currentPlan = plan;
+          _state.currentPlan = { ...plan, tp1: tp1Price5m, tp2: tp2Price5m, tp3: tp3Price5m };
         } else {
           _syncStateFromOms();
         }
@@ -2402,9 +2483,14 @@ function start() {
 
   // Đối soát ngầm (login + reconcile deals/orders/balance, không bắn noti) ngay cả khi Render deploy/restart giữa phiên (08:45 - 14:45)
   const currentHM = getVnTimeHHMM();
+  if (config.entradeDemoEnabled) {
+    _syncStateFromOms();
+  }
   if (config.entradeDemoEnabled && currentHM >= '08:45' && currentHM <= '14:45') {
     try {
-      getDayManager().startMorningRoutine().catch(e => console.error('   ⚠️ [Scalper] Boot reconcile error:', e.message));
+      getDayManager().startMorningRoutine()
+        .then(() => _syncStateFromOms())
+        .catch(e => console.error('   ⚠️ [Scalper] Boot reconcile error:', e.message));
     } catch (e) {
       console.error('   ⚠️ [Scalper] DayManager init error:', e.message);
     }
@@ -2495,6 +2581,7 @@ module.exports = {
   reset,
   getState,
   getDayManager,
+  syncStateFromOms: _syncStateFromOms,
   pollCycle,
   fastTickCycle,
   processNewCandle,

@@ -15,6 +15,26 @@ class ProfitLockGuard {
     this.history = [];
   }
 
+  /**
+   * Computes integer partial take-profit quantity for TP1 (60% -> 3/5 HĐ) and TP2 (20% -> 1/5 HĐ).
+   * Always leaves at least 1 runner contract open until TP3 target or reversal.
+   */
+  computeScaleOutQty(positionView, stage) {
+    const confirmedQty = Number(positionView.confirmedQty ?? positionView.quantity ?? 1);
+    if (!Number.isInteger(confirmedQty) || confirmedQty < 2) return 0;
+
+    const initialQty = Number.isInteger(positionView.initialQty) && positionView.initialQty >= confirmedQty
+      ? positionView.initialQty
+      : confirmedQty;
+
+    const ratio = stage === 'TP1'
+      ? (this.rules.tp1ScaleOutRatio ?? 0.6)
+      : (this.rules.tp2ScaleOutRatio ?? 0.2);
+
+    const rawQty = Math.round(initialQty * ratio);
+    return Math.min(confirmedQty - 1, Math.max(1, rawQty));
+  }
+
   _computeCandidateLock(currentPrice, positionView) {
     const isLong = positionView.side === 'LONG';
     const entryPrice = Number(positionView.avgEntryPrice ?? positionView.entryPrice);
@@ -22,25 +42,31 @@ class ProfitLockGuard {
     const rawPoints = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
     const peakProfit = Math.max(Number(positionView.mfe ?? positionView.maxProfitReached ?? 0), rawPoints);
     const trailingStart = this.rules.trailingTriggerPoint || 13.0;
+    const tp1Trigger = this.rules.tp1Points ?? this.rules.lockTriggerPoint ?? 3.0;
+    const tp1Lock = this.rules.tp1LockOffset ?? this.rules.lockGuaranteedProfit ?? 0.0;
+    const tp2Trigger = this.rules.tp2Points ?? this.rules.step1_profit ?? 6.5;
+    const tp2Lock = this.rules.tp2LockOffset ?? this.rules.step1_lock ?? 4.0;
 
     let candidateSL = currentStop;
     let lockReason = '';
 
-    if (peakProfit >= this.rules.lockTriggerPoint && peakProfit < this.rules.step1_profit) {
+    if (peakProfit >= tp1Trigger && peakProfit < tp2Trigger) {
       const lockPrice = Number((isLong
-        ? entryPrice + this.rules.lockGuaranteedProfit
-        : entryPrice - this.rules.lockGuaranteedProfit).toFixed(1));
+        ? entryPrice + tp1Lock
+        : entryPrice - tp1Lock).toFixed(1));
       if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
         candidateSL = lockPrice;
-        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Dời SL khóa +${this.rules.lockGuaranteedProfit}đ`;
+        lockReason = tp1Lock === 0
+          ? `Lãi +${peakProfit.toFixed(1)}đ (TP1) -> Dời SL về giá vốn ${lockPrice.toFixed(1)}`
+          : `Lãi +${peakProfit.toFixed(1)}đ -> Dời SL khóa +${tp1Lock}đ`;
       }
-    } else if (peakProfit >= this.rules.step1_profit && peakProfit < this.rules.step2_profit) {
+    } else if (peakProfit >= tp2Trigger && peakProfit < this.rules.step2_profit) {
       const lockPrice = Number((isLong
-        ? entryPrice + this.rules.step1_lock
-        : entryPrice - this.rules.step1_lock).toFixed(1));
+        ? entryPrice + tp2Lock
+        : entryPrice - tp2Lock).toFixed(1));
       if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
         candidateSL = lockPrice;
-        lockReason = `Lãi +${peakProfit.toFixed(1)}đ -> Nâng SL khóa +${this.rules.step1_lock}đ`;
+        lockReason = `Lãi +${peakProfit.toFixed(1)}đ (TP2) -> Nâng SL về giá vốn +${tp2Lock}đ (${lockPrice.toFixed(1)})`;
       }
     } else if (peakProfit >= this.rules.step2_profit && peakProfit < this.rules.step3_profit) {
       const lockPrice = Number((isLong
@@ -82,6 +108,8 @@ class ProfitLockGuard {
 
   /**
    * Pure V11 proposal generator for ExitArbiter (zero direct state mutation).
+   * Handles 3-tier TP1 (+3.0đ: 60% & BE SL), TP2 (+6.5đ: 20% & BE+4.0đ SL),
+   * TP3 (final runner target), and monotonic trailing stop above TP2.
    */
   proposePriceTick(currentPrice, observedAt = Date.now(), positionOverride = null) {
     const pos = positionOverride || this.pos;
@@ -90,6 +118,117 @@ class ProfitLockGuard {
       return null;
     }
 
+    const isLong = pos.side === 'LONG';
+    const entryPrice = Number(pos.avgEntryPrice ?? pos.entryPrice);
+    const rawPoints = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
+    const tp1Pts = this.rules.tp1Points ?? 3.0;
+    const tp1Lock = this.rules.tp1LockOffset ?? 0.0;
+    const tp2Pts = this.rules.tp2Points ?? 6.5;
+    const tp2Lock = this.rules.tp2LockOffset ?? 4.0;
+
+    // 1. TP1 (+3.0đ): Chốt 60% (3/5 HĐ) và dời SL về giá vốn
+    if (!pos.tp1Hit && rawPoints >= tp1Pts) {
+      const tp1Qty = this.computeScaleOutQty(pos, 'TP1');
+      const beStop = Number((isLong ? entryPrice + tp1Lock : entryPrice - tp1Lock).toFixed(1));
+      if (tp1Qty > 0) {
+        return {
+          positionId: pos.positionId || pos.id,
+          positionEpoch: pos.epoch ?? 1,
+          observedAt,
+          ruleId: 'TP1_SCALE_OUT_60',
+          priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+          action: 'REDUCE',
+          closeQty: tp1Qty,
+          newHardStop: beStop,
+          newSoftStop: beStop,
+          tpMilestone: 'TP1',
+          triggerPrice: currentPrice,
+          reasonCode: 'TP1_PARTIAL_TAKE_PROFIT',
+          reasonText: `Đạt TP1 (+${rawPoints.toFixed(1)}đ >= +${tp1Pts}đ) -> Chốt 60% (${tp1Qty} HĐ) & dời SL về giá vốn ${beStop.toFixed(1)}`,
+        };
+      }
+      // 1 HĐ duy nhất: không chia lẻ, dời SL theo mức tối ưu (tối thiểu giá vốn; nếu nhảy thẳng xa hơn thì lấy lock cao hơn)
+      const calc = this._computeCandidateLock(currentPrice, pos);
+      const milestone = rawPoints >= tp2Pts ? 'TP2' : 'TP1';
+      if (calc.isImproved) {
+        return {
+          positionId: pos.positionId || pos.id,
+          positionEpoch: pos.epoch ?? 1,
+          observedAt,
+          ruleId: milestone === 'TP2' ? 'TP2_PROFIT_LOCK_4PTS' : 'TP1_BREAKEVEN_LOCK',
+          priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+          action: 'TIGHTEN_STOP',
+          newHardStop: calc.candidateSL,
+          newSoftStop: calc.candidateSL,
+          tpMilestone: milestone,
+          triggerPrice: currentPrice,
+          reasonCode: milestone === 'TP2' ? 'TP2_PROFIT_LOCK_4PTS' : 'TP1_BREAKEVEN_LOCK',
+          reasonText: calc.lockReason,
+        };
+      }
+    }
+
+    // 2. TP2 (+6.5đ): Chốt 20% (1/5 HĐ) và dời SL về giá vốn + 4.0đ (gần sát TP1)
+    if (!pos.tp2Hit && rawPoints >= tp2Pts) {
+      const tp2Qty = this.computeScaleOutQty(pos, 'TP2');
+      const tp2LockStop = Number((isLong ? entryPrice + tp2Lock : entryPrice - tp2Lock).toFixed(1));
+      if (tp2Qty > 0) {
+        return {
+          positionId: pos.positionId || pos.id,
+          positionEpoch: pos.epoch ?? 1,
+          observedAt,
+          ruleId: 'TP2_SCALE_OUT_20',
+          priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+          action: 'REDUCE',
+          closeQty: tp2Qty,
+          newHardStop: tp2LockStop,
+          newSoftStop: tp2LockStop,
+          tpMilestone: 'TP2',
+          triggerPrice: currentPrice,
+          reasonCode: 'TP2_PARTIAL_TAKE_PROFIT',
+          reasonText: `Đạt TP2 (+${rawPoints.toFixed(1)}đ >= +${tp2Pts}đ) -> Chốt 20% (${tp2Qty} HĐ) & dời SL về giá vốn +${tp2Lock}đ (${tp2LockStop.toFixed(1)})`,
+        };
+      }
+      // Chỉ còn 1 HĐ runner (ví dụ từ lệnh qua đêm 2 HĐ đã chốt 1 ở TP1): giữ 1 HĐ runner & nâng SL về giá vốn +4đ
+      const calc = this._computeCandidateLock(currentPrice, pos);
+      if (calc.isImproved) {
+        return {
+          positionId: pos.positionId || pos.id,
+          positionEpoch: pos.epoch ?? 1,
+          observedAt,
+          ruleId: 'TP2_PROFIT_LOCK_4PTS',
+          priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+          action: 'TIGHTEN_STOP',
+          newHardStop: calc.candidateSL,
+          newSoftStop: calc.candidateSL,
+          tpMilestone: 'TP2',
+          triggerPrice: currentPrice,
+          reasonCode: 'TP2_PROFIT_LOCK_4PTS',
+          reasonText: calc.lockReason,
+        };
+      }
+    }
+
+    // 3. TP3 (1 HĐ runner đạt TP target theo plan): Chốt hết vị thế còn lại -> đưa TK về FLAT
+    if (pos.tp2Hit && Number.isFinite(pos.tp3)) {
+      const tp3Reached = isLong ? currentPrice >= pos.tp3 : currentPrice <= pos.tp3;
+      if (tp3Reached) {
+        return {
+          positionId: pos.positionId || pos.id,
+          positionEpoch: pos.epoch ?? 1,
+          observedAt,
+          ruleId: 'TP3_TARGET_EXIT',
+          priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
+          action: 'CLOSE',
+          closeQty: pos.confirmedQty,
+          triggerPrice: currentPrice,
+          reasonCode: 'TP3_TARGET_HIT',
+          reasonText: `Đạt mục tiêu TP3 (${pos.tp3.toFixed(1)} | +${rawPoints.toFixed(1)}đ) -> Chốt toàn bộ ${pos.confirmedQty} HĐ còn lại`,
+        };
+      }
+    }
+
+    // 4. Monotonic trailing stop sau TP2 (+9.5đ / +12.0đ / +13.0đ+)
     const calc = this._computeCandidateLock(currentPrice, pos);
     if (calc.isImproved) {
       return {

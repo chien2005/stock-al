@@ -431,6 +431,7 @@ test('S11 (Section 3.1 Repro): +2.5 then -5.5 then hard stop reproduces baseline
   const mgr = new AutonomousDayManager({
     executionMode: 'DEMO',
     client,
+    defaultContracts: 1,
     clock: { now: () => nowTs },
     initialEquity: 100000000,
     riskRules: { maxRiskPerTradeVnd: 1000000, maxRiskPerTradePct: 0.01 },

@@ -88,14 +88,45 @@ class OrderCoordinator {
   /**
    * Startup / Morning Reconciliation before resetting daily metrics (O09, A10).
    */
-  async bootReconcile({ resetDailyIfFlat = false } = {}) {
+  async bootReconcile({ resetDailyIfFlat = false, resetDailyPreserveOpen = false, allowRecoveryFromHalt = false } = {}) {
     const release = await this._mutex.acquire();
     try {
-      const res = await this.reconciler.reconcileAll({ isStartup: true, reason: 'BOOT_RECONCILE' });
+      const res = await this.reconciler.reconcileAll({
+        isStartup: true,
+        allowRecoveryFromHalt,
+        reason: 'BOOT_RECONCILE',
+      });
       if (res.ok && res.state === OMS_STATES.FLAT && resetDailyIfFlat) {
         this.fillLedger.resetDailyMetrics();
+      } else if (res.ok && res.state === OMS_STATES.OPEN && resetDailyPreserveOpen) {
+        this.fillLedger.resetDailyStatsPreserveOpenLots();
       }
       return res;
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Self-healing background sync when OMS is stuck in ENTRY_PENDING, EXIT_PENDING, or RECONCILING.
+   */
+  async reconcilePendingIfNeeded() {
+    const pendingStates = [OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING];
+    if (!pendingStates.includes(this.positionStore.state)) {
+      return { skipped: true, state: this.positionStore.state };
+    }
+    if (this._mutex.isLocked()) {
+      return { skipped: true, reasonCode: 'MUTEX_BUSY', state: this.positionStore.state };
+    }
+    const release = await this._mutex.acquire();
+    try {
+      if (!pendingStates.includes(this.positionStore.state)) {
+        return { skipped: true, state: this.positionStore.state };
+      }
+      return await this.reconciler.reconcileAll({
+        isStartup: false,
+        reason: 'PENDING_ORDER_SYNC',
+      });
     } finally {
       release();
     }
@@ -197,6 +228,7 @@ class OrderCoordinator {
         maxEntryBand: plan.entryBand || null,
         tp1: plan.tp1 ?? null,
         tp2: plan.tp2 ?? null,
+        tp3: plan.tp3 ?? null,
         tpTarget: plan.tpTarget || null,
         decisionQuote: plan.decisionQuote || null,
         setupId,
@@ -218,6 +250,8 @@ class OrderCoordinator {
         requireDataQuality: context.requireDataQuality ?? true,
         unsafeTls: Boolean(this.adapter.client?.insecureTlsRequested || this.adapter.client?._useInsecureTls),
         isSessionTradable: context.isSessionTradable ?? true,
+        lastFullCloseTs: this.fillLedger.lastFullCloseTs,
+        enforceReentryCooldown: Boolean(context.enforceReentryCooldown),
       });
 
       if (!riskEval.approved) {
@@ -287,6 +321,7 @@ class OrderCoordinator {
         side,
         expectedQty: quantity,
         immediateSnapshot: submitRes.orderSnapshot,
+        isEntry: true,
       });
 
       if (outcome.resolution === 'PENDING') {
@@ -361,11 +396,13 @@ class OrderCoordinator {
         chartCode: intent.chartCode,
         side,
         confirmedQty: filledQty,
+        initialQty: filledQty,
         avgEntryPrice: fillPrice,
         hardStop: intent.hardStop,
         softStop: intent.softStop,
         tp1: intent.tp1,
         tp2: intent.tp2,
+        tp3: intent.tp3,
         tpTarget: intent.tpTarget,
         fillTs,
         signalPrice: intent.signalPrice,

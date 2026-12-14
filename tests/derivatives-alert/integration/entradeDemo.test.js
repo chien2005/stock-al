@@ -33,18 +33,22 @@ test('Demo sends MTL without price, LO with explicit limit price, and rejects mi
   assert.equal(post.mock.callCount(), 2);
 });
 
-test('morning routine reconciles broker truth silently in background and shares overlapping calls (0 Telegram spam)', async (t) => {
+test('morning routine sends exactly 1 morning 08:59 Telegram status (FLAT) and deduplicates overlapping calls', async (t) => {
   const manager = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO' });
   const login = t.mock.method(manager.client, 'login', async () => ({ success: true }));
   t.mock.method(manager.client, 'getDealsResult', async () => ({ success: true, data: [] }));
   t.mock.method(manager.client, 'getOrdersResult', async () => ({ success: true, data: [] }));
   t.mock.method(manager.client, 'getAccountBalance', async () => ({ success: true, totalCash: 100000000, availableCash: 100000000 }));
-  const notify = t.mock.method(manager, 'sendNoti', async () => true);
+  const sent = [];
+  const notify = t.mock.method(manager, 'sendNoti', async (msg) => { sent.push(msg); return true; });
 
   assert.deepEqual(await Promise.all([manager.startMorningRoutine(), manager.startMorningRoutine()]), [true, true]);
   assert.equal(await manager.startMorningRoutine(), true);
-  assert.equal(login.mock.callCount(), 1);
-  assert.equal(notify.mock.callCount(), 0, 'Morning routine must run silently in background with 0 Telegram spam');
+  assert.equal(await manager.startMorningRoutine({ force: true }), true);
+  assert.equal(login.mock.callCount(), 2);
+  assert.equal(notify.mock.callCount(), 1, '08:59 morning check must send exactly 1 Telegram message per trading day');
+  assert.match(sent[0], /08:59 ĐẦU NGÀY — TRỐNG LỆNH \(FLAT\)/);
+  assert.match(sent[0], /5 HĐ\/lệnh/);
 });
 
 test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed CLOSE (silent SL trailing, heartbeat, and EOD)', async (t) => {
@@ -54,6 +58,7 @@ test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed C
     env: 'DEMO',
     executionMode: 'DEMO',
     clock,
+    defaultContracts: 1,
     statusReportIntervalMs: 60000, // 1 min heartbeat to prove it stays silent even past interval!
     initialEquity: 100000000,
   });
@@ -109,10 +114,10 @@ test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed C
   await manager.onPriceTick(1782.0, { observedAt: nowTs });
   assert.equal(sentMessages.length, 1, 'No 5-min/periodic tracking message allowed');
 
-  // Trigger step lock at +4.5đ (1784.5) -> hardStop updates silently in background, ZERO Telegram spam!
+  // Trigger TP1 breakeven lock at +3.0đ (1783.0) -> hardStop moves to entry (1780.0) silently in background, ZERO Telegram spam!
   nowTs += 5000;
-  await manager.onPriceTick(1784.5, { observedAt: nowTs });
-  assert.equal(manager.activePosition.hardStop, 1781.0, 'HardStop tightened silently in background');
+  await manager.onPriceTick(1783.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition.hardStop, 1780.0, 'HardStop moved to breakeven silently in background at TP1 (+3.0đ)');
   assert.equal(sentMessages.length, 1, 'SL tighten must run silently in background without spamming Telegram');
 
   // Close position -> counter MTL SHORT order & Message #2: Confirmed Close Fill
@@ -173,6 +178,7 @@ test('V11 A21/O02: DEMO order failure stays FLAT with zero paper fallback; isola
     executionMode: 'SHADOW',
     adapter: paperAdapter,
     accountId: paperAdapter.accountId,
+    defaultContracts: 1,
     initialEquity: 100000000,
   });
   t.mock.method(shadowMgr, '_resolveOrderSymbol', async () => '41I1GC000');
@@ -258,13 +264,13 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
   });
   assert.equal(guard.evaluatePriceTick(planShort.sl).action, 'HOLD');
   assert.equal(guard.evaluateCandleCloseSL(planShort.sl + 0.1).action, 'STOP_OUT');
-  assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ -> HOLD
-  const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ -> lock +1.0đ (1775.5)
+  assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ < +3.0đ -> HOLD
+  const lockBE = guard.evaluatePriceTick(1773.5); // +3.0đ (TP1) -> move SL to breakeven (1776.5)
   assert.equal(lockBE.action, 'UPDATE_SL');
-  assert.equal(lockBE.newSL, 1775.5);
-  const lockStep1 = guard.evaluatePriceTick(1769.0); // +7.5đ -> lock +4.2đ (1772.3)
-  assert.equal(lockStep1.action, 'UPDATE_SL');
-  assert.equal(lockStep1.newSL, 1772.3);
+  assert.equal(lockBE.newSL, 1776.5);
+  const lockTP2 = guard.evaluatePriceTick(1770.0); // +6.5đ (TP2) -> move SL to entry + 4.0đ profit (1772.5)
+  assert.equal(lockTP2.action, 'UPDATE_SL');
+  assert.equal(lockTP2.newSL, 1772.5);
 });
 
 // V11 Amendment for A21 (formerly line 201): Finite consecutive-loss circuit breaker latches after 2 consecutive losses and requires manual approval
@@ -273,6 +279,7 @@ test('V11 A21/Section 4.3: Finite 2-loss streak circuit breaker pauses trade #3 
   const manager = new AutonomousDayManager({
     executionMode: 'DEMO',
     adapter: paperAdapter,
+    defaultContracts: 1,
     initialEquity: 100000000,
     riskRules: {
       maxConsecutiveLosses: 2,
@@ -302,4 +309,331 @@ test('V11 A21/Section 4.3: Finite 2-loss streak circuit breaker pauses trade #3 
   // Trade 3 MUST be blocked by latched circuit breaker!
   const blockedThird = await manager.openPosition({ side: 'SHORT', entryPrice: 1742.0, slPrice: 1746.0, reason: 'Trade 3 blocked' });
   assert.equal(blockedThird, null, 'Must block trade #3 after 2 consecutive losses');
+});
+
+test('5 HĐ 3-Tier TP1 (+3đ 60% -> BE) / TP2 (+6.5đ 20% -> BE+4đ) / TP3 (20% runner) -> FLAT & ready for new entry', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  const paperAdapter = new PaperExecutionAdapter({ initialEquityVnd: 900000000, slippagePts: 0, clock });
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    adapter: paperAdapter,
+    clock,
+    initialEquity: 900000000,
+  });
+  t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
+  const sentMessages = [];
+  t.mock.method(manager, 'sendNoti', async (msg) => { sentMessages.push(msg); return true; });
+
+  // 1. Default opens 5 HĐ SHORT @ 1774.0, SL 1778.5, TP3 target 1763.0
+  const pos = await manager.openPosition({
+    side: 'SHORT',
+    entryPrice: 1774.0,
+    slPrice: 1778.5,
+    tp3: 1763.0,
+    decisionQuote: { bid: 1774.0 },
+    reason: 'Short 5 HĐ test',
+  });
+  assert.ok(pos);
+  assert.equal(pos.confirmedQty, 5, 'Default order size must be 5 HĐ');
+  assert.equal(pos.initialQty, 5);
+  assert.equal(pos.hardStop, 1778.5);
+  assert.equal(pos.tp1, 1771.0);
+  assert.equal(pos.tp2, 1767.5);
+  assert.equal(pos.tp3, 1763.0);
+
+  // 2. Profit +2.5đ (1771.5) -> HOLD all 5 HĐ, SL unchanged
+  nowTs += 5000;
+  await manager.onPriceTick(1771.5, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 5);
+  assert.equal(manager.activePosition.hardStop, 1778.5);
+
+  // 3. Profit +3.0đ (1771.0 = TP1) -> Close 60% (3 HĐ), leave 2 HĐ, move SL to giá vốn (1774.0)
+  nowTs += 5000;
+  await manager.onPriceTick(1771.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 2, 'TP1 must close 60% (3/5 HĐ), leaving 2 HĐ');
+  assert.equal(manager.activePosition.tp1Hit, true);
+  assert.equal(manager.activePosition.tp2Hit, false);
+  assert.equal(manager.activePosition.hardStop, 1774.0, 'SL must move to breakeven (giá vốn 1774.0) after TP1');
+
+  // 4. Profit +5.0đ (1769.0) -> HOLD 2 HĐ at breakeven SL (do not prematurely tighten before TP2)
+  nowTs += 5000;
+  await manager.onPriceTick(1769.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.hardStop, 1774.0);
+
+  // 5. Profit +6.5đ (1767.5 = TP2) -> Close 20% (1 HĐ), leave 1 HĐ runner, move SL to giá vốn + 4.0đ profit (1770.0)
+  nowTs += 5000;
+  await manager.onPriceTick(1767.5, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 1, 'TP2 must close 20% (1/5 HĐ), leaving 1 HĐ runner');
+  assert.equal(manager.activePosition.tp2Hit, true);
+  assert.equal(manager.activePosition.hardStop, 1770.0, 'SL must move to entry - 4.0đ = 1770.0 (+4đ profit lock) after TP2');
+
+  // 6. Runner reaches TP3 target 1763.0 -> Close remaining 1 HĐ -> OMS returns to FLAT!
+  nowTs += 5000;
+  await manager.onPriceTick(1763.0, { observedAt: nowTs });
+  assert.equal(manager.activePosition, null);
+  assert.equal(manager.omsState, 'FLAT', 'Account must return to FLAT after TP3 closes final runner');
+  assert.equal(manager.closedTrades.length, 3, 'Should record 3 confirmed fills (TP1 3HĐ, TP2 1HĐ, TP3 1HĐ)');
+  assert.equal(sentMessages.length, 4, 'Entry + TP1 + TP2 + TP3 notifications (zero monitoring spam)');
+  assert.match(sentMessages[0], /ĐÃ KHỚP MỞ SHORT/);
+  assert.match(sentMessages[0], /5 HĐ/);
+  assert.match(sentMessages[0], /TP1 \(\+3\.0đ\)/);
+  assert.match(sentMessages[0], /TP2 \(\+6\.5đ\)/);
+  assert.match(sentMessages[1], /CHỐT LỜI TP1/);
+  assert.match(sentMessages[1], /Đã chốt:<\/b> <b>3 HĐ/);
+  assert.match(sentMessages[1], /Còn giữ:<\/b> <b>2 HĐ/);
+  assert.match(sentMessages[1], /1774\.0/);
+  assert.match(sentMessages[2], /CHỐT LỜI TP2/);
+  assert.match(sentMessages[2], /Đã chốt:<\/b> <b>1 HĐ/);
+  assert.match(sentMessages[2], /Còn giữ:<\/b> <b>1 HĐ/);
+  assert.match(sentMessages[2], /1770\.0/);
+  assert.match(sentMessages[3], /CHỐT LỜI TP3 — ĐÓNG HẾT/);
+  assert.match(sentMessages[3], /0 HĐ \(FLAT\)/);
+
+  // 7. Immediately able to open a new 5 HĐ position after cooldown
+  nowTs += 4 * 60 * 1000;
+  const nextPos = await manager.openPosition({
+    side: 'LONG',
+    entryPrice: 1764.0,
+    slPrice: 1760.0,
+    decisionQuote: { ask: 1764.0 },
+    reason: 'New 5 HĐ LONG after FLAT',
+  }, { enforceReentryCooldown: true });
+  assert.ok(nextPos);
+  assert.equal(nextPos.confirmedQty, 5);
+  assert.equal(nextPos.side, 'LONG');
+});
+
+test('Unlimited trades (win or loss) with anti-churn 3-minute cooldown discipline', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  const paperAdapter = new PaperExecutionAdapter({ initialEquityVnd: 900000000, slippagePts: 0, clock });
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    adapter: paperAdapter,
+    clock,
+    initialEquity: 900000000,
+  });
+  t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
+  t.mock.method(manager, 'sendNoti', async () => true);
+
+  // Simulate 3 consecutive SL losses -> account must NOT halt!
+  for (let i = 1; i <= 3; i++) {
+    const pos = await manager.openPosition({
+      side: 'LONG',
+      entryPrice: 1770.0,
+      slPrice: 1766.0,
+      decisionQuote: { ask: 1770.0 },
+      reason: `Loss #${i}`,
+    }, { enforceReentryCooldown: true });
+    assert.ok(pos, `Trade #${i} must be allowed`);
+    assert.equal(pos.confirmedQty, 5);
+    nowTs += 10000;
+    await manager.onPriceTick(1766.0, { observedAt: nowTs });
+    assert.equal(manager.omsState, 'FLAT');
+    assert.equal(manager.isHalted, false, 'Bot must NOT halt on loss streak by default');
+
+    // Immediately trying to re-enter within 3 minutes -> blocked by anti-churn cooldown!
+    nowTs += 30000;
+    const tooFast = await manager.openPosition({
+      side: 'SHORT',
+      entryPrice: 1766.0,
+      slPrice: 1770.0,
+      decisionQuote: { bid: 1766.0 },
+      reason: 'Revenge churn attempt',
+    }, { enforceReentryCooldown: true });
+    assert.equal(tooFast, null, 'Anti-churn cooldown must block immediate whipsaw re-entry');
+
+    // Advance past 3-minute cooldown -> next trade opens cleanly
+    nowTs += 3 * 60 * 1000;
+  }
+
+  assert.equal(manager.consecutiveLosses, 3);
+  const trade4 = await manager.openPosition({
+    side: 'SHORT',
+    entryPrice: 1765.0,
+    slPrice: 1769.0,
+    decisionQuote: { bid: 1765.0 },
+    reason: 'Trade #4 after 3 losses',
+  }, { enforceReentryCooldown: true });
+  assert.ok(trade4, 'Trade #4 must open smoothly after 3 losses once cooldown passes');
+  assert.equal(trade4.confirmedQty, 5);
+});
+
+test('08:59 morning check restores overnight Entrade deal as first trade, manages TP/SL, returns FLAT, then opens new 5 HĐ trade', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  let openDealQty = 2;
+  let seq = 0;
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 1000072805 });
+  client.token = 'mock-jwt';
+  client.login = async () => ({ success: true });
+  client.getAccountBalance = async () => ({
+    success: true,
+    investorAccountId: 1000076317,
+    totalCash: 939197802,
+    availableCash: 873608586,
+  });
+  client.getOrdersResult = async () => ({ success: true, data: [] });
+  client.getDealsResult = async () => ({
+    success: true,
+    data: openDealQty > 0 ? [{
+      id: 3513621,
+      symbol: '41I1GC000',
+      side: 'NS',
+      averageCostPrice: 1774.6,
+      positionCostPrice: 1774.6,
+      openQuantity: openDealQty,
+      initialQuantity: 2,
+      status: 'ACTIVE',
+      state: 'OPEN',
+      closed: false,
+    }] : [],
+  });
+  client.placeOrder = async (order) => {
+    seq += 1;
+    if (order.side === 'LONG') {
+      // Closing SHORT
+      openDealQty = Math.max(0, openDealQty - order.quantity);
+      const px = seq === 1 ? 1771.6 : 1770.6;
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: `OVN-CLS-${seq}`, symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: px, status: 'FILLED', matchedTime: nowTs },
+      };
+    }
+    // Opening new 5 HĐ SHORT after overnight position closes
+    openDealQty += order.quantity;
+    return {
+      success: true,
+      outcome: 'ACK',
+      order: { orderId: `NEW-5HD-${seq}`, symbol: order.symbol, side: 'NS', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: 1772.0, status: 'FILLED', matchedTime: nowTs },
+    };
+  };
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialOmsState: 'RECONCILING',
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  const ovnMsgs = [];
+  t.mock.method(manager, 'sendNoti', async (m) => { ovnMsgs.push(m); return true; });
+
+  // 1. 08:59 morning check finds overnight SHORT 2 HĐ @ 1774.6 and sends morning Telegram notification
+  const ok = await manager.startMorningRoutine({ force: true });
+  assert.equal(ok, true);
+  assert.equal(ovnMsgs.length, 1, 'Must send 1 morning 08:59 notification for overnight position');
+  assert.match(ovnMsgs[0], /08:59 ĐẦU NGÀY — ĐANG CẦM LỆNH QUA ĐÊM/);
+  assert.match(ovnMsgs[0], /SHORT 2 HĐ/);
+  assert.match(ovnMsgs[0], /1774\.6/);
+  assert.equal(manager.omsState, 'OPEN');
+  assert.equal(manager.activePosition.side, 'SHORT');
+  assert.equal(manager.activePosition.confirmedQty, 2);
+  assert.equal(manager.activePosition.avgEntryPrice, 1774.6);
+  assert.equal(manager.activePosition.isOvernightRestored, true);
+  assert.equal(manager.activePosition.tp1, 1771.6);
+  assert.equal(manager.activePosition.tp2, 1768.1);
+
+  // 2. Price hits TP1 (1771.6, +3.0đ) -> closes 1 HĐ, moves SL to breakeven 1774.6
+  nowTs += 60000;
+  await manager.onPriceTick(1771.6, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 1);
+  assert.equal(manager.activePosition.tp1Hit, true);
+  assert.equal(manager.activePosition.hardStop, 1774.6);
+
+  // 3. Price hits TP2 (1768.1, +6.5đ) -> keeps 1 HĐ runner, moves SL to 1774.6 - 4.0 = 1770.6
+  nowTs += 5000;
+  await manager.onPriceTick(1768.1, { observedAt: nowTs });
+  assert.equal(manager.activePosition.confirmedQty, 1);
+  assert.equal(manager.activePosition.tp2Hit, true);
+  assert.equal(manager.activePosition.hardStop, 1770.6);
+
+  // 4. Price rebounds to SL 1770.6 -> closes final 1 HĐ runner -> account becomes FLAT!
+  nowTs += 5000;
+  await manager.onPriceTick(1770.6, { observedAt: nowTs });
+  assert.equal(manager.activePosition, null);
+  assert.equal(manager.omsState, 'FLAT');
+
+  // 5. After overnight position is closed -> bot opens a brand new 5 HĐ trade!
+  nowTs += 4 * 60 * 1000;
+  const freshTrade = await manager.openPosition({
+    side: 'SHORT',
+    entryPrice: 1772.0,
+    slPrice: 1776.5,
+    reason: 'Lệnh mới sau khi đóng lệnh qua đêm',
+  }, { enforceReentryCooldown: true });
+  assert.ok(freshTrade);
+  assert.equal(freshTrade.confirmedQty, 5);
+  assert.equal(manager.omsState, 'OPEN');
+});
+
+test('Pending ENTRY_PENDING self-heals via syncPendingStateWithBroker when broker fills asynchronously (anti-treo lệnh)', async (t) => {
+  let nowTs = 1765420000000;
+  const clock = { now: () => nowTs };
+  let brokerFilledAsync = false;
+
+  const client = new EntradeClient({ env: 'DEMO', investorId: 8812 });
+  client.token = 'mock-jwt';
+  client.getAccountBalance = async () => ({ success: true, totalCash: 900000000, availableCash: 900000000 });
+  client.getOrdersResult = async () => ({
+    success: true,
+    data: brokerFilledAsync ? [] : [{ orderId: 'ORD-SLOW-1', symbol: '41I1GC000', side: 'NS', quantity: 5, matchedQuantity: 0, status: 'PENDING' }],
+  });
+  client.getDealsResult = async () => ({
+    success: true,
+    data: brokerFilledAsync ? [{
+      id: 9991,
+      symbol: '41I1GC000',
+      side: 'NS',
+      averageCostPrice: 1774.6,
+      openQuantity: 5,
+      initialQuantity: 5,
+      status: 'ACTIVE',
+      state: 'OPEN',
+      closed: false,
+    }] : [],
+  });
+  client.placeOrder = async () => ({
+    success: true,
+    outcome: 'ACK',
+    order: { orderId: 'ORD-SLOW-1', symbol: '41I1GC000', side: 'NS', quantity: 5, matchedQuantity: 0, status: 'PENDING' },
+  });
+
+  const manager = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    client,
+    clock,
+    initialEquity: 900000000,
+    pendingSyncIntervalMs: 1000,
+  });
+  manager._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(manager, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  // Entry initially returns PENDING -> ENTRY_PENDING
+  const pos = await manager.openPosition({
+    side: 'SHORT',
+    entryPrice: 1774.6,
+    slPrice: 1779.0,
+    tp3: 1764.0,
+    reason: 'Slow papertrade match',
+  });
+  assert.equal(pos, null);
+  assert.equal(manager.omsState, 'ENTRY_PENDING');
+
+  // 2 seconds later broker finishes matching 5 HĐ @ 1774.6 -> onPriceTick self-heals to OPEN with original SL & TP3!
+  brokerFilledAsync = true;
+  nowTs += 2000;
+  await manager.onPriceTick(1774.0, { observedAt: nowTs });
+  assert.equal(manager.omsState, 'OPEN', 'Self-healing sync must promote ENTRY_PENDING -> OPEN once broker deal appears');
+  assert.ok(manager.activePosition);
+  assert.equal(manager.activePosition.confirmedQty, 5);
+  assert.equal(manager.activePosition.avgEntryPrice, 1774.6);
+  assert.equal(manager.activePosition.hardStop, 1779.0, 'Must preserve planned SL from pending intent');
+  assert.equal(manager.activePosition.tp3, 1764.0, 'Must preserve planned TP3 from pending intent');
+  assert.equal(sent.length, 1, 'Must dispatch confirmed entry fill notification upon self-heal');
 });

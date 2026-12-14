@@ -51,7 +51,7 @@ test('O01: HTTP ACK without fill stays ENTRY_PENDING with zero booked position',
     }),
   });
 
-  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, initialEquity: 100000000 });
+  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, defaultContracts: 1, initialEquity: 100000000 });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   mgr.sendNoti = async () => true;
 
@@ -67,7 +67,7 @@ test('O02: opening order rejection returns to FLAT confirmed with zero paper fal
     placeOrder: async () => ({ success: false, outcome: 'REJECTED', code: 'BROKER_REJECTED', error: 'Insufficient margin' }),
   });
 
-  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, initialEquity: 100000000 });
+  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, defaultContracts: 1, initialEquity: 100000000 });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   mgr.sendNoti = async () => true;
 
@@ -244,7 +244,7 @@ test('O07 & O10: close rejection retains OPEN exposure, books zero PnL, halts ne
     },
   });
 
-  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, initialEquity: 100000000 });
+  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, defaultContracts: 1, initialEquity: 100000000 });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   mgr.sendNoti = async () => true;
 
@@ -414,7 +414,7 @@ test('O12: EOD close rejection never claims "flat 100%" and emits escalation', a
   });
 
   const sentMessages = [];
-  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, initialEquity: 100000000, notifyFillAndCloseOnly: false });
+  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, defaultContracts: 1, initialEquity: 100000000, notifyFillAndCloseOnly: false });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   mgr.sendNoti = async (msg) => { sentMessages.push(msg); return true; };
 
@@ -437,7 +437,7 @@ test('O15: slow 5-second Telegram send does not block hot execution or stop prot
     }),
   });
 
-  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, initialEquity: 100000000 });
+  const mgr = new AutonomousDayManager({ executionMode: 'DEMO', client, defaultContracts: 1, initialEquity: 100000000 });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   // Simulate slow 3-second hanging Telegram API
   mgr.sendNoti = () => new Promise(resolve => {

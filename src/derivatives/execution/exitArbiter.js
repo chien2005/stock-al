@@ -53,6 +53,11 @@ class ExitArbiter {
     this._closedEpochs.clear();
   }
 
+  clearClosedEpoch(position) {
+    if (!position) return;
+    this._closedEpochs.delete(this._epochKey(position));
+  }
+
   /**
    * Builds proposals from an incoming live/replay tick and runs arbitration.
    * Respects temporal ordering: pre-fill ticks are ignored; monotonic stops apply only after stopEffectiveFromTs.
@@ -289,6 +294,7 @@ class ExitArbiter {
         closeQty: raw.closeQty ?? position.confirmedQty,
         newHardStop: raw.newHardStop ?? null,
         newSoftStop: raw.newSoftStop ?? null,
+        tpMilestone: raw.tpMilestone || null,
         triggerPrice: raw.triggerPrice ?? position.lastPrice ?? position.avgEntryPrice,
         reasonCode: raw.reasonCode || 'UNSPECIFIED',
         reasonText: raw.reasonText || raw.reason || '',
@@ -388,6 +394,9 @@ class ExitArbiter {
       return {
         action: 'REDUCE',
         closeQty: winner.closeQty,
+        newHardStop: winner.newHardStop ?? null,
+        newSoftStop: winner.newSoftStop ?? null,
+        tpMilestone: winner.tpMilestone || null,
         triggerPrice: winner.triggerPrice,
         reasonCode: winner.reasonCode,
         reasonText: winner.reasonText,
@@ -405,10 +414,18 @@ class ExitArbiter {
           reason: winner.reasonText || winner.reasonCode,
           observedAt: winner.observedAt,
         });
+        if (winner.tpMilestone) {
+          this.positionStore.markTpMilestone({
+            milestone: winner.tpMilestone,
+            closedQty: 0,
+            observedAt: winner.observedAt,
+          });
+        }
       }
       return {
         action: commitRes && !commitRes.updated ? 'HOLD' : 'TIGHTEN_STOP',
         newHardStop: winner.newHardStop,
+        tpMilestone: winner.tpMilestone || null,
         stopCommit: commitRes,
         reasonCode: winner.reasonCode,
         reasonText: winner.reasonText,

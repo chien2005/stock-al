@@ -121,20 +121,31 @@ const riskRules = {
   taxFeePerContract: 0.6,       // Thuế phí 2 chiều ước tính ~0.6đ/HĐ
   expectedAdverseSlippagePts: 0.3,
 
-  // V11 P0 Finite Risk Caps (seed values, configurable via env)
-  maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 1,
-  maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.01,
-  maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 1000000,
-  maxDailyLossPct: Number(process.env.V11_MAX_DAILY_LOSS_PCT) || 0.02,
-  maxDailyLossVnd: Number(process.env.V11_MAX_DAILY_LOSS_VND) || 2000000,
-  maxConsecutiveLosses: parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES) ?? 2,
+  // V11 P0 Risk Caps (5 HĐ mặc định, không giới hạn cứng số lệnh/ngày theo kỷ luật thực chiến)
+  defaultContracts: parseOptionalInt(process.env.V11_DEFAULT_CONTRACTS) || 5,
+  maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 5,
+  maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.02,
+  maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 5000000,
+  maxDailyLossPct: cleanEnvString(process.env.V11_MAX_DAILY_LOSS_PCT)
+    ? Number(process.env.V11_MAX_DAILY_LOSS_PCT)
+    : null,
+  maxDailyLossVnd: parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND),
+  maxConsecutiveLosses: parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES),
+  minReentryCooldownMs: parseOptionalInt(process.env.V11_MIN_REENTRY_COOLDOWN_MS) ?? (3 * 60 * 1000),
   maxOrdersPerMinute: parseOptionalInt(process.env.V11_MAX_ORDERS_PER_MINUTE) || 6,
 
-  // Profit Lock / Trailing steps
-  lockTriggerPoint: 4.5,
-  lockGuaranteedProfit: 1.0,
-  step1_profit: 7.5,
-  step1_lock: 4.2,
+  // 3-Tier Take Profit & Profit Lock / Trailing steps (5 HĐ: 60% TP1 -> BE, 20% TP2 -> BE+4đ, 20% TP3/Reversal)
+  tp1Points: 3.0,
+  tp1ScaleOutRatio: 0.6,
+  tp1LockOffset: 0.0,           // Dời SL về giá vốn sau TP1
+  tp2Points: 6.5,
+  tp2ScaleOutRatio: 0.2,
+  tp2LockOffset: 4.0,           // Dời SL về giá vốn + 4.0đ sau TP2 (gần sát TP1)
+
+  lockTriggerPoint: 3.0,
+  lockGuaranteedProfit: 0.0,
+  step1_profit: 6.5,
+  step1_lock: 4.0,
   step2_profit: 9.5,
   step2_lock: 6.5,
   step3_profit: 12.0,

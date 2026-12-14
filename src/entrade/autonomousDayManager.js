@@ -29,6 +29,11 @@ class AutonomousDayManager {
     this.clock = options.clock || { now: () => Date.now() };
     this.statusReportIntervalMs = options.statusReportIntervalMs || 5 * 60 * 1000;
     this._lastStatusReportAt = 0;
+    this.pendingSyncIntervalMs = options.pendingSyncIntervalMs ?? 10 * 1000;
+    this._lastPendingSyncAt = 0;
+    this.defaultContracts = Number.isInteger(options.defaultContracts) && options.defaultContracts > 0
+      ? options.defaultContracts
+      : (entradeConfig.riskRules.defaultContracts || 5);
     // Mặc định CHỈ bắn Telegram khi khớp lệnh mở & khớp đóng lệnh; mọi theo dõi/dời SL/08:59/EOD chạy ngầm!
     this.notifyFillAndCloseOnly = options.notifyFillAndCloseOnly !== undefined
       ? Boolean(options.notifyFillAndCloseOnly)
@@ -36,6 +41,7 @@ class AutonomousDayManager {
 
     this.morningRun = null;
     this.lastMorningDate = null;
+    this.lastMorningNotiDate = null;
     this.lastMorningFailureDate = null;
     this.dateStr = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
@@ -162,11 +168,13 @@ class AutonomousDayManager {
 
   /**
    * 08:59 / Boot — Login & Reconcile broker truth silently in background BEFORE resetting daily metrics (O09, A10, A23).
+   * Kiểm tra tài khoản đầu ngày: nếu còn cầm lệnh qua đêm -> nhận làm lệnh đầu ngày và quản trị TP/SL bình thường.
    */
-  async startMorningRoutine() {
+  async startMorningRoutine(options = {}) {
+    const force = Boolean(options?.force);
     const date = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
     if (this.morningRun) return this.morningRun;
-    if (this.lastMorningDate === date) return true;
+    if (!force && this.lastMorningDate === date) return true;
 
     this.morningRun = this.initializeMorning(date);
     try {
@@ -187,8 +195,17 @@ class AutonomousDayManager {
       return false;
     }
 
+    const hardSecurityHalts = new Set(['TLS_CERT_VERIFICATION_FAILED', 'UNSAFE_TLS_DETECTED', 'LIVE_MODE_FORBIDDEN']);
+    const canRecoverHalt = !hardSecurityHalts.has(this.oms.positionStore.haltReason) &&
+      !hardSecurityHalts.has(this.oms.riskGate.circuitBreakerReason);
+
     // Reconcile broker orders/deals/balance BEFORE resetting daily ledger! (O09, A10)
-    const recon = await this.oms.coordinator.bootReconcile({ resetDailyIfFlat: true });
+    // Nếu còn cầm lệnh qua đêm -> giữ nguyên lô vị thế (entryLots), chỉ reset thống kê cũ của hôm qua.
+    const recon = await this.oms.coordinator.bootReconcile({
+      resetDailyIfFlat: true,
+      resetDailyPreserveOpen: true,
+      allowRecoveryFromHalt: canRecoverHalt,
+    });
     if (recon.balance?.success && Number.isFinite(recon.balance.totalCash)) {
       this.initialEquity = recon.balance.totalCash;
       this.currentEquity = recon.balance.totalCash;
@@ -202,22 +219,248 @@ class AutonomousDayManager {
       return false;
     }
 
+    // Đầu ngày mới đã đối soát thành công với sàn -> gỡ latch cầu dao vận hành của phiên trước (nếu không phải lỗi bảo mật TLS/LIVE)
+    if (canRecoverHalt && this.oms.riskGate.circuitBreakerLatched) {
+      this.oms.riskGate.manualApproveResume(`MORNING_RECONCILE_${date}`);
+    }
+
     if (recon.state === OMS_STATES.OPEN && this.activePosition) {
       this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.exitArbiter.resetEpochTracking();
     } else {
       this.profitGuard = null;
       this.exitArbiter.resetEpochTracking();
     }
 
     const exposureNote = this.activePosition
-      ? `Khôi phục vị thế tồn từ sàn: ${this.activePosition.side} ${this.activePosition.confirmedQty} HĐ ${this.activePosition.contractId} @ ${this.activePosition.avgEntryPrice}`
-      : 'Sàn xác nhận FLAT (0 vị thế tồn)';
+      ? `Khôi phục vị thế qua đêm làm lệnh đầu ngày: ${this.activePosition.side} ${this.activePosition.confirmedQty} HĐ ${this.activePosition.contractId} @ ${this.activePosition.avgEntryPrice} | SL: ${this.activePosition.hardStop} | TP1: ${this.activePosition.tp1 ?? 'N/A'} | TP2: ${this.activePosition.tp2 ?? 'N/A'}`
+      : 'Sàn xác nhận FLAT (0 vị thế tồn — sẵn sàng mở lệnh mới 5 HĐ)';
 
     this._dispatchBackgroundLog(
-      `🌅 [ENTRADE DEMO V11] Đối soát ngầm hoàn tất (${this.dateStr} | Mode: ${this.executionMode}): ${exposureNote}`
+      `🌅 [ENTRADE DEMO V11] Đối soát 08:59 hoàn tất (${this.dateStr} | Mode: ${this.executionMode}): ${exposureNote}`
     );
+
+    // Bắn đúng 1 bản tin 08:59 đầu ngày về Telegram Trading Demo để trader nắm trạng thái tài khoản & lệnh qua đêm (nếu có)
+    if (this.lastMorningNotiDate !== date) {
+      this.lastMorningNotiDate = date;
+      this._dispatchNotiNonBlocking(this._formatMorningCheckMessage());
+    }
+
     this.lastMorningDate = date;
     return true;
+  }
+
+  _computeTpPreviewQuantities(pos) {
+    const qty = Number(pos?.confirmedQty || 0);
+    const initialQty = Number(pos?.initialQty || qty || 1);
+    const tp1Ratio = entradeConfig.riskRules.tp1ScaleOutRatio ?? 0.6;
+    const tp2Ratio = entradeConfig.riskRules.tp2ScaleOutRatio ?? 0.2;
+    const tp1Qty = qty >= 2 ? Math.min(qty - 1, Math.max(1, Math.round(initialQty * tp1Ratio))) : 0;
+    const remAfterTp1 = Math.max(0, qty - tp1Qty);
+    const tp2Qty = remAfterTp1 >= 2 ? Math.min(remAfterTp1 - 1, Math.max(1, Math.round(initialQty * tp2Ratio))) : 0;
+    const remAfterTp2 = Math.max(0, remAfterTp1 - tp2Qty);
+    return { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 };
+  }
+
+  _formatMorningCheckMessage() {
+    const balanceLine = Number.isFinite(this.currentEquity)
+      ? `💰 <b>Số dư Demo:</b> <code>${Math.round(this.currentEquity).toLocaleString('vi-VN')} đ</code>`
+      : '💰 <b>Số dư Demo:</b> Đã kết nối';
+
+    if (this.activePosition) {
+      const pos = this.activePosition;
+      const isLong = pos.side === 'LONG';
+      const sideBadge = isLong ? '🟢 LONG' : '🔴 SHORT';
+      const entry = pos.avgEntryPrice;
+      const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
+      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+      const tp2Lock = entradeConfig.riskRules.tp2LockOffset ?? 4.0;
+      const tp1Px = Number.isFinite(pos.tp1) ? pos.tp1 : Number((isLong ? entry + tp1Pts : entry - tp1Pts).toFixed(1));
+      const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
+      const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
+      const tp3Label = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code>` : '<i>Hold theo sóng / Đảo chiều</i>';
+      const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 } = this._computeTpPreviewQuantities(pos);
+
+      const tp1Action = tp1Qty > 0
+        ? `Chốt <b>${tp1Qty} HĐ</b>, còn <b>${remAfterTp1} HĐ</b>, dời SL về giá vốn <code>${entry.toFixed(1)}</code>`
+        : `Dời SL về giá vốn <code>${entry.toFixed(1)}</code>`;
+      const tp2Action = tp2Qty > 0
+        ? `Chốt <b>${tp2Qty} HĐ</b>, còn <b>${remAfterTp2} HĐ</b>, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`
+        : `Giữ <b>${remAfterTp2} HĐ</b> runner, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`;
+
+      return `
+🌅 <b>[08:59 ĐẦU NGÀY — ĐANG CẦM LỆNH QUA ĐÊM]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📅 <b>Ngày:</b> ${this.dateStr} | ${balanceLine}
+📌 <b>Lệnh đầu ngày:</b> <b>${sideBadge} ${pos.confirmedQty} HĐ</b> <code>${pos.contractId}</code> @ <code>${entry.toFixed(1)}</code>
+🛡️ <b>SL (Hard / Soft):</b> <code>${pos.hardStop.toFixed(1)}</code> (-${riskPts}đ) / <code>${pos.softStop.toFixed(1)}</code>
+🎯 <b>Kế hoạch TP:</b>
+• <b>TP1 (+${tp1Pts.toFixed(1)}đ):</b> <code>${tp1Px.toFixed(1)}</code> → ${tp1Action}
+• <b>TP2 (+${tp2Pts.toFixed(1)}đ):</b> <code>${tp2Px.toFixed(1)}</code> → ${tp2Action}
+• <b>TP3:</b> ${tp3Label}
+✅ Xử lý như lệnh đầu ngày; sau khi đóng hết về <b>FLAT</b> sẽ tự theo dõi mở lệnh mới <b>${this.defaultContracts} HĐ</b>.
+`.trim();
+    }
+
+    return `
+🌅 <b>[08:59 ĐẦU NGÀY — TRỐNG LỆNH (FLAT)]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📅 <b>Ngày:</b> ${this.dateStr} | ${balanceLine}
+✅ Tài khoản không cầm lệnh qua đêm (<b>0 HĐ</b>).
+🚀 Sẵn sàng theo dõi ngầm và mở mặc định <b>${this.defaultContracts} HĐ/lệnh</b> khi có điểm vào chuẩn (TP1 +3.0đ chốt 60% → SL giá vốn | TP2 +6.5đ chốt 20% → SL +4.0đ | TP3 hold 20%).
+`.trim();
+  }
+
+  _formatEntryFillMessage(pos, { partial = false, orderRef = null, isReconciled = false } = {}) {
+    const isLong = pos.side === 'LONG';
+    const entry = pos.avgEntryPrice;
+    const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
+    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const tp2Lock = entradeConfig.riskRules.tp2LockOffset ?? 4.0;
+    const tp1Px = Number.isFinite(pos.tp1) ? pos.tp1 : Number((isLong ? entry + tp1Pts : entry - tp1Pts).toFixed(1));
+    const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
+    const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
+    const tp3Label = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code> (hoặc Đảo chiều)` : '<i>Hold theo sóng / Đảo chiều</i>';
+    const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 } = this._computeTpPreviewQuantities(pos);
+
+    const sideBanner = isLong ? '🟢 <b>[FILLED] ĐÃ KHỚP MỞ LONG</b>' : '🔴 <b>[FILLED] ĐÃ KHỚP MỞ SHORT</b>';
+    const suffix = isReconciled ? ' [ENTRADE DEMO — ĐỐI SOÁT KHỚP]' : ' [ENTRADE DEMO]';
+    const refPart = (pos.brokerOrderId || orderRef) ? ` | <b>Mã:</b> <code>${pos.brokerOrderId || orderRef}</code>` : '';
+    const tp1Line = tp1Qty > 0
+      ? `Chốt <b>${tp1Qty} HĐ</b> (60%), còn <b>${remAfterTp1} HĐ</b>, dời SL về giá vốn <code>${entry.toFixed(1)}</code>`
+      : `Dời SL về giá vốn <code>${entry.toFixed(1)}</code>`;
+    const tp2Line = tp2Qty > 0
+      ? `Chốt <b>${tp2Qty} HĐ</b> (20%), còn <b>${remAfterTp2} HĐ</b>, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`
+      : `Giữ <b>${remAfterTp2} HĐ</b> runner, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`;
+
+    return `
+${sideBanner}${suffix}
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Hợp đồng:</b> <code>${pos.contractId}</code> | <b>Khớp:</b> <b>${pos.confirmedQty} HĐ</b>${partial ? ' <i>(Khớp một phần)</i>' : ''}${refPart}
+🎯 <b>Giá khớp xác nhận:</b> <code>${entry.toFixed(1)}</code> (Signal: <code>${pos.signalPrice.toFixed(1)}</code>)
+🛡️ <b>SL (Hard / Soft):</b> <code>${pos.hardStop.toFixed(1)}</code> (-${riskPts}đ) / <code>${pos.softStop.toFixed(1)}</code>
+🎯 <b>Kế hoạch chốt lời (TP):</b>
+• <b>TP1 (+${tp1Pts.toFixed(1)}đ):</b> <code>${tp1Px.toFixed(1)}</code> → ${tp1Line}
+• <b>TP2 (+${tp2Pts.toFixed(1)}đ):</b> <code>${tp2Px.toFixed(1)}</code> → ${tp2Line}
+• <b>TP3 (20%):</b> ${tp3Label} → Giữ <b>${Math.max(1, remAfterTp2)} HĐ</b> runner
+💡 <b>Lý do:</b> ${pos.reason || 'V11 OMS Entry'}
+`.trim();
+  }
+
+  _formatPartialCloseMessage(trade, res, closeMeta, pos, summary) {
+    const milestone = String(closeMeta.tpMilestone || '').toUpperCase();
+    const tpTitle = milestone === 'TP1'
+      ? '🎯 <b>[CHỐT LỜI TP1]</b>'
+      : (milestone === 'TP2' ? '🎯 <b>[CHỐT LỜI TP2]</b>' : '⚠️ <b>[ĐÓNG MỘT PHẦN]</b>');
+    const updatedSL = pos?.hardStop;
+    const slTag = milestone === 'TP1'
+      ? '<i>(Giá vốn)</i>'
+      : (milestone === 'TP2' ? '<i>(Giá vốn +4.0đ)</i>' : '');
+    const slLine = Number.isFinite(updatedSL)
+      ? `🛡️ <b>SL mới đã dời:</b> <code>${updatedSL.toFixed(1)}</code> ${slTag}`.trim()
+      : '';
+    let nextTargetLine = '';
+    if (milestone === 'TP1' && pos) {
+      const nextTp2 = Number.isFinite(pos.tp2) ? `<code>${pos.tp2.toFixed(1)}</code> (+6.5đ)` : '+6.5đ';
+      nextTargetLine = `⏭️ <b>Mục tiêu kế tiếp:</b> TP2 ${nextTp2} → Chốt thêm 20%, dời SL về giá vốn +4.0đ`;
+    } else if (milestone === 'TP2' && pos) {
+      const tp3Str = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code> hoặc Đảo chiều` : 'Theo sóng / Đảo chiều';
+      nextTargetLine = `⏭️ <b>Mục tiêu kế tiếp (TP3):</b> Hold <b>${res.residualQty} HĐ</b> runner đến ${tp3Str}`;
+    }
+
+    return [
+      `${tpTitle} [ENTRADE DEMO]`,
+      '━━━━━━━━━━━━━━━━━━━━━━',
+      `📌 <b>Hợp đồng:</b> <code>${trade.contractId}</code> | <b>Vị thế:</b> ${trade.side}`,
+      `✅ <b>Đã chốt:</b> <b>${res.closedQty} HĐ</b> | 📦 <b>Còn giữ:</b> <b>${res.residualQty} HĐ</b>`,
+      `📍 <b>Giá vào:</b> <code>${trade.entry.toFixed(1)}</code> ➔ <b>Giá chốt:</b> <code>${res.fillPrice.toFixed(1)}</code>`,
+      `💰 <b>LÃI/LỖ RÒNG PHẦN CHỐT:</b> <code>${trade.netPoints >= 0 ? '+' : ''}${trade.netPoints.toFixed(2)}đ</code> (<b>${trade.netMoney >= 0 ? '+' : ''}${trade.netMoney.toLocaleString('vi-VN')} đ</b>)`,
+      slLine,
+      nextTargetLine,
+      `📈 <b>Lũy kế ngày:</b> ${summary.totalTrades} lượt đóng (${summary.winTrades}W/${summary.lossTrades}L) | Ròng: <b>${summary.dailyRealizedNetVnd >= 0 ? '+' : ''}${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>`,
+    ].filter(Boolean).join('\n');
+  }
+
+  _formatFullCloseMessage(trade, closeMeta, summary, { isReconciled = false } = {}) {
+    const code = String(closeMeta?.reasonCode || '').toUpperCase();
+    const isWin = trade.netMoney > 0;
+    const isStopExit = code.includes('STOP');
+    let resultIcon;
+    if (code === 'TP3_TARGET_HIT') {
+      resultIcon = '🎉 <b>[CLOSE FILLED] CHỐT LỜI TP3 — ĐÓNG HẾT</b>';
+    } else if (code === 'EOD_MANDATORY_FLATTEN') {
+      resultIcon = isWin
+        ? '🏁 <b>[CLOSE FILLED] CHỐT LÃI CUỐI PHIÊN</b>'
+        : '🏁 <b>[CLOSE FILLED] ĐÓNG LỆNH CUỐI PHIÊN</b>';
+    } else if (isStopExit) {
+      if (isWin) {
+        resultIcon = '🛡️ <b>[CLOSE FILLED] CHỐT LÃI TRAILING SL</b>';
+      } else if (trade.grossPoints >= 0) {
+        resultIcon = '🛡️ <b>[CLOSE FILLED] ĐÓNG HÒA VỐN SL</b>';
+      } else {
+        resultIcon = '🛑 <b>[CLOSE FILLED] CẮT LỖ SL</b>';
+      }
+    } else {
+      resultIcon = isWin ? '🎉 <b>[CLOSE FILLED] CHỐT LÃI</b>' : '🛑 <b>[CLOSE FILLED] CẮT LỖ</b>';
+    }
+
+    const suffix = isReconciled ? ' [ENTRADE DEMO — ĐỐI SOÁT KHỚP]' : ' [ENTRADE DEMO]';
+    return `
+${resultIcon}${suffix}
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Hợp đồng:</b> <code>${trade.contractId}</code> | <b>Đã đóng hết:</b> <b>${trade.quantity} HĐ</b> (${trade.side})
+📍 <b>Giá khớp vào:</b> <code>${trade.entry.toFixed(1)}</code> ➔ <b>Giá khớp đóng:</b> <code>${trade.exit.toFixed(1)}</code>
+📊 <b>Gross:</b> <b>${trade.grossPoints >= 0 ? '+' : ''}${trade.grossPoints.toFixed(2)}đ</b> | Phí/thuế${trade.feeProvisional ? ' (tạm tính)' : ''}: <b>-${trade.feeMoney.toLocaleString('vi-VN')} đ</b>
+💰 <b>LÃI/LỖ RÒNG XÁC NHẬN:</b> <code>${trade.netPoints >= 0 ? '+' : ''}${trade.netPoints.toFixed(2)}đ</code> (<b>${trade.netMoney >= 0 ? '+' : ''}${trade.netMoney.toLocaleString('vi-VN')} đ</b>)
+📝 <b>Lý do:</b> ${trade.reason}
+🔄 <b>Trạng thái TK:</b> Còn <b>0 HĐ (FLAT)</b> — Trống lệnh, tiếp tục theo dõi ngầm tìm điểm vào mới.
+📈 <b>Lũy kế ngày:</b> ${summary.totalTrades} lượt đóng (${summary.winTrades}W/${summary.lossTrades}L) | Ròng: <b>${summary.dailyRealizedNetVnd >= 0 ? '+' : ''}${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>
+`.trim();
+  }
+
+  /**
+   * Tự động đối soát khi OMS đang ở ENTRY_PENDING / EXIT_PENDING / RECONCILING để tránh treo lệnh cả phiên.
+   */
+  async syncPendingStateWithBroker({ force = false } = {}) {
+    const pendingStates = [OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING];
+    if (!pendingStates.includes(this.omsState)) {
+      return { synced: false, state: this.omsState };
+    }
+    const now = this.clock.now();
+    if (!force && (now - this._lastPendingSyncAt < this.pendingSyncIntervalMs)) {
+      return { synced: false, throttled: true, state: this.omsState };
+    }
+    this._lastPendingSyncAt = now;
+
+    const recon = await this.oms.coordinator.reconcilePendingIfNeeded();
+    if (recon.skipped) return { synced: false, state: this.omsState };
+
+    if (recon.ok && recon.state === OMS_STATES.OPEN && this.activePosition) {
+      this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.exitArbiter.resetEpochTracking();
+      if (recon.reconciledPendingEntry) {
+        this._dispatchNotiNonBlocking(
+          this._formatEntryFillMessage(this.activePosition, { isReconciled: true })
+        );
+      }
+      return { synced: true, state: OMS_STATES.OPEN, position: this.activePosition };
+    }
+
+    if (recon.ok && recon.state === OMS_STATES.FLAT) {
+      this.profitGuard = null;
+      this.exitArbiter.resetEpochTracking();
+      if (recon.reconciledCloseTrade) {
+        const summary = this.oms.fillLedger.getSummary();
+        this._dispatchNotiNonBlocking(
+          this._formatFullCloseMessage(recon.reconciledCloseTrade, { reasonCode: 'RECONCILED_CLOSE' }, summary, { isReconciled: true })
+        );
+      }
+      return { synced: true, state: OMS_STATES.FLAT };
+    }
+
+    return { synced: false, state: this.omsState, reasonCode: recon.reasonCode };
   }
 
   /**
@@ -251,6 +494,24 @@ class AutonomousDayManager {
 
     const hardStop = Number(orderPlan.hardStop ?? orderPlan.slPrice);
     const softStop = Number.isFinite(orderPlan.softStop) ? Number(orderPlan.softStop) : hardStop;
+    const entryNum = Number(orderPlan.entryPrice);
+    const isLongSide = String(orderPlan.side || '').toUpperCase() === 'LONG';
+    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const tp1Val = Number.isFinite(orderPlan.tp1)
+      ? Number(orderPlan.tp1)
+      : (Number.isFinite(entryNum) ? Number((isLongSide ? entryNum + tp1Pts : entryNum - tp1Pts).toFixed(1)) : null);
+    const tp2Val = Number.isFinite(orderPlan.tp2)
+      ? Number(orderPlan.tp2)
+      : (Number.isFinite(entryNum) ? Number((isLongSide ? entryNum + tp2Pts : entryNum - tp2Pts).toFixed(1)) : null);
+    const rawTp3 = Number.isFinite(orderPlan.tp3) ? Number(orderPlan.tp3) : null;
+    const tp3Val = Number.isFinite(rawTp3) && Number.isFinite(tp2Val)
+      ? ((isLongSide ? rawTp3 > tp2Val : rawTp3 < tp2Val) ? rawTp3 : null)
+      : rawTp3;
+    const qtyToOpen = orderPlan.quantity ?? this.defaultContracts;
+    const defaultTpTargetStr = Number.isFinite(tp1Val) && Number.isFinite(tp2Val)
+      ? `TP1 ${tp1Val.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${tp2Val.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(tp3Val) ? tp3Val.toFixed(1) : 'Đảo chiều'} (20%)`
+      : null;
     const dataQuality = execContext.dataQuality || {
       state: 'FRESH_ESTIMATED',
       isTradable: true,
@@ -261,18 +522,19 @@ class AutonomousDayManager {
       contractId: resolvedSymbol,
       chartCode,
       side: orderPlan.side,
-      quantity: orderPlan.quantity ?? 1,
+      quantity: qtyToOpen,
       orderType: orderPlan.orderType || 'MTL',
       limitPrice: orderPlan.limitPrice ?? null,
-      entryPrice: Number(orderPlan.entryPrice),
-      signalPrice: Number.isFinite(orderPlan.signalPrice) ? orderPlan.signalPrice : Number(orderPlan.entryPrice),
+      entryPrice: entryNum,
+      signalPrice: Number.isFinite(orderPlan.signalPrice) ? orderPlan.signalPrice : entryNum,
       worstExecutableEntry: orderPlan.worstExecutableEntry,
       hardStop,
       softStop,
       entryBand: orderPlan.entryBand || null,
-      tp1: orderPlan.tp1 ?? null,
-      tp2: orderPlan.tp2 ?? null,
-      tpTarget: orderPlan.tpTarget || null,
+      tp1: tp1Val,
+      tp2: tp2Val,
+      tp3: tp3Val,
+      tpTarget: orderPlan.tpTarget || defaultTpTargetStr,
       decisionQuote: orderPlan.decisionQuote || null,
       setupId: orderPlan.setupId || null,
       reason: orderPlan.reason || 'V11 OMS Entry',
@@ -284,6 +546,7 @@ class AutonomousDayManager {
       dataQuality,
       requireDataQuality: execContext.requireDataQuality ?? true,
       isSessionTradable: execContext.isSessionTradable ?? true,
+      enforceReentryCooldown: Boolean(execContext.enforceReentryCooldown),
     });
 
     // 1. Rejected by RiskGate or Broker -> FLAT, NO paper fallback (O02, S10)
@@ -313,24 +576,14 @@ class AutonomousDayManager {
       return null;
     }
 
-    // 4. Confirmed fill -> OPEN! (BẮN NOTI KHỚP LỆNH MỞ)
+    // 4. Confirmed fill -> OPEN! (BẮN NOTI KHỚP LỆNH MỞ ĐẦY ĐỦ SL / TP1 / TP2 / TP3)
     const pos = this.activePosition;
     this.profitGuard = new ProfitLockGuard(pos);
     this._lastStatusReportAt = this.clock.now();
 
-    const riskPts = Math.abs(pos.avgEntryPrice - pos.hardStop).toFixed(1);
-    const sideBanner = pos.side === 'LONG' ? '🟢 <b>[FILLED] ĐÃ KHỚP MỞ LONG</b>' : '🔴 <b>[FILLED] ĐÃ KHỚP MỞ SHORT</b>';
-    const msg = `
-${sideBanner} [ENTRADE DEMO]
-━━━━━━━━━━━━━━━━━━━━━━
-📌 <b>Hợp đồng:</b> <code>${pos.contractId}</code> | <b>SL khớp:</b> <b>${pos.confirmedQty} HĐ</b>${res.partial ? ' <i>(Khớp một phần)</i>' : ''} | <b>Mã lệnh:</b> <code>${pos.brokerOrderId || res.orderIntentId}</code>
-🎯 <b>Giá khớp xác nhận:</b> <code>${pos.avgEntryPrice.toFixed(1)}</code> (Signal: <code>${pos.signalPrice.toFixed(1)}</code>)
-🛡️ <b>Hard Stop:</b> <code>${pos.hardStop.toFixed(1)}</code> (-${riskPts}đ) | <b>Soft Stop:</b> <code>${pos.softStop.toFixed(1)}</code>
-🎯 <b>Mục tiêu:</b> <code>${pos.tpTarget || 'Theo cấu trúc'}</code>
-💡 <b>Lý do:</b> ${pos.reason}
-`.trim();
-
-    this._dispatchNotiNonBlocking(msg);
+    this._dispatchNotiNonBlocking(
+      this._formatEntryFillMessage(pos, { partial: res.partial, orderRef: res.orderIntentId })
+    );
     return pos;
   }
 
@@ -339,7 +592,12 @@ ${sideBanner} [ENTRADE DEMO]
    * Dời SL khóa lãi & theo dõi vị thế chạy ngầm 100%, KHÔNG bắn Telegram gây spam!
    */
   async onPriceTick(currentPrice, tickMeta = {}) {
-    if (!this.activePosition) return { action: 'NO_POSITION' };
+    if (!this.activePosition) {
+      if ([OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.omsState)) {
+        await this.syncPendingStateWithBroker();
+      }
+      if (!this.activePosition) return { action: 'NO_POSITION' };
+    }
 
     if (tickMeta.isTradable === false || tickMeta.isFallback === true || tickMeta.isCached === true) {
       this.oms.journal.logEvent('DATA_GAP', {
@@ -350,12 +608,13 @@ ${sideBanner} [ENTRADE DEMO]
       return { action: 'HOLD', reasonCode: 'NON_TRADABLE_TICK_IGNORED' };
     }
 
+    const observedAt = tickMeta.observedAt ?? this.clock.now();
     const decision = this.exitArbiter.arbitrateTick({
       position: this.activePosition,
       price: currentPrice,
       bid: tickMeta.bid ?? null,
       ask: tickMeta.ask ?? null,
-      observedAt: tickMeta.observedAt ?? this.clock.now(),
+      observedAt,
       contractId: tickMeta.contractId ?? null,
       profitGuard: this.profitGuard,
       extraProposals: tickMeta.extraProposals || [],
@@ -372,10 +631,52 @@ ${sideBanner} [ENTRADE DEMO]
       return decision;
     }
 
-    if (decision.action === 'CLOSE' || decision.action === 'REDUCE') {
+    if (decision.action === 'REDUCE') {
       await this.closePosition(decision.triggerPrice, decision.reasonText || decision.reasonCode, {
         quantity: decision.closeQty,
         reasonCode: decision.reasonCode,
+        tpMilestone: decision.tpMilestone || null,
+        newHardStop: decision.newHardStop ?? null,
+        newSoftStop: decision.newSoftStop ?? null,
+        observedAt,
+      });
+
+      // Nếu giá nhảy gap qua cả TP1 (+3.0đ) lẫn TP2 (+6.5đ) cùng 1 nhịp -> đánh giá nối tiếp 1 lần để chốt luôn TP2 & nâng SL +4đ
+      if (decision.tpMilestone === 'TP1' && this.activePosition && !this.activePosition.tp2Hit) {
+        const pos = this.activePosition;
+        const isLong = pos.side === 'LONG';
+        const profitPts = isLong ? (currentPrice - pos.avgEntryPrice) : (pos.avgEntryPrice - currentPrice);
+        const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+        if (profitPts >= tp2Pts) {
+          const followUp = this.exitArbiter.arbitrateTick({
+            position: this.activePosition,
+            price: currentPrice,
+            bid: tickMeta.bid ?? null,
+            ask: tickMeta.ask ?? null,
+            observedAt,
+            contractId: tickMeta.contractId ?? null,
+            profitGuard: this.profitGuard,
+          });
+          if (followUp.action === 'REDUCE' || followUp.action === 'CLOSE') {
+            await this.closePosition(followUp.triggerPrice, followUp.reasonText || followUp.reasonCode, {
+              quantity: followUp.closeQty,
+              reasonCode: followUp.reasonCode,
+              tpMilestone: followUp.tpMilestone || null,
+              newHardStop: followUp.newHardStop ?? null,
+              newSoftStop: followUp.newSoftStop ?? null,
+              observedAt,
+            });
+          }
+        }
+      }
+      return decision;
+    }
+
+    if (decision.action === 'CLOSE') {
+      await this.closePosition(decision.triggerPrice, decision.reasonText || decision.reasonCode, {
+        quantity: decision.closeQty,
+        reasonCode: decision.reasonCode,
+        observedAt,
       });
       return decision;
     }
@@ -469,6 +770,9 @@ ${sideBanner} [ENTRADE DEMO]
 
     // Rejected or unknown -> exposure remains OPEN / RECONCILING, ZERO PnL booked, log silently in background (O07)
     if (!res.closed && !res.partial) {
+      if (this.activePosition) {
+        this.exitArbiter.clearClosedEpoch(this.activePosition);
+      }
       this._dispatchBackgroundLog(
         `🚨 [CẢNH BÁO ĐÓNG LỆNH CHƯA KHỚP] State: ${res.state} | Lý do: ${res.reasonCode}${res.error ? ` (${res.error})` : ''}. Giữ nguyên vị thế thực tế & khóa mở lệnh mới!`
       );
@@ -482,14 +786,31 @@ ${sideBanner} [ENTRADE DEMO]
     }
 
     if (res.partial) {
+      const obsTs = closeMeta.observedAt ?? this.clock.now();
+      if (closeMeta.tpMilestone && this.activePosition) {
+        this.oms.positionStore.markTpMilestone({
+          milestone: closeMeta.tpMilestone,
+          closedQty: res.closedQty,
+          observedAt: obsTs,
+        });
+      }
+      if (Number.isFinite(closeMeta.newHardStop) && this.activePosition) {
+        this.oms.positionStore.updateStop({
+          newHardStop: closeMeta.newHardStop,
+          newSoftStop: closeMeta.newSoftStop ?? closeMeta.newHardStop,
+          reason: reason || closeMeta.reasonCode || 'TP_PARTIAL_MOVE_SL',
+          observedAt: obsTs,
+        });
+      }
       this._dispatchNotiNonBlocking(
-        `⚠️ <b>[ĐÓNG MỘT PHẦN]</b> Đã khớp đóng ${res.closedQty} HĐ @ <code>${res.fillPrice.toFixed(1)}</code> | Còn giữ: <b>${res.residualQty} HĐ</b>.`
+        this._formatPartialCloseMessage(trade, res, closeMeta, this.activePosition, summary)
       );
       return trade;
     }
 
-    // Full close confirmed (BẮN NOTI KHỚP ĐÓNG LỆNH + kích hoạt L1 Trade-by-Trade Learning bất đồng bộ, L40)
+    // Full close confirmed -> Đưa trạng thái về FLAT trống lệnh để tiếp tục theo dõi vào lệnh mới!
     this.profitGuard = null;
+    this.exitArbiter.resetEpochTracking();
     if (this.learningBridge && typeof this.learningBridge.onConfirmedTradeClosedAsync === 'function') {
       this.learningBridge.onConfirmedTradeClosedAsync(trade, {
         namespace: this.executionMode === 'SHADOW' ? 'SHADOW' : 'DEMO',
@@ -500,20 +821,9 @@ ${sideBanner} [ENTRADE DEMO]
       });
     }
 
-    const isWin = trade.netMoney > 0;
-    const resultIcon = isWin ? '🎉 <b>[CLOSE FILLED] CHỐT LÃI</b>' : '🛑 <b>[CLOSE FILLED] CẮT LỖ</b>';
-    const msg = `
-${resultIcon} [ENTRADE DEMO]
-━━━━━━━━━━━━━━━━━━━━━━
-📌 <b>Hợp đồng:</b> <code>${trade.contractId}</code> | <b>Chiều đóng:</b> ${trade.side} (${trade.quantity} HĐ)
-📍 <b>Giá khớp vào:</b> <code>${trade.entry.toFixed(1)}</code> ➔ <b>Giá khớp đóng:</b> <code>${trade.exit.toFixed(1)}</code>
-📊 <b>Gross:</b> <b>${trade.grossPoints >= 0 ? '+' : ''}${trade.grossPoints.toFixed(2)}đ</b> | Phí/thuế${trade.feeProvisional ? ' (tạm tính)' : ''}: <b>-${trade.feeMoney.toLocaleString('vi-VN')} đ</b>
-💰 <b>LÃI/LỖ RÒNG XÁC NHẬN:</b> <code>${trade.netPoints >= 0 ? '+' : ''}${trade.netPoints.toFixed(2)}đ</code> (<b>${trade.netMoney >= 0 ? '+' : ''}${trade.netMoney.toLocaleString('vi-VN')} đ</b>)
-📝 <b>Lý do:</b> ${trade.reason}
-📈 <b>Lũy kế ngày:</b> ${summary.totalTrades} lệnh (${summary.winTrades}W/${summary.lossTrades}L) | Ròng: <b>${summary.dailyRealizedNetVnd >= 0 ? '+' : ''}${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>
-`.trim();
-
-    this._dispatchNotiNonBlocking(msg);
+    this._dispatchNotiNonBlocking(
+      this._formatFullCloseMessage(trade, closeMeta, summary)
+    );
     return trade;
   }
 

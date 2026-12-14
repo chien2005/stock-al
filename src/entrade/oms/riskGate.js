@@ -190,19 +190,39 @@ class RiskGate {
       });
     }
 
-    const pctDailyLossLimit = Math.round(equityVnd * (this.rules.maxDailyLossPct || 0.02));
-    const absDailyLossLimit = Number.isFinite(this.rules.maxDailyLossVnd) ? this.rules.maxDailyLossVnd : Infinity;
+    const hasPctDailyLimit = Number.isFinite(this.rules.maxDailyLossPct) && this.rules.maxDailyLossPct > 0;
+    const hasAbsDailyLimit = Number.isFinite(this.rules.maxDailyLossVnd) && this.rules.maxDailyLossVnd > 0;
+    const pctDailyLossLimit = hasPctDailyLimit ? Math.round(equityVnd * this.rules.maxDailyLossPct) : Infinity;
+    const absDailyLossLimit = hasAbsDailyLimit ? this.rules.maxDailyLossVnd : Infinity;
     const dailyLossLimitVnd = Math.min(pctDailyLossLimit, absDailyLossLimit);
 
     const dailyRealizedNetVnd = Number(context.dailyRealizedNetVnd || 0);
     const realizedLossSoFarVnd = dailyRealizedNetVnd < 0 ? Math.abs(dailyRealizedNetVnd) : 0;
 
-    if (realizedLossSoFarVnd >= dailyLossLimitVnd || (realizedLossSoFarVnd + riskVnd > dailyLossLimitVnd)) {
+    if (
+      Number.isFinite(dailyLossLimitVnd) &&
+      (realizedLossSoFarVnd >= dailyLossLimitVnd || (realizedLossSoFarVnd + riskVnd > dailyLossLimitVnd))
+    ) {
       reasons.push(`DAILY_LOSS_${realizedLossSoFarVnd}_PLUS_RISK_${riskVnd}_EXCEEDS_${dailyLossLimitVnd}`);
       return this._reject('DAILY_LOSS_BUDGET_EXHAUSTED', reasons, intent, {
         realizedLossSoFarVnd,
         riskVnd,
         dailyLossLimitVnd,
+      });
+    }
+
+    // 12b. Anti-churn cooldown discipline (không giới hạn số lệnh, nhưng tránh quay lệnh vô kỷ luật ngay sau khi đóng)
+    const cooldownMs = Number.isFinite(this.rules.minReentryCooldownMs) ? this.rules.minReentryCooldownMs : 0;
+    if (
+      context.enforceReentryCooldown === true &&
+      cooldownMs > 0 &&
+      Number.isFinite(context.lastFullCloseTs) &&
+      (now - context.lastFullCloseTs) < cooldownMs
+    ) {
+      const waitSec = Math.ceil((cooldownMs - (now - context.lastFullCloseTs)) / 1000);
+      return this._reject('REENTRY_COOLDOWN_ACTIVE', [`WAIT_${waitSec}S_ANTI_CHURN`], intent, {
+        waitSec,
+        cooldownMs,
       });
     }
 

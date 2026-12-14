@@ -132,12 +132,19 @@ class PositionStore {
     chartCode = 'VN30F1M',
     side,
     confirmedQty,
+    initialQty = null,
     avgEntryPrice,
     hardStop,
     softStop = null,
     tp1 = null,
     tp2 = null,
+    tp3 = null,
     tpTarget = null,
+    tp1Hit = false,
+    tp2Hit = false,
+    tp1ClosedQty = 0,
+    tp2ClosedQty = 0,
+    isOvernightRestored = false,
     fillTs = null,
     signalPrice = null,
     decisionQuote = null,
@@ -175,6 +182,12 @@ class PositionStore {
       this.epoch += 1;
     }
 
+    const effectiveInitialQty = Number.isInteger(initialQty) && initialQty >= confirmedQty
+      ? initialQty
+      : confirmedQty;
+    const isLongSide = normalizedSide === 'LONG';
+    const isStopAlreadyLocked = isLongSide ? hardStop >= avgEntryPrice : hardStop <= avgEntryPrice;
+
     this.position = {
       positionId: positionId || `POS_${this.epoch}_${effectiveFillTs}`,
       epoch: this.epoch,
@@ -183,6 +196,7 @@ class PositionStore {
       symbol: contractId,
       chartCode,
       side: normalizedSide,
+      initialQty: effectiveInitialQty,
       confirmedQty,
       quantity: confirmedQty,
       avgEntryPrice,
@@ -194,10 +208,16 @@ class PositionStore {
       currentSL: hardStop,
       stopVersion: 1,
       stopEffectiveFromTs: effectiveFillTs,
-      isLocked: false,
+      isLocked: isStopAlreadyLocked,
       tp1,
       tp2,
+      tp3,
       tpTarget,
+      tp1Hit: Boolean(tp1Hit),
+      tp2Hit: Boolean(tp2Hit),
+      tp1ClosedQty: Number.isInteger(tp1ClosedQty) ? tp1ClosedQty : 0,
+      tp2ClosedQty: Number.isInteger(tp2ClosedQty) ? tp2ClosedQty : 0,
+      isOvernightRestored: Boolean(isOvernightRestored),
       firstFillTs: this.position?.firstFillTs || effectiveFillTs,
       fillTs: effectiveFillTs,
       signalPrice: Number.isFinite(signalPrice) ? signalPrice : avgEntryPrice,
@@ -324,8 +344,8 @@ class PositionStore {
           this.position.softStop = this.position.hardStop;
         }
         this.position.isLocked = isLong
-          ? this.position.hardStop > this.position.avgEntryPrice
-          : this.position.hardStop < this.position.avgEntryPrice;
+          ? this.position.hardStop >= this.position.avgEntryPrice
+          : this.position.hardStop <= this.position.avgEntryPrice;
         this.position.stopVersion += 1;
         this.position.stopEffectiveFromTs = ts;
         changed = true;
@@ -370,6 +390,45 @@ class PositionStore {
       stopVersion: this.position.stopVersion,
       hardStop: this.position.hardStop,
       softStop: this.position.softStop,
+    };
+  }
+
+  /**
+   * Marks TP1 / TP2 partial take-profit milestone on open position and persists to disk.
+   */
+  markTpMilestone({ milestone, closedQty = 0, observedAt = null } = {}) {
+    if (!this.position || ![OMS_STATES.OPEN, OMS_STATES.EXIT_PENDING].includes(this.state)) {
+      return { updated: false, reasonCode: 'NO_OPEN_POSITION' };
+    }
+    const ts = Number.isFinite(observedAt) ? observedAt : this.clock.now();
+    const key = String(milestone || '').toUpperCase();
+    if (key === 'TP1') {
+      this.position.tp1Hit = true;
+      if (Number.isInteger(closedQty) && closedQty > 0) {
+        this.position.tp1ClosedQty = (this.position.tp1ClosedQty || 0) + closedQty;
+      }
+    } else if (key === 'TP2') {
+      this.position.tp1Hit = true;
+      this.position.tp2Hit = true;
+      if (Number.isInteger(closedQty) && closedQty > 0) {
+        this.position.tp2ClosedQty = (this.position.tp2ClosedQty || 0) + closedQty;
+      }
+    } else {
+      return { updated: false, reasonCode: 'UNKNOWN_TP_MILESTONE' };
+    }
+
+    this.journal?.logEvent('TP_MILESTONE', {
+      positionId: this.position.positionId,
+      milestone: key,
+      closedQty,
+      remainingQty: this.position.confirmedQty,
+      hardStop: this.position.hardStop,
+    }, ts);
+    this._persistToDisk();
+    return {
+      updated: true,
+      milestone: key,
+      remainingQty: this.position.confirmedQty,
     };
   }
 

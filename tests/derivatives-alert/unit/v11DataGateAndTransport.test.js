@@ -42,6 +42,7 @@ test('D01: cached 1M snapshot with fresh receiveTs is DEGRADED/non-tradable — 
   const mgr = new AutonomousDayManager({
     executionMode: 'DEMO',
     adapter,
+    defaultContracts: 1,
     initialEquity: 100000000,
     clock: { now: () => now },
   });
@@ -169,6 +170,7 @@ test('D06 & D09: contract rollover retains old pinned contract on open position;
   const mgr = new AutonomousDayManager({
     executionMode: 'DEMO',
     adapter,
+    defaultContracts: 1,
     initialEquity: 100000000,
     clock: { now: () => now },
   });

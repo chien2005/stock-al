@@ -25,6 +25,7 @@ class FillLedger {
     this.dailyRealizedNetVnd = 0;
     this.peakNetVnd = 0;
     this.maxDrawdownVnd = 0;
+    this.lastFullCloseTs = null;
   }
 
   hasFill(fillId) {
@@ -282,6 +283,7 @@ class FillLedger {
 
     this.journal?.logEvent('FILL', exitFillRecord, ts);
     if (residualQty === 0) {
+      this.lastFullCloseTs = ts;
       this.journal?.logEvent('POSITION_CLOSED', tradeRecord, ts);
     }
 
@@ -334,6 +336,22 @@ class FillLedger {
     this.dailyRealizedNetVnd = 0;
     this.peakNetVnd = 0;
     this.maxDrawdownVnd = 0;
+    this.lastFullCloseTs = null;
+  }
+
+  /**
+   * Morning rollover when carrying an overnight position:
+   * resets previous day's closed PnL/trade counters while keeping open FIFO entryLots intact.
+   */
+  resetDailyStatsPreserveOpenLots() {
+    this.closedTrades = [];
+    this.consecutiveLosses = 0;
+    this.dailyRealizedGrossVnd = 0;
+    this.dailyRealizedFeeVnd = 0;
+    this.dailyRealizedNetVnd = 0;
+    this.peakNetVnd = 0;
+    this.maxDrawdownVnd = 0;
+    this.lastFullCloseTs = null;
   }
 
   getSummary() {

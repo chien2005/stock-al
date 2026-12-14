@@ -10,7 +10,17 @@ const entradeConfig = require('../entradeConfig');
 const { OMS_STATES } = require('./positionStore');
 
 class BrokerReconciler {
-  constructor({ adapter, positionStore, fillLedger, riskGate = null, journal = null, clock = null, emergencyDefaultStopPts = 5.8 }) {
+  constructor({
+    adapter,
+    positionStore,
+    fillLedger,
+    riskGate = null,
+    journal = null,
+    clock = null,
+    emergencyDefaultStopPts = entradeConfig.riskRules.maxInitialSL || 5.8,
+    verifyPollAttempts = 3,
+    verifyPollIntervalMs = 250,
+  }) {
     this.adapter = adapter;
     this.positionStore = positionStore;
     this.fillLedger = fillLedger;
@@ -18,6 +28,8 @@ class BrokerReconciler {
     this.journal = journal;
     this.clock = clock || { now: () => Date.now() };
     this.emergencyDefaultStopPts = emergencyDefaultStopPts;
+    this.verifyPollAttempts = Math.max(1, Number(verifyPollAttempts) || 3);
+    this.verifyPollIntervalMs = Math.max(0, Number(verifyPollIntervalMs) || 0);
   }
 
   /**
@@ -84,6 +96,54 @@ class BrokerReconciler {
         };
       }
 
+      // If EXIT_PENDING and broker confirms 0 open deals -> exit order filled asynchronously!
+      if (priorState === OMS_STATES.EXIT_PENDING && priorPosition) {
+        const closeSide = priorPosition.side === 'LONG' ? 'SHORT' : 'LONG';
+        const filledCloseOrders = (ordersRes.orders || []).filter(
+          o => o.symbol === priorPosition.contractId && o.side === closeSide && o.matchedQty > 0 && o.matchedPrice > 0
+        );
+        const matchedClose = filledCloseOrders.length > 0 ? filledCloseOrders[filledCloseOrders.length - 1] : null;
+        const fillPrice = matchedClose?.matchedPrice || priorPending?.triggerPrice || priorPosition.lastPrice || priorPosition.avgEntryPrice;
+        const openLedgerQty = this.fillLedger.getOpenQuantity(priorPosition.contractId);
+        let trade = null;
+        if (openLedgerQty > 0 && Number.isFinite(fillPrice) && fillPrice > 0) {
+          const ledgerRes = this.fillLedger.recordExitFill({
+            fillId: `RECON_EXIT_${matchedClose?.orderId || priorPending?.orderIntentId || now}_${openLedgerQty}`,
+            orderId: matchedClose?.orderId || null,
+            orderIntentId: priorPending?.orderIntentId || null,
+            positionId: priorPosition.positionId,
+            contractId: priorPosition.contractId,
+            closeSide,
+            matchedQty: openLedgerQty,
+            fillPrice,
+            fillTs: matchedClose?.fillTs || now,
+            exitTriggerPrice: priorPending?.triggerPrice || fillPrice,
+            actualFeeVnd: matchedClose?.actualFeeVnd ?? null,
+            actualTaxVnd: matchedClose?.actualTaxVnd ?? null,
+            reason: priorPending?.reason || 'RECONCILED_PENDING_EXIT_FILLED',
+            mfe: priorPosition.mfe,
+            mae: priorPosition.mae,
+          });
+          trade = ledgerRes?.trade || null;
+        }
+        this.positionStore.confirmFlat('RECONCILED_PENDING_EXIT_FILLED', {
+          positionId: priorPosition.positionId,
+          fillPrice,
+        });
+        this.journal?.logEvent('RECONCILE', {
+          outcome: 'RECONCILED_EXIT_CONFIRMED_FLAT',
+          fillPrice,
+          equity: balanceRes.totalCash,
+        }, now);
+        return {
+          ok: true,
+          state: OMS_STATES.FLAT,
+          reasonCode: 'RECONCILED_EXIT_CONFIRMED_FLAT',
+          reconciledCloseTrade: trade,
+          balance: balanceRes,
+        };
+      }
+
       // If local state believed we had an OPEN position and no exit was requested -> manual close mismatch!
       if (!options.isStartup && priorState === OMS_STATES.OPEN && priorPosition) {
         const reasonCode = 'MANUAL_CLOSE_OR_EXTERNAL_FLAT_MISMATCH';
@@ -137,12 +197,47 @@ class BrokerReconciler {
       }
     }
 
-    // Restore / confirm open position (O09: restart with open broker exposure!)
-    const restoredStop = priorPosition && priorPosition.contractId === deal.symbol && priorPosition.side === deal.side
+    // Restore / confirm open position (O09: restart / 08:59 overnight check / ENTRY_PENDING fill confirmation!)
+    const matchesPriorPos = Boolean(
+      priorPosition && priorPosition.contractId === deal.symbol && priorPosition.side === deal.side
+    );
+    const matchesPendingEntry = Boolean(
+      priorPending &&
+      priorPending.action === 'ENTRY' &&
+      priorPending.contractId === deal.symbol &&
+      priorPending.side === deal.side
+    );
+
+    const isLongDeal = deal.side === 'LONG';
+    const defaultStop = Number((isLongDeal
+      ? deal.avgEntryPrice - this.emergencyDefaultStopPts
+      : deal.avgEntryPrice + this.emergencyDefaultStopPts).toFixed(1));
+    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const defaultTp1 = Number((isLongDeal ? deal.avgEntryPrice + tp1Pts : deal.avgEntryPrice - tp1Pts).toFixed(1));
+    const defaultTp2 = Number((isLongDeal ? deal.avgEntryPrice + tp2Pts : deal.avgEntryPrice - tp2Pts).toFixed(1));
+
+    const restoredStop = matchesPriorPos && Number.isFinite(priorPosition.hardStop)
       ? priorPosition.hardStop
-      : Number((deal.side === 'LONG'
-        ? deal.avgEntryPrice - this.emergencyDefaultStopPts
-        : deal.avgEntryPrice + this.emergencyDefaultStopPts).toFixed(1));
+      : (matchesPendingEntry && Number.isFinite(priorPending.hardStop) ? priorPending.hardStop : defaultStop);
+    const restoredSoftStop = matchesPriorPos && Number.isFinite(priorPosition.softStop)
+      ? priorPosition.softStop
+      : (matchesPendingEntry && Number.isFinite(priorPending.softStop) ? priorPending.softStop : restoredStop);
+    const restoredTp1 = matchesPriorPos && Number.isFinite(priorPosition.tp1)
+      ? priorPosition.tp1
+      : (matchesPendingEntry && Number.isFinite(priorPending.tp1) ? priorPending.tp1 : defaultTp1);
+    const restoredTp2 = matchesPriorPos && Number.isFinite(priorPosition.tp2)
+      ? priorPosition.tp2
+      : (matchesPendingEntry && Number.isFinite(priorPending.tp2) ? priorPending.tp2 : defaultTp2);
+    const restoredTp3 = matchesPriorPos && Number.isFinite(priorPosition.tp3)
+      ? priorPosition.tp3
+      : (matchesPendingEntry && Number.isFinite(priorPending.tp3) ? priorPending.tp3 : null);
+    const restoredTpTarget = matchesPriorPos
+      ? priorPosition.tpTarget
+      : (matchesPendingEntry ? priorPending.tpTarget : `TP1 ${restoredTp1} (+${tp1Pts}đ) / TP2 ${restoredTp2} (+${tp2Pts}đ) / TP3 ${restoredTp3 ?? 'Đảo chiều'}`);
+    const restoredInitialQty = matchesPriorPos && Number.isInteger(priorPosition.initialQty)
+      ? Math.max(priorPosition.initialQty, deal.openQty)
+      : Math.max(deal.initialQty || deal.openQty, deal.openQty);
 
     this.fillLedger.seedOpenExposureFromReconcile({
       contractId: deal.symbol,
@@ -154,33 +249,46 @@ class BrokerReconciler {
     });
 
     this.positionStore.confirmOpenPosition({
-      positionId: priorPosition?.positionId || null,
+      positionId: matchesPriorPos ? priorPosition.positionId : null,
       contractId: deal.symbol,
       side: deal.side,
       confirmedQty: deal.openQty,
+      initialQty: restoredInitialQty,
       avgEntryPrice: deal.avgEntryPrice,
       hardStop: restoredStop,
-      softStop: priorPosition?.softStop || restoredStop,
-      tp1: priorPosition?.tp1 || null,
-      tp2: priorPosition?.tp2 || null,
-      tpTarget: priorPosition?.tpTarget || null,
-      fillTs: priorPosition?.firstFillTs || now,
-      reason: priorPosition?.reason || 'RESTORED_FROM_BROKER_RECONCILE',
+      softStop: restoredSoftStop,
+      tp1: restoredTp1,
+      tp2: restoredTp2,
+      tp3: restoredTp3,
+      tpTarget: restoredTpTarget,
+      tp1Hit: matchesPriorPos ? Boolean(priorPosition.tp1Hit) : false,
+      tp2Hit: matchesPriorPos ? Boolean(priorPosition.tp2Hit) : false,
+      tp1ClosedQty: matchesPriorPos ? (priorPosition.tp1ClosedQty || 0) : 0,
+      tp2ClosedQty: matchesPriorPos ? (priorPosition.tp2ClosedQty || 0) : 0,
+      isOvernightRestored: Boolean(options.isStartup),
+      fillTs: matchesPriorPos ? priorPosition.firstFillTs : now,
+      signalPrice: matchesPendingEntry ? priorPending.signalPrice : deal.avgEntryPrice,
+      reason: matchesPriorPos
+        ? priorPosition.reason
+        : (matchesPendingEntry ? priorPending.reason : (options.isStartup ? 'OVERNIGHT_POSITION_RESTORED' : 'RESTORED_FROM_BROKER_RECONCILE')),
     });
 
     this.journal?.logEvent('RECONCILE', {
-      outcome: 'RESTORED_OPEN_EXPOSURE',
+      outcome: matchesPendingEntry ? 'RECONCILED_PENDING_ENTRY_FILLED' : 'RESTORED_OPEN_EXPOSURE',
       contractId: deal.symbol,
       side: deal.side,
       confirmedQty: deal.openQty,
+      initialQty: restoredInitialQty,
       avgEntryPrice: deal.avgEntryPrice,
       hardStop: restoredStop,
+      isOvernightRestored: Boolean(options.isStartup),
     }, now);
 
     return {
       ok: true,
       state: OMS_STATES.OPEN,
-      reasonCode: 'RESTORED_OPEN_EXPOSURE',
+      reasonCode: matchesPendingEntry ? 'RECONCILED_PENDING_ENTRY_FILLED' : 'RESTORED_OPEN_EXPOSURE',
+      reconciledPendingEntry: matchesPendingEntry,
       balance: balanceRes,
       deal,
     };
@@ -188,8 +296,16 @@ class BrokerReconciler {
 
   /**
    * Resolves a specific submitted order by querying broker orders & deals (ACK -> FILL / PARTIAL / REJECT).
+   * Polls briefly when broker returns PENDING (Entrade Papertrade MTL matching takes ~150-600ms).
    */
-  async VerifyOrderOutcome({ orderId = null, contractId, side, expectedQty, immediateSnapshot = null }) {
+  async VerifyOrderOutcome({
+    orderId = null,
+    contractId,
+    side,
+    expectedQty,
+    immediateSnapshot = null,
+    isEntry = false,
+  }) {
     // 1. If immediate ACK snapshot already contains full verified fill
     if (
       immediateSnapshot &&
@@ -209,95 +325,133 @@ class BrokerReconciler {
       };
     }
 
-    // 2. Otherwise query broker orders list (ACK != FILL, O01!)
-    const ordersRes = await this.adapter.fetchOrders();
-    if (!ordersRes.success) {
-      return {
-        resolution: 'UNKNOWN',
-        reasonCode: ordersRes.code || 'ORDERS_QUERY_FAILED',
-      };
-    }
+    let lastPendingResult = null;
+    for (let attempt = 1; attempt <= this.verifyPollAttempts; attempt++) {
+      if (attempt > 1 && this.verifyPollIntervalMs > 0) {
+        await new Promise(resolve => setTimeout(resolve, this.verifyPollIntervalMs));
+      }
 
-    const candidates = (ordersRes.orders || []).filter(o => {
-      if (orderId && o.orderId) return String(o.orderId) === String(orderId);
-      return o.symbol === contractId && o.side === side;
-    });
+      const ordersRes = await this.adapter.fetchOrders();
+      if (!ordersRes.success) {
+        return {
+          resolution: 'UNKNOWN',
+          reasonCode: ordersRes.code || 'ORDERS_QUERY_FAILED',
+        };
+      }
 
-    if (candidates.length === 0) {
-      if (
-        immediateSnapshot &&
-        immediateSnapshot.status === 'PARTIAL' &&
-        immediateSnapshot.matchedQty > 0 &&
-        immediateSnapshot.matchedPrice > 0
-      ) {
+      const candidates = (ordersRes.orders || []).filter(o => {
+        if (orderId && o.orderId) return String(o.orderId) === String(orderId);
+        return o.symbol === contractId && o.side === side;
+      });
+
+      if (candidates.length === 0) {
+        if (
+          immediateSnapshot &&
+          immediateSnapshot.status === 'PARTIAL' &&
+          immediateSnapshot.matchedQty > 0 &&
+          immediateSnapshot.matchedPrice > 0
+        ) {
+          return {
+            resolution: 'PARTIAL',
+            orderId: immediateSnapshot.orderId || orderId,
+            matchedQty: immediateSnapshot.matchedQty,
+            remainingQty: immediateSnapshot.remainingQty,
+            fillPrice: immediateSnapshot.matchedPrice,
+            fillTs: immediateSnapshot.fillTs || this.clock.now(),
+            actualFeeVnd: immediateSnapshot.actualFeeVnd,
+            actualTaxVnd: immediateSnapshot.actualTaxVnd,
+          };
+        }
+
+        // On Entrade Papertrade, a freshly matched MTL entry may immediately appear in deals while absent from active orders
+        if (isEntry && typeof this.adapter.fetchDeals === 'function') {
+          const dealsRes = await this.adapter.fetchDeals();
+          if (dealsRes?.success) {
+            const matchedDeal = (dealsRes.deals || []).find(
+              d => d.status === 'OPEN' && d.symbol === contractId && d.side === side && d.openQty > 0 && d.avgEntryPrice > 0
+            );
+            if (matchedDeal) {
+              const filledQty = Math.min(expectedQty, matchedDeal.openQty);
+              const isFull = filledQty >= expectedQty;
+              return {
+                resolution: isFull ? 'FILLED' : 'PARTIAL',
+                orderId: immediateSnapshot?.orderId || orderId || matchedDeal.dealId,
+                matchedQty: filledQty,
+                remainingQty: Math.max(0, expectedQty - filledQty),
+                fillPrice: matchedDeal.avgEntryPrice,
+                fillTs: matchedDeal.createdTs || this.clock.now(),
+                actualFeeVnd: null,
+                actualTaxVnd: null,
+              };
+            }
+          }
+        }
+
+        if (immediateSnapshot && immediateSnapshot.orderId) {
+          lastPendingResult = {
+            resolution: 'PENDING',
+            orderId: immediateSnapshot.orderId,
+            matchedQty: 0,
+            remainingQty: expectedQty,
+          };
+          continue;
+        }
+        return {
+          resolution: 'UNKNOWN',
+          reasonCode: 'ORDER_NOT_FOUND_ON_BROKER',
+        };
+      }
+
+      const matchedOrder = candidates[candidates.length - 1];
+      if (matchedOrder.status === 'FILLED' && matchedOrder.matchedPrice > 0) {
+        return {
+          resolution: 'FILLED',
+          orderId: matchedOrder.orderId,
+          matchedQty: matchedOrder.matchedQty,
+          remainingQty: 0,
+          fillPrice: matchedOrder.matchedPrice,
+          fillTs: matchedOrder.fillTs || this.clock.now(),
+          actualFeeVnd: matchedOrder.actualFeeVnd,
+          actualTaxVnd: matchedOrder.actualTaxVnd,
+        };
+      }
+
+      if (matchedOrder.status === 'PARTIAL' && matchedOrder.matchedQty > 0 && matchedOrder.matchedPrice > 0) {
         return {
           resolution: 'PARTIAL',
-          orderId: immediateSnapshot.orderId || orderId,
-          matchedQty: immediateSnapshot.matchedQty,
-          remainingQty: immediateSnapshot.remainingQty,
-          fillPrice: immediateSnapshot.matchedPrice,
-          fillTs: immediateSnapshot.fillTs || this.clock.now(),
-          actualFeeVnd: immediateSnapshot.actualFeeVnd,
-          actualTaxVnd: immediateSnapshot.actualTaxVnd,
+          orderId: matchedOrder.orderId,
+          matchedQty: matchedOrder.matchedQty,
+          remainingQty: matchedOrder.remainingQty,
+          fillPrice: matchedOrder.matchedPrice,
+          fillTs: matchedOrder.fillTs || this.clock.now(),
+          actualFeeVnd: matchedOrder.actualFeeVnd,
+          actualTaxVnd: matchedOrder.actualTaxVnd,
         };
       }
-      if (immediateSnapshot && immediateSnapshot.orderId) {
-        // Order was ACKed by HTTP, not yet visible in getOrders() -> still PENDING
+
+      if (matchedOrder.status === 'REJECTED' || matchedOrder.status === 'CANCELLED') {
         return {
-          resolution: 'PENDING',
-          orderId: immediateSnapshot.orderId,
+          resolution: 'REJECTED_OR_CANCELLED',
+          orderId: matchedOrder.orderId,
           matchedQty: 0,
-          remainingQty: expectedQty,
+          remainingQty: 0,
+          rawStatus: matchedOrder.rawStatus,
         };
       }
-      return {
-        resolution: 'UNKNOWN',
-        reasonCode: 'ORDER_NOT_FOUND_ON_BROKER',
-      };
-    }
 
-    const matchedOrder = candidates[candidates.length - 1];
-    if (matchedOrder.status === 'FILLED' && matchedOrder.matchedPrice > 0) {
-      return {
-        resolution: 'FILLED',
-        orderId: matchedOrder.orderId,
-        matchedQty: matchedOrder.matchedQty,
-        remainingQty: 0,
-        fillPrice: matchedOrder.matchedPrice,
-        fillTs: matchedOrder.fillTs || this.clock.now(),
-        actualFeeVnd: matchedOrder.actualFeeVnd,
-        actualTaxVnd: matchedOrder.actualTaxVnd,
-      };
-    }
-
-    if (matchedOrder.status === 'PARTIAL' && matchedOrder.matchedQty > 0 && matchedOrder.matchedPrice > 0) {
-      return {
-        resolution: 'PARTIAL',
-        orderId: matchedOrder.orderId,
-        matchedQty: matchedOrder.matchedQty,
-        remainingQty: matchedOrder.remainingQty,
-        fillPrice: matchedOrder.matchedPrice,
-        fillTs: matchedOrder.fillTs || this.clock.now(),
-        actualFeeVnd: matchedOrder.actualFeeVnd,
-        actualTaxVnd: matchedOrder.actualTaxVnd,
-      };
-    }
-
-    if (matchedOrder.status === 'REJECTED' || matchedOrder.status === 'CANCELLED') {
-      return {
-        resolution: 'REJECTED_OR_CANCELLED',
+      lastPendingResult = {
+        resolution: 'PENDING',
         orderId: matchedOrder.orderId,
         matchedQty: 0,
-        remainingQty: 0,
-        rawStatus: matchedOrder.rawStatus,
+        remainingQty: matchedOrder.remainingQty || expectedQty,
       };
     }
 
-    return {
+    return lastPendingResult || {
       resolution: 'PENDING',
-      orderId: matchedOrder.orderId,
+      orderId: immediateSnapshot?.orderId || orderId,
       matchedQty: 0,
-      remainingQty: matchedOrder.remainingQty || expectedQty,
+      remainingQty: expectedQty,
     };
   }
 }

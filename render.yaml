@@ -53,6 +53,10 @@ services:
         value: "true"
       - key: V11_EXIT
         value: "true"
+      - key: V11_DEFAULT_CONTRACTS
+        value: "5"
+      - key: V11_MAX_CONTRACTS
+        value: "5"
       - key: V112_ENVIRONMENT
         value: "true"
       - key: V112_BEHAVIOR

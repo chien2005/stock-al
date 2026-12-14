@@ -62,19 +62,26 @@ function normalizeBrokerDeal(raw = {}) {
   const dealId = String(raw.id ?? raw.dealId ?? '').trim() || null;
   const symbol = String(raw.symbol ?? raw.contractId ?? '').trim().toUpperCase() || null;
   const side = normalizeBrokerSide(raw.side);
-  const rawStatus = String(raw.status ?? 'OPEN').trim().toUpperCase();
+  const rawStatus = String(raw.status ?? raw.state ?? 'OPEN').trim().toUpperCase();
+  const rawState = String(raw.state ?? '').trim().toUpperCase();
   const openQty = Number(raw.openQuantity ?? raw.netQuantity ?? raw.quantity ?? 0) || 0;
+  const initialQty = Number(raw.initialQuantity ?? openQty) || openQty;
   const avgEntryPrice = Number(
-    raw.costPrice ?? raw.averageCostPrice ?? raw.avgPrice ?? raw.openPrice ?? raw.entryPrice ?? 0
+    raw.costPrice ?? raw.averageCostPrice ?? raw.positionCostPrice ?? raw.avgPrice ?? raw.openPrice ?? raw.entryPrice ?? 0
   ) || 0;
-  const isOpen = rawStatus !== 'CLOSED' && openQty > 0;
+  const isClosedFlag = raw.closed === true || rawStatus === 'CLOSED' || rawState === 'CLOSED';
+  const isOpen = !isClosedFlag && openQty > 0;
+  const createdRaw = raw.createdDate ?? raw.openTime ?? raw.createdAt;
+  const createdTs = typeof createdRaw === 'number' ? createdRaw : (createdRaw ? Date.parse(createdRaw) : NaN);
 
   return {
     dealId,
     symbol,
     side,
     openQty: isOpen ? openQty : 0,
+    initialQty: initialQty > 0 ? initialQty : (isOpen ? openQty : 0),
     avgEntryPrice: avgEntryPrice > 0 ? avgEntryPrice : null,
+    createdTs: Number.isFinite(createdTs) ? createdTs : null,
     status: isOpen ? 'OPEN' : 'CLOSED',
     raw,
   };

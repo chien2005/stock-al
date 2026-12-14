@@ -249,8 +249,9 @@ async function main() {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
-      const { getDayManager } = require('./derivatives/volumeScalper');
-      await getDayManager().startMorningRoutine();
+      const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
+      await getDayManager().startMorningRoutine({ force: true });
+      syncStateFromOms();
     } catch (err) {
       console.error('🌅 [Entrade Demo 08:59] Lỗi:', err.message);
     }
@@ -260,10 +261,11 @@ async function main() {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
-      const { getDayManager } = require('./derivatives/volumeScalper');
+      const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
       const dataFetcher = require('./derivatives/dataFetcher');
       const latest = await dataFetcher.fetchRealtimeFuturesPrice().catch(() => null);
       await getDayManager().endOfDayReport(latest?.price || null);
+      syncStateFromOms();
     } catch (err) {
       console.error('🏁 [Entrade Demo 14:28] Lỗi:', err.message);
     }
@@ -272,9 +274,12 @@ async function main() {
   cron.schedule('0 9 * * 1-5', () => {
     if (!isCurrentInstanceActive() || !isWeekday()) return;
     try {
+      const { syncStateFromOms } = require('./derivatives/volumeScalper');
       resetDerivativesState();
       resetIntradayState();
       startVolumeScalper();
+      // Giữ nguyên vị thế cầm qua đêm đã đối soát lúc 08:59 làm lệnh đầu ngày!
+      syncStateFromOms();
     } catch (err) { console.error('🔮 [Derivatives Reset] Lỗi:', err.message); }
   }, { scheduled: true, timezone: config.timezone });
 
