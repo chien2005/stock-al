@@ -839,10 +839,19 @@ async function runDailyGlobalSummaryReport() {
       console.warn('   ⚠️ Không lưu được macroContext bridge:', bridgeErr.message);
     }
     const msg = buildDailyGlobalSummaryMessage(indices, goldData, now, usBigTech);
-    await sendTelegramMessage(msg);
+    let sent = await sendTelegramMessage(msg);
+    if (!sent) {
+      console.warn('   ⚠️ Gửi Telegram 08:00 lần 1 thất bại, thử lại sau 5s...');
+      await new Promise(r => setTimeout(r, 5000));
+      sent = await sendTelegramMessage(msg);
+    }
+    if (!sent) {
+      throw new Error('Không thể gửi bản tin 08:00 lên Telegram sau 2 lần thử');
+    }
     console.log('   ✅ Đã gửi báo cáo TTCK quốc tế + Big Tech Mỹ + giá vàng');
   } catch (error) {
     console.error('   ❌ Lỗi báo cáo TTCK quốc tế + vàng:', error.message);
+    throw error;
   }
 }
 

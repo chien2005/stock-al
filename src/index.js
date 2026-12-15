@@ -102,7 +102,7 @@ async function main() {
 
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
-  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.0 & VN30F      ║
+  ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.1 & VN30F      ║
   ╠═══════════════════════════════════════════════════════════╣
   ║   🧠 Cơ sở AI Agent: DNA | Multi-Day Memory | T+5 Learn   ║
   ║   📊 Realtime: 3m Shock | 5m News | 15m Scan | 45s Guard  ║
@@ -408,7 +408,7 @@ async function main() {
         v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),
         uptimeSeconds: uptime,
-        universeSize: config.stockSymbols.length,
+        universeSize: SEED_INSTRUMENTS.length,
         lastSuccessCount: Object.keys(jobLastSuccess).length,
         lastErrorCount: Object.keys(jobLastError).length,
       }));
