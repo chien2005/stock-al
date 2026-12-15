@@ -1,4 +1,4 @@
-# V13 + V13.1 — IMPLEMENTATION REPORT (PHASE 0–5)
+# V13 + V13.1 — IMPLEMENTATION REPORT (PHASE 0–8 COMPLETE, SHADOW-ONLY)
 
 - **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
 - **Baseline Commit:** `13734cc` (`main`)
@@ -9,8 +9,11 @@
   - **Phase 3 (Dynamic Causal Zone Map, Predictive Liquidity Radar & Independent Trap Veto Engine):** `DONE`
   - **Phase 4 (Regime & Transition Engine R01–R16, Concept Drift Detector & First-Passage Price Path):** `DONE`
   - **Phase 5 + V13.1 (Multi-Playbook OR Decision Council, 4-Class Filter Separation, Dynamic Sizing, Position Thesis Monitor & Opportunity Funnel):** `DONE`
-  - **Phase 6–9 (Walk-Forward Backtest & Risk-Coverage Lab, Offline Counterfactual Learning & Champion/Challenger Gate, Live Shadow, Optional Pilot):** `NOT STARTED`
-  - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
+  - **Phase 6 (Purged Walk-Forward Validation, Blocked Bootstrap CI & Risk-Coverage Lab):** `DONE` (Engine verified on synthetic fixtures; live economic backtest `BLOCKED` pending prospective dataset)
+  - **Phase 7 (Causal Counterfactual Engine, Champion/Challenger Release Gate & Untrusted LLM Guard):** `DONE`
+  - **Phase 8 (Unified `V13ShadowOrchestrator` & Feed-Loss Protection):** `DONE` (default OFF via feature flags; Champion V11.2 untouched)
+  - **Phase 9 (Controlled Live Pilot):** `NOT STARTED` (requires 20+ prospective recorded sessions, out-of-sample walk-forward pass, and explicit owner approval)
+  - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording ready via `V13_RECORD_ONLY=true`)
 
 ---
 
@@ -51,12 +54,20 @@
 - `src/derivatives/decision/v13DecisionCouncil.js` — 4-Class Filter Separation (Global Hard Safety -> Playbook Eligibility -> Grouped Independent Soft Scoring -> Uncertainty/Optional Fallback), Multi-Playbook OR parallel candidate generator (`SWEEP_RECLAIM`, `FAILED_BREAKOUT`, `RANGE_REVERSION`, `TREND_PULLBACK`, `BREAKOUT_CONTINUATION`), `S/A/B/C/D/F` Net-EV grading (`TC90`, `TC93`), and conservative dynamic risk sizing `qty = floor(availableRiskBudget / stressedLossPerContract)` (`TC38`, `TC77`, `TC82–TC86`, `TC94`, `TC95`).
 - `src/derivatives/execution/positionThesisMonitor.js` — Continuous position thesis integrity monitor distinguishing structural thesis invalidation (`TC44` -> `PROPOSE_EARLY_EXIT`) and profitable momentum fade (`TC45` -> `PROPOSE_REDUCE` / `PROPOSE_TIGHTEN_STOP`) from normal adverse noise (`HOLD`, never widening stops).
 
+### Phase 6–8 Code Modules
+- `src/derivatives/backtest/walkForwardEngine.js` — Chronological purged/embargoed walk-forward splits, time-aware Blocked Bootstrap 95% CI, stressed slippage (`1.0x/1.5x/2.0x`) portfolio evaluator, and Risk-Coverage comparator across `STRICT / BALANCED / EXPLORATORY / FLAT`.
+- `src/derivatives/learning/counterfactualEngine.js` — 8-way outcome-vs-quality taxonomy separating `LUCKY_WINNER` (`TC55`), losing-streak defense (`TC56`), protected rare-regime memory (`TC58`), and causal counterfactual scoring of vetoed setups without hindsight promotion (`TC97`).
+- `src/derivatives/learning/championChallenger.js` — Independent Release Auditor enforcing `TC59/TC78` (untrusted LLM instruction stripping), `TC60` (shadow failure rejection), `TC61` (scope-limited regime approval), `TC64` (drawdown gate), `TC65` (forbids self-approval of higher risk limits), `TC79` (instant Champion rollback on Challenger crash), `TC91–TC92` (rejects starved WR90 & risk-degrading overtrading), and `TC100` (in-sample-only overfit rejection).
+- `src/derivatives/v13ShadowOrchestrator.js` — End-to-end shadow pipeline connecting Phases 1–7 with `TC76` (`FEED_LOSS_PROTECTIVE_MODE`) and `TC80` (guaranteed zero live broker calls).
+- `docs/v13/V13_BACKTEST_REPORT.md` — Honest dataset limitation & prospective collection status report.
+
 ### Automated Tests
 - `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups (`TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, `MicrostructureRecorder`).
 - `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups (`TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD guard, latency benchmark).
 - `tests/derivatives-alert/unit/v13Phase3RadarAndVeto.test.js` — 4 test groups (`TC01–TC06`, `TC14`, `TC23`, `TC33–TC34`, `TC63`, `TC69`).
 - `tests/derivatives-alert/unit/v13Phase4RegimeAndPath.test.js` — 3 test groups (`TC07–TC09`, `TC15`, `TC32`, `TC42`, `TC57`, First-Passage Brier/LogLoss calibration evaluator).
 - `tests/derivatives-alert/unit/v13Phase5CouncilAndFunnel.test.js` — 4 test groups (`TC38`, `TC44–TC45`, `TC77`, `TC81–TC90`, `TC93–TC96`).
+- `tests/derivatives-alert/unit/v13Phase6To8LearningAndShadow.test.js` — 4 test groups (`TC55–TC56`, `TC58–TC61`, `TC64–TC65`, `TC76`, `TC78–TC79`, `TC91–TC92`, `TC97`, `TC100`, Walk-Forward splits, Blocked Bootstrap CI & Shadow Orchestrator).
 
 ---
 
@@ -66,7 +77,7 @@
 - Result: **EXIT CODE 0 (100% PASS)**
   - `scripts/test_stock_hunter.js`: PASS (including T+ universe/watchlist checks `TC98`, `TC99`)
   - `scripts/verify_production.js`: PASS
-  - `npm run test:v10`: **123/123 PASS, 0 FAIL** (`duration_ms: 3987ms`)
+  - `npm run test:v10`: **127/127 PASS, 0 FAIL**
 
 ---
 

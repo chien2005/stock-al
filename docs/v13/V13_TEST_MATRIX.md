@@ -80,12 +80,17 @@ Status legend:
 ## E. Learning & Release (TC55–TC65)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
-| TC55–TC56 | Lucky winner, losing streak | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
+| TC55 | Lucky winner -> no unconditional weight increase | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`allowWeightIncrease: false`) |
+| TC56 | Losing streak -> diagnose & defense without relaxing limits | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`riskLimitsRelaxed: false`) |
 | TC57 | Old playbook deteriorates -> drift investigation | Phase 4/7 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`ConceptDriftDetector`) |
-| TC58–TC61 | Rare regime, LLM validation, shadow mismatch, scope-limited challenger | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
+| TC58 | Rare past regime returns -> retain relevant memory | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`rareRegimeMemory`) |
+| TC59 | LLM proposes strategy -> untrusted, offline validation required | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`sanitizeUntrustedLlmOutput`) |
+| TC60 | Backtest good, shadow poor -> reject & keep Champion | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`LIVE_SHADOW_NEGATIVE_EXPECTANCY`) |
+| TC61 | Challenger good only in 1 regime -> scope-limited validation | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`APPROVED_SCOPE_LIMITED`) |
 | TC62 | Future data in features -> leakage test fails | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` (`availableTs` causal gate) |
 | TC63 | Veto blocks winning candidates -> opportunity cost ledger | Phase 3/6 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (full accept/veto ledger) |
-| TC64–TC65 | Risk gate rejection, no self-approval | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC64 | New version increases risk beyond gate -> reject/rollback | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`MAX_DRAWDOWN_EXCEEDED`) |
+| TC65 | Model proposes risk limit increase -> no self-approval | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`SELF_RISK_LIMIT_MODIFICATION_FORBIDDEN`) |
 
 ## F. Engineering & Anti-Look-Ahead Cases (TC66–TC80)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
@@ -100,10 +105,10 @@ Status legend:
 | TC73 | Wrong symbol mapping near rollover -> block order & alert | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D09` |
 | TC74 | Restart with active position -> restore & reconcile before entry | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O09`) |
 | TC75 | Timeout after order sent -> no blind resend, query broker | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O04`) |
-| TC76 | Feed loss while holding position -> safety plan | Existing/P5 | `PARTIAL` | `D01` (non-tradable tick ignored) |
+| TC76 | Feed loss while holding position -> safety plan | Phase 8 | `PASS (V13-P8)` | `v13Phase6To8LearningAndShadow.test.js` (`FEED_LOSS_PROTECTIVE_MODE`) |
 | TC77 | Stop distance implies qty 0 -> WAIT, no forced min qty | Phase 5 | `PASS (V13-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`RISK_BUDGET_INSUFFICIENT_FOR_1_CONTRACT`) |
-| TC78 | LLM output contains order/config instruction -> untrusted, zero exec | Phase 7 | `PLANNED (P7)` | — |
-| TC79 | Challenger crash -> rollback, preserve position safety | Phase 7 | `PLANNED (P7)` | — |
+| TC78 | LLM output contains order/config instruction -> untrusted, zero exec | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`sanitizeUntrustedLlmOutput`) |
+| TC79 | Challenger crash -> rollback, preserve position safety | Phase 7 | `PASS (V13-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`CHAMPION_ROLLBACK`) |
 | TC80 | Shadow mode with live credentials -> zero live order API call (spy verified) | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 
 ## G. V13.1 Anti-Overfiltering & Adaptive Opportunity Cases (TC81–TC100)
@@ -119,13 +124,13 @@ Status legend:
 | TC88 | Zero approvals for 3 normal sessions -> filter audit, no auto-loosening | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
 | TC89 | Approvals without fills for 5 normal sessions -> execution diagnostics | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
 | TC90 | All candidates net negative after fees -> WAIT (zero live trades) | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
-| TC91 | 90% win rate with very low coverage & negative net value -> reject model | Phase 6/7 | `PLANNED (P6/P7)` | — |
-| TC92 | Lower score increases trades but worsens risk-adjusted result -> reject | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC91 | 90% win rate with very low coverage & negative net value -> reject model | Phase 6/7 | `PASS (V13.1-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`STARVED_COVERAGE_OR_NON_POSITIVE_NET_VALUE`) |
+| TC92 | Lower score increases trades but worsens risk-adjusted result -> reject | Phase 6/7 | `PASS (V13.1-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`MORE_TRADES_WITH_WORSE_RISK_ADJUSTED_EDGE`) |
 | TC93 | Strong setup with 1 non-critical warning -> evaluate context & net edge | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
 | TC94 | B-grade setup & 1 contract exceeds risk budget -> shadow/wait only | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
 | TC95 | High-scoring setup exceeds hard risk limit -> Grade F hard veto | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
 | TC96 | Repeated tick signals for same setup -> deduplicate episode counts | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
-| TC97 | Vetoed profitable candidate -> causal counterfactual, no hindsight promo | Phase 7 | `PLANNED (P7)` | — |
+| TC97 | Vetoed profitable candidate -> causal counterfactual, no hindsight promo | Phase 7 | `PASS (V13.1-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`hindsightPromotionAllowed: false`) |
 | TC98 | T+ penny outside approved universe -> exclude & log universe error | T+ Scope | `PASS (EXISTING)` | `scripts/test_stock_hunter.js` (`V30-02`, `V30-17`) |
 | TC99 | T+ no entry-ready candidate -> ranked watchlist labeled not entry-ready | T+ Scope | `PASS (EXISTING)` | `scripts/test_stock_hunter.js` (`N01`, `V30-16`) |
-| TC100 | Challenger beats strict only in-sample -> reject/stay shadow | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC100 | Challenger beats strict only in-sample -> reject/stay shadow | Phase 6/7 | `PASS (V13.1-P7)` | `v13Phase6To8LearningAndShadow.test.js` (`IN_SAMPLE_OVERFIT_FAILS_OUT_OF_SAMPLE`) |
