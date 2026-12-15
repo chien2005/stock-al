@@ -1017,7 +1017,8 @@ async function handleEntradeDemoCommand(msg, match) {
     if (dm?.lastCloseError) {
       lines.push(`• ⚠️ <b>Lỗi đóng lệnh gần nhất:</b> <code>${String(dm.lastCloseError).slice(0, 140)}</code>`);
     }
-    lines.push(`• <i>Build: ${rev} | Dùng <code>/demo sync</code> để đối soát lại ngay</i>`);
+    const svcName = process.env.RENDER_SERVICE_NAME || 'local';
+    lines.push(`• <i>Service: ${svcName} | Build: ${rev} | Dùng <code>/demo sync</code> để đối soát lại ngay</i>`);
 
     await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
   } catch (e) {

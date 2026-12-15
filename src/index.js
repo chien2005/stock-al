@@ -79,6 +79,27 @@ async function runDailyGlobalSummaryJob() {
 }
 
 async function main() {
+  // ─── 0. NGẮT HOÀN TOÀN SERVICE CŨ TRÙNG LẶP (vn-stock-bot-1) ──
+  // Đảm bảo chỉ duy nhất dự án stock-al chạy Telegram/Cron/Entrade; không tranh polling hay bắn tin lỗi.
+  const renderSvcName = String(process.env.RENDER_SERVICE_NAME || '').trim().toLowerCase();
+  const renderExtUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim().toLowerCase();
+  if (renderSvcName === 'vn-stock-bot-1' || renderExtUrl.includes('vn-stock-bot-1')) {
+    const PORT = process.env.PORT || 3000;
+    const retiredServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        status: 'retired',
+        service: renderSvcName || 'vn-stock-bot-1',
+        active: false,
+        message: 'Service disabled permanently — migrated exclusively to stock-al-2wki',
+      }));
+    });
+    retiredServer.listen(PORT, '0.0.0.0', () => {
+      console.log(`🛑 [RETIRED] Service ${renderSvcName || 'vn-stock-bot-1'} đã được ngắt hoàn toàn (0 Telegram, 0 Cron, 0 Entrade).`);
+    });
+    return;
+  }
+
   console.log(`
   ╔═══════════════════════════════════════════════════════════╗
   ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.0 & VN30F      ║
