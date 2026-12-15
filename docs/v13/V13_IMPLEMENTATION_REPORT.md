@@ -1,4 +1,4 @@
-# V13 — IMPLEMENTATION REPORT (PHASE 0, PHASE 1 & PHASE 2)
+# V13 — IMPLEMENTATION REPORT (PHASE 0, 1, 2 & 3)
 
 - **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
 - **Baseline Commit:** `13734cc` (`main`)
@@ -6,7 +6,8 @@
   - **Phase 0 (Repo/Data Audit & Contracts):** `DONE`
   - **Phase 1 (Data Hub, Quality Engine, Event Recorder & Replay Skeleton):** `DONE`
   - **Phase 2 (Microstructure Intelligence Sensors D01–D12 & Expiry/Rollover Transition Engine):** `DONE`
-  - **Phase 3–9 (Predictive Liquidity Radar & Dynamic Zones, Regime/Price Path, Decision Council, Full Backtest Lab, Learning, Pilot):** `NOT STARTED`
+  - **Phase 3 (Dynamic Causal Zone Map, Predictive Liquidity Radar & Independent Trap Veto Engine):** `DONE`
+  - **Phase 4–9 (Regime/Drift & First-Passage Price Path, Shadow Council/Thesis Monitor, Full Replay Lab, Offline Learning, Live Shadow, Pilot):** `NOT STARTED`
   - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
 
 ---
@@ -33,9 +34,15 @@
 - `src/derivatives/intelligence/microstructureEngine.js` — Unified causal multi-window (`5s/15s/60s/300s`) D01–D12 microstructure engine reusing `BasisVelocityEngine` and `EffortResultEngine`: OFI (Cont/Kukanov/Stoikov), CVD & divergence (`TC22`), Liquidity Vacuum (`TC21`), Absorption Candidate (`TC18`, `TC19`), Quote Withdrawal/Replenishment Candidates (`TC16`, `TC17`, `TC20`, `intentInferred: false`), VN30 Breadth & Pillar Concentration (`TC30`, `TC31`), time-of-day volume baseline (`TC35`), and automatic buffer flush on contract rollover (`TC41`).
 - `src/entrade/autonomousDayManager.js` — Added **Expiry-Day Hard Guard** (`EXPIRY_DAY_NO_OVERNIGHT_HOLD` prevents Big Trend overnight hold from dragging expiring F1M into settlement) and `08:59` `resolveActiveContracts(true)` refresh so post-expiry rollover morning picks up the new front-month F1M contract cleanly.
 
+### Phase 3 Code Modules
+- `src/derivatives/intelligence/dynamicLiquidityMap.js` — Causal dynamic liquidity zone map (`PDH/PDL`, session H/L, VWAP, `EQH/EQL` clusters, and strictly right-bar-confirmed swing pivots enforcing `availableAt = bar[i + rightBars].closeTs` — `TC69`).
+- `src/derivatives/intelligence/predictiveLiquidityRadar.js` — `Observe -> Approach -> Breach -> (Reclaim | Acceptance)` state machine with BEFORE-sweep hazard lead-time tracking, Bull/Bear Trap (`TC01`, `TC02`), Two-Way Sweep (`TC03`, `TC04`), Repeated Whipsaw defense (`TC05`), genuine Breakout Acceptance (`TC06`), and explicitly uncalibrated `HEURISTIC_SCORE` labels (`calibratedProbability: null`).
+- `src/derivatives/decision/trapVetoEngine.js` — Independent contrary-evidence challenger blocking sweep-chase, thin liquidity vacuum chases, repeated whipsaw chases, and low-edge mid-range chop (`TC14`), while strictly refusing automatic reversals from single signals (`TC23`, `TC33`, `TC34`) and logging every accepted & vetoed decision (`TC63`).
+
 ### Automated Tests
-- `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups covering V13 flags, `TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, and `MicrostructureRecorder`.
-- `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups covering `TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD flatten override, and 200-event latency benchmark (p95 well under 50ms budget).
+- `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups (`TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, `MicrostructureRecorder`).
+- `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups (`TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD guard, latency benchmark).
+- `tests/derivatives-alert/unit/v13Phase3RadarAndVeto.test.js` — 4 test groups (`TC01–TC06`, `TC14`, `TC23`, `TC33–TC34`, `TC63`, `TC69`).
 
 ---
 
@@ -45,7 +52,7 @@
 - Result: **EXIT CODE 0 (100% PASS)**
   - `scripts/test_stock_hunter.js`: PASS
   - `scripts/verify_production.js`: PASS
-  - `npm run test:v10`: **112/112 PASS, 0 FAIL** (`duration_ms: 3914ms`)
+  - `npm run test:v10`: **116/116 PASS, 0 FAIL** (`duration_ms: 6386ms`)
 
 ---
 

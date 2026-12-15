@@ -10,12 +10,12 @@ Status legend:
 ## A. Market Behavior (TC01–TC15)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
-| TC01 | Upper breach then reversal (bull trap) | Phase 3 | `PLANNED (P3)` | `v112LearningAndPlaybook.test.js` (partial) |
-| TC02 | Lower breach then reclaim (bear trap) | Phase 3 | `PLANNED (P3)` | `v112LearningAndPlaybook.test.js` (partial) |
-| TC03 | Upper then lower sweep (2-way) | Phase 3 | `PLANNED (P3)` | — |
-| TC04 | Lower then upper sweep | Phase 3 | `PLANNED (P3)` | — |
-| TC05 | Repeated two-way whipsaw | Phase 3 | `PLANNED (P3)` | — |
-| TC06 | Real breakout after fake breaks | Phase 4 | `PLANNED (P4)` | — |
+| TC01 | Upper breach then reversal (bull trap) | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (with BEFORE lead time) |
+| TC02 | Lower breach then reclaim (bear trap) | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
+| TC03 | Upper then lower sweep (2-way) | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
+| TC04 | Lower then upper sweep | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
+| TC05 | Repeated two-way whipsaw | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
+| TC06 | Real breakout after fake breaks | Phase 3/4 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (`ACCEPTANCE`) |
 | TC07 | Range -> big long trend | Phase 4 | `PLANNED (P4)` | — |
 | TC08 | Range -> big short trend | Phase 4 | `PLANNED (P4)` | — |
 | TC09 | Uptrend loses progress | Phase 4 | `PLANNED (P4)` | — |
@@ -23,7 +23,7 @@ Status legend:
 | TC11 | False M1/M5 wick | Phase 2 | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S04`, `S07`) |
 | TC12 | Breakout on thin liquidity | Phase 2/3 | `PLANNED (P2)` | — |
 | TC13 | High-volume breakout vs exhaustion | Phase 2 | `PLANNED (P2)` | — |
-| TC14 | Noisy mid-range -> WAIT | Phase 3/5 | `PLANNED (P3)` | — |
+| TC14 | Noisy mid-range -> WAIT | Phase 3/5 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC15 | Unseen pattern -> Unknown/abstain | Phase 4 | `PLANNED (P4)` | `v112LearningAndPlaybook.test.js` (partial) |
 
 ## B. Order Flow & Liquidity (TC16–TC28)
@@ -36,7 +36,7 @@ Status legend:
 | TC20 | Depth replenished after fills (with limitation label) | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC21 | Fast price, small volume -> liquidity vacuum | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC22 | CVD divergence -> raise uncertainty | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
-| TC23 | Divergence but trend continues -> no auto reversal | Phase 3 | `PLANNED (P3)` | — |
+| TC23 | Divergence but trend continues -> no auto reversal | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (`forcedReversal: false`) |
 | TC24 | Providers disagree -> alignment & quality gate | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `v11DataGateAndTransport.test.js` (`N02`) |
 | TC25 | Aggressor side missing -> UNKNOWN, no fake BU/SD | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 | TC26 | Duplicate tick -> dedup, exact volume | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D05` |
@@ -50,8 +50,8 @@ Status legend:
 | TC30 | Few pillars rise, breadth weak -> concentration flag | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC31 | Broad spot agreement -> update evidence | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC32 | Pillar suddenly reverses -> refresh forecast | Phase 4 | `PLANNED (P4)` | — |
-| TC33 | Large positive basis -> no unconditional Short | Phase 3 | `PLANNED (P3)` | — |
-| TC34 | Large negative basis -> no unconditional Long | Phase 3 | `PLANNED (P3)` | — |
+| TC33 | Large positive basis -> no unconditional Short | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
+| TC34 | Large negative basis -> no unconditional Long | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC36 | Futures before spot opens (08:45–09:00) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`PRE_OPEN_FUTURES`) |
 | TC37 | Lunch reopen volatility (13:00 warmup) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`LUNCH_REOPEN_WARMUP`) |
@@ -82,7 +82,8 @@ Status legend:
 |---|---|---|---|---|
 | TC55–TC61 | Lucky winner, losing streak, drift, rare regime, LLM validation, shadow mismatch, scope-limited challenger | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
 | TC62 | Future data in features -> leakage test fails | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` (`availableTs` causal gate) |
-| TC63–TC65 | Veto opportunity cost, risk gate rejection, no self-approval | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC63 | Veto blocks winning candidates -> opportunity cost ledger | Phase 3/6 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (full accept/veto ledger) |
+| TC64–TC65 | Risk gate rejection, no self-approval | Phase 6/7 | `PLANNED (P6/P7)` | — |
 
 ## F. Engineering & Anti-Look-Ahead Cases (TC66–TC80)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
@@ -90,7 +91,7 @@ Status legend:
 | TC66 | Same historical prefix, different future paths -> identical prefix output | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 | TC67 | Both barriers inside single OHLC bar -> `UNKNOWN`/`AMBIGUOUS_TIE` | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 | TC68 | EOD OI published late -> unavailable earlier in replay | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
-| TC69 | Swing/Fibo confirmed by future candles -> available only after right-bar confirm | Phase 3 | `PLANNED (P3)` | — |
+| TC69 | Swing/Fibo confirmed by future candles -> available only after right-bar confirm | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (`availableAt = rightBar.closeTs`) |
 | TC70 | Feed snapshot drops intermediate moves -> limitation flagged, no fabricated add/cancel | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 | TC71 | Duplicate data across SSI/VPS -> no double count | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
 | TC72 | Sequence gap followed by resync -> invalid until snapshot restored | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
