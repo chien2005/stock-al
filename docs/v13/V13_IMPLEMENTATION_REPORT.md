@@ -1,4 +1,4 @@
-# V13 — IMPLEMENTATION REPORT (PHASE 0, 1, 2 & 3)
+# V13 — IMPLEMENTATION REPORT (PHASE 0–4)
 
 - **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
 - **Baseline Commit:** `13734cc` (`main`)
@@ -7,7 +7,8 @@
   - **Phase 1 (Data Hub, Quality Engine, Event Recorder & Replay Skeleton):** `DONE`
   - **Phase 2 (Microstructure Intelligence Sensors D01–D12 & Expiry/Rollover Transition Engine):** `DONE`
   - **Phase 3 (Dynamic Causal Zone Map, Predictive Liquidity Radar & Independent Trap Veto Engine):** `DONE`
-  - **Phase 4–9 (Regime/Drift & First-Passage Price Path, Shadow Council/Thesis Monitor, Full Replay Lab, Offline Learning, Live Shadow, Pilot):** `NOT STARTED`
+  - **Phase 4 (Regime & Transition Engine R01–R16, Concept Drift Detector & First-Passage Price Path):** `DONE`
+  - **Phase 5–9 (Shadow Decision Council & Thesis Monitor, Full Replay/Walk-Forward Lab, Offline Learning/Counterfactuals, Live Shadow, Optional Pilot):** `NOT STARTED`
   - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
 
 ---
@@ -39,10 +40,16 @@
 - `src/derivatives/intelligence/predictiveLiquidityRadar.js` — `Observe -> Approach -> Breach -> (Reclaim | Acceptance)` state machine with BEFORE-sweep hazard lead-time tracking, Bull/Bear Trap (`TC01`, `TC02`), Two-Way Sweep (`TC03`, `TC04`), Repeated Whipsaw defense (`TC05`), genuine Breakout Acceptance (`TC06`), and explicitly uncalibrated `HEURISTIC_SCORE` labels (`calibratedProbability: null`).
 - `src/derivatives/decision/trapVetoEngine.js` — Independent contrary-evidence challenger blocking sweep-chase, thin liquidity vacuum chases, repeated whipsaw chases, and low-edge mid-range chop (`TC14`), while strictly refusing automatic reversals from single signals (`TC23`, `TC33`, `TC34`) and logging every accepted & vetoed decision (`TC63`).
 
+### Phase 4 Code Modules
+- `src/derivatives/intelligence/conceptDriftDetector.js` — Causal one-sided Page-Hinkley + rolling net-expectancy drift monitor (`TC57`), emitting alerts without auto-mutating production weights.
+- `src/derivatives/intelligence/regimeTransitionEngine.js` — Multi-dimensional `R01–R16` state engine with normalized primary probabilities summing to `1.0`, separate overlapping context flags (`R11–R15`), transition hysteresis, fast safety overrides for news shock (`TC42`) and unseen/low-confidence data (`TC15`), and Range-to-Trend / Momentum-Loss tracking (`TC07–TC09`).
+- `src/derivatives/intelligence/pricePathEngine.js` — Horizon-separated first-passage barrier forecast engine (`upper / lower / neither`) with frozen immutable ledger snapshots (`TC32`), explicit `HEURISTIC_UNCALIBRATED` status, and out-of-sample batch evaluator (`Brier Score`, `Log Loss`, `First-Hit Accuracy`, `Base Rate`, `Abstention` & `Ambiguous Tie` tracking).
+
 ### Automated Tests
 - `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups (`TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, `MicrostructureRecorder`).
 - `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups (`TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD guard, latency benchmark).
 - `tests/derivatives-alert/unit/v13Phase3RadarAndVeto.test.js` — 4 test groups (`TC01–TC06`, `TC14`, `TC23`, `TC33–TC34`, `TC63`, `TC69`).
+- `tests/derivatives-alert/unit/v13Phase4RegimeAndPath.test.js` — 3 test groups (`TC07–TC09`, `TC15`, `TC32`, `TC42`, `TC57`, First-Passage Brier/LogLoss calibration evaluator).
 
 ---
 
@@ -52,7 +59,7 @@
 - Result: **EXIT CODE 0 (100% PASS)**
   - `scripts/test_stock_hunter.js`: PASS
   - `scripts/verify_production.js`: PASS
-  - `npm run test:v10`: **116/116 PASS, 0 FAIL** (`duration_ms: 6386ms`)
+  - `npm run test:v10`: **119/119 PASS, 0 FAIL** (`duration_ms: 4037ms`)
 
 ---
 

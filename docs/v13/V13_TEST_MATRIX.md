@@ -16,15 +16,15 @@ Status legend:
 | TC04 | Lower then upper sweep | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC05 | Repeated two-way whipsaw | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC06 | Real breakout after fake breaks | Phase 3/4 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (`ACCEPTANCE`) |
-| TC07 | Range -> big long trend | Phase 4 | `PLANNED (P4)` | — |
-| TC08 | Range -> big short trend | Phase 4 | `PLANNED (P4)` | — |
-| TC09 | Uptrend loses progress | Phase 4 | `PLANNED (P4)` | — |
+| TC07 | Range -> big long trend | Phase 4 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`R01_BIG_TREND_LONG`) |
+| TC08 | Range -> big short trend | Phase 4 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`R02_BIG_TREND_SHORT`) |
+| TC09 | Uptrend loses progress | Phase 4 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`R10_DISTRIBUTION_CANDIDATE`) |
 | TC10 | Downtrend with sell absorption | Phase 2/3 | `PLANNED (P2)` | — |
 | TC11 | False M1/M5 wick | Phase 2 | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S04`, `S07`) |
 | TC12 | Breakout on thin liquidity | Phase 2/3 | `PLANNED (P2)` | — |
 | TC13 | High-volume breakout vs exhaustion | Phase 2 | `PLANNED (P2)` | — |
 | TC14 | Noisy mid-range -> WAIT | Phase 3/5 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
-| TC15 | Unseen pattern -> Unknown/abstain | Phase 4 | `PLANNED (P4)` | `v112LearningAndPlaybook.test.js` (partial) |
+| TC15 | Unseen pattern -> Unknown/abstain | Phase 4 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`R16_UNKNOWN_DANGER_CHOP`) |
 
 ## B. Order Flow & Liquidity (TC16–TC28)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
@@ -49,7 +49,7 @@ Status legend:
 | TC29 | F1 rises, spot flat -> lead-lag/basis evaluation | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `D07` |
 | TC30 | Few pillars rise, breadth weak -> concentration flag | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC31 | Broad spot agreement -> update evidence | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
-| TC32 | Pillar suddenly reverses -> refresh forecast | Phase 4 | `PLANNED (P4)` | — |
+| TC32 | Pillar suddenly reverses -> refresh forecast | Phase 4 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (immutable ledger refresh) |
 | TC33 | Large positive basis -> no unconditional Short | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC34 | Large negative basis -> no unconditional Long | Phase 3 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` |
 | TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
@@ -59,7 +59,7 @@ Status legend:
 | TC39 | ATO gap -> rebuild structure & risk | Phase 5 | `PASS (EXISTING)` | `entradeDemo.test.js` (PA-B overnight reanchor) |
 | TC40 | Expiry contract/policy | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `F09` (`EXPIRY_DAY_NO_OVERNIGHT_HOLD`) |
 | TC41 | F1->F2 rollover alias & contract state | Phase 1/2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `D06`, `D09` |
-| TC42 | Unexpected news -> defense | Phase 4/5 | `PLANNED (P4)` | — |
+| TC42 | Unexpected news -> defense | Phase 4/5 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`R14_NEWS_SHOCK` fast override) |
 
 ## D. Position Management & OMS (TC43–TC54)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
@@ -80,7 +80,9 @@ Status legend:
 ## E. Learning & Release (TC55–TC65)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
-| TC55–TC61 | Lucky winner, losing streak, drift, rare regime, LLM validation, shadow mismatch, scope-limited challenger | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
+| TC55–TC56 | Lucky winner, losing streak | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
+| TC57 | Old playbook deteriorates -> drift investigation | Phase 4/7 | `PASS (V13-P4)` | `v13Phase4RegimeAndPath.test.js` (`ConceptDriftDetector`) |
+| TC58–TC61 | Rare regime, LLM validation, shadow mismatch, scope-limited challenger | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
 | TC62 | Future data in features -> leakage test fails | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` (`availableTs` causal gate) |
 | TC63 | Veto blocks winning candidates -> opportunity cost ledger | Phase 3/6 | `PASS (V13-P3)` | `v13Phase3RadarAndVeto.test.js` (full accept/veto ledger) |
 | TC64–TC65 | Risk gate rejection, no self-approval | Phase 6/7 | `PLANNED (P6/P7)` | — |
