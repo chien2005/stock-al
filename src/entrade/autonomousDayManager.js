@@ -51,6 +51,9 @@ class AutonomousDayManager {
     this.lastMorningFailureDate = null;
     this.lastMorningError = null;
     this.lastCloseError = null;
+    this.dailyOpenedCount = 0;
+    this.dailyProbeDate = null;
+    this.dailyProbeAttempts = 0;
     this.dateStr = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
     this.initialEquity = options.initialEquity ?? null;
@@ -194,6 +197,10 @@ class AutonomousDayManager {
   }
 
   async initializeMorning(date) {
+    if (this.dateStr !== date) {
+      this.dailyOpenedCount = 0;
+      this.dailyProbeAttempts = 0;
+    }
     this.dateStr = date;
     // Làm mới bảng hợp đồng F1M/F2M đầu ngày (đặc biệt quan trọng sau ngày đáo hạn Thứ 5 tuần thứ 3 để chuyển pha F1 mới trơn tru)
     resolveActiveContracts(true).catch(() => null);
@@ -609,6 +616,7 @@ ${resultIcon}${suffix}
 
     // 4. Confirmed fill -> OPEN! (BẮN NOTI KHỚP LỆNH MỞ ĐẦY ĐỦ SL / TP1 / TP2 / TP3)
     const pos = this.activePosition;
+    this.dailyOpenedCount += 1;
     this.profitGuard = new ProfitLockGuard(pos);
     this._lastStatusReportAt = this.clock.now();
 
@@ -981,6 +989,126 @@ ${resultIcon}${suffix}
       this._formatFullCloseMessage(trade, closeMeta, summary)
     );
     return trade;
+  }
+
+  /**
+   * Kiểm tra xem hôm nay bot đã có ít nhất 1 lệnh mở/đóng hay đang giữ vị thế chưa.
+   */
+  hasTradedToday() {
+    return this.dailyOpenedCount > 0 || this.closedTrades.length > 0 || Boolean(this.activePosition);
+  }
+
+  /**
+   * DEMO-ONLY Daily Minimum 1-Trade Probe (13:45–14:15 VN):
+   * Nếu suốt sáng đến 13:45 bot quá chặt chưa đi lệnh nào (0 mở, 0 đóng, đang FLAT),
+   * tự chọn chiều có ưu thế dòng tiền cao nhất trong ngày và mở 1 lệnh kỷ luật (đủ SL 4.5đ, 50% SL, TP1/TP2/TP3)
+   * gắn tag [DEMO DAILY PROBE] để đảm bảo mỗi phiên đều có data thống kê & backtest liên tục!
+   * Tuyệt đối KHÔNG chạy ngoài chế độ DEMO và KHÔNG vi phạm RiskGate.
+   */
+  async maybeOpenDemoDailyProbe({
+    currentPrice,
+    currentTimeHHMM = null,
+    candles1m = [],
+    candles5m = [],
+    pillarAnalysis = null,
+    contractId = null,
+  } = {}) {
+    if (this.executionMode !== 'DEMO') return null;
+    if (entradeConfig.riskRules.demoMinDailyTradesEnabled === false) return null;
+    if (this.omsState !== OMS_STATES.FLAT || this.activePosition || this.isHalted) return null;
+    if (this.hasTradedToday()) return null;
+    if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null;
+
+    const nowDate = new Date(this.clock.now());
+    const todayStr = nowDate.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const hhmm = currentTimeHHMM || nowDate.toLocaleTimeString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', hour12: false }).slice(0, 5);
+    const winStart = entradeConfig.riskRules.demoMinDailyTradeWindowStart || '13:45';
+    const winEnd = entradeConfig.riskRules.demoMinDailyTradeWindowEnd || '14:15';
+    if (hhmm < winStart || hhmm > winEnd) return null;
+
+    if (this.dailyProbeDate === todayStr && this.dailyProbeAttempts >= 2) {
+      return null;
+    }
+    if (this.dailyProbeDate !== todayStr) {
+      this.dailyProbeDate = todayStr;
+      this.dailyProbeAttempts = 0;
+    }
+
+    // Chọn chiều ưu thế nhất theo dòng tiền & cấu trúc trong phiên (không tung đồng xu)
+    let biasScore = 0;
+    const reasons = [];
+
+    if (Array.isArray(candles1m) && candles1m.length >= 5) {
+      let num = 0;
+      let den = 0;
+      for (const c of candles1m) {
+        const v = Number(c.volume || 1);
+        const typ = ((c.high ?? c.close) + (c.low ?? c.close) + c.close) / 3;
+        num += typ * v;
+        den += v;
+      }
+      const vwap = den > 0 ? num / den : candles1m[candles1m.length - 1].close;
+      if (currentPrice >= vwap) {
+        biasScore += 2;
+        reasons.push(`Giá >= VWAP (${vwap.toFixed(1)})`);
+      } else {
+        biasScore -= 2;
+        reasons.push(`Giá < VWAP (${vwap.toFixed(1)})`);
+      }
+
+      const last3 = candles1m.slice(-3);
+      const slope3 = last3[last3.length - 1].close - last3[0].open;
+      if (slope3 >= 0) biasScore += 1;
+      else biasScore -= 1;
+    }
+
+    if (Array.isArray(candles5m) && candles5m.length >= 1) {
+      const last5m = candles5m[candles5m.length - 1];
+      if (last5m.close >= last5m.open) {
+        biasScore += 2;
+        reasons.push('Nến 5M gần nhất XANH');
+      } else {
+        biasScore -= 2;
+        reasons.push('Nến 5M gần nhất ĐỎ');
+      }
+    }
+
+    if (pillarAnalysis) {
+      const pScore = Number(pillarAnalysis.score ?? pillarAnalysis.netScore ?? 0);
+      if (pScore > 0) { biasScore += 2; reasons.push('Trụ VN30 nghiêng kéo'); }
+      else if (pScore < 0) { biasScore -= 2; reasons.push('Trụ VN30 nghiêng xả'); }
+    }
+
+    const side = biasScore >= 0 ? 'LONG' : 'SHORT';
+    const isLong = side === 'LONG';
+    const slPts = entradeConfig.riskRules.demoMinDailyTradeSlPts || 4.5;
+    const hardStop = Number((isLong ? currentPrice - slPts : currentPrice + slPts).toFixed(1));
+    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
+    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const tp1 = Number((isLong ? currentPrice + tp1Pts : currentPrice - tp1Pts).toFixed(1));
+    const tp2 = Number((isLong ? currentPrice + tp2Pts : currentPrice - tp2Pts).toFixed(1));
+    const qty = entradeConfig.riskRules.demoMinDailyTradeContracts || this.defaultContracts || 5;
+
+    this.dailyProbeAttempts += 1;
+    const biasSummary = reasons.length > 0 ? reasons.join(', ') : `BiasScore ${biasScore}`;
+
+    return this.openPosition({
+      contractId: contractId || undefined,
+      side,
+      quantity: qty,
+      entryPrice: currentPrice,
+      signalPrice: currentPrice,
+      slPrice: hardStop,
+      hardStop,
+      softStop: hardStop,
+      tp1,
+      tp2,
+      tp3: null,
+      setupId: 'DEMO_DAILY_PROBE',
+      reason: `[DEMO DAILY PROBE] Đảm bảo >=1 lệnh/ngày làm data thống kê (${biasSummary})`,
+    }, {
+      enforceReentryCooldown: false,
+    });
   }
 
   /**

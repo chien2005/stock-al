@@ -1300,3 +1300,87 @@ test('14:28 EOD Big Trend Runner: holds 1 HĐ TP3 runner overnight when expandin
   assert.ok(mgr.activePosition.hardStop <= 1765.8, 'Must tighten overnight trailing stop to protect Big Trend profit');
   assert.match(sent[sent.length - 1], /14:28 BIG TREND — GIỮ RUNNER QUA ATC \/ QUA ĐÊM/);
 });
+
+test('DEMO Daily Minimum 1-Trade Probe: waits until 13:45-14:15 if 0 trades today, picks best intraday flow with disciplined SL/TP, skips if already traded', async (t) => {
+  const ordersPlaced = [];
+  const mockClient = {
+    env: 'DEMO',
+    investorId: 1000072805,
+    token: 'mock-token',
+    getAccountBalance: async () => ({ success: true, totalCash: 500000000, availableCash: 500000000 }),
+    getOrdersResult: async () => ({ success: true, data: [] }),
+    getDealsResult: async () => ({
+      success: true,
+      data: ordersPlaced.length > 0 ? [{ id: 'D-PRB', symbol: '41I1GC000', side: 'NS', openQuantity: 5, costPrice: 1770.0, status: 'OPEN' }] : [],
+    }),
+    placeOrder: async (order) => {
+      ordersPlaced.push(order);
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: `ORD-PRB-${ordersPlaced.length}`, symbol: order.symbol, side: order.side === 'LONG' ? 'NB' : 'NS', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: 1770.0, status: 'FILLED' },
+      };
+    },
+  };
+
+  const t1350 = Date.parse('2026-12-15T06:50:00.000Z'); // 13:50 VN
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: mockClient,
+    defaultContracts: 5,
+    initialEquity: 500000000,
+    clock: { now: () => t1350 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+  });
+  mgr._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(mgr, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  const bearish1m = [
+    { open: 1774, high: 1774.5, low: 1773, close: 1773.2, volume: 1000 },
+    { open: 1773.2, high: 1773.5, low: 1772, close: 1772.1, volume: 1200 },
+    { open: 1772.1, high: 1772.3, low: 1771, close: 1771.2, volume: 1100 },
+    { open: 1771.2, high: 1771.5, low: 1770.2, close: 1770.5, volume: 1300 },
+    { open: 1770.5, high: 1770.6, low: 1769.8, close: 1770.0, volume: 1400 },
+  ];
+  const bearish5m = [{ open: 1773.0, high: 1773.5, low: 1769.8, close: 1770.0, volume: 6000 }];
+
+  // 1. Before 13:45 (10:30 VN) -> does NOT trigger probe (lets normal setups run first!)
+  const earlyRes = await mgr.maybeOpenDemoDailyProbe({
+    currentPrice: 1770.0,
+    currentTimeHHMM: '10:30',
+    candles1m: bearish1m,
+    candles5m: bearish5m,
+  });
+  assert.equal(earlyRes, null);
+  assert.equal(ordersPlaced.length, 0);
+
+  // 2. At 13:50 VN with 0 trades today -> triggers disciplined SHORT probe (5 HĐ, SL 1774.5, TP1 1767.0, TP2 1763.5)
+  const probePos = await mgr.maybeOpenDemoDailyProbe({
+    currentPrice: 1770.0,
+    currentTimeHHMM: '13:50',
+    candles1m: bearish1m,
+    candles5m: bearish5m,
+    pillarAnalysis: { score: -3 },
+  });
+  assert.ok(probePos);
+  assert.equal(probePos.side, 'SHORT');
+  assert.equal(probePos.confirmedQty, 5);
+  assert.equal(probePos.hardStop, 1774.5);
+  assert.equal(probePos.tp1, 1767.0);
+  assert.equal(probePos.tp2, 1763.5);
+  assert.equal(probePos.setupId, 'DEMO_DAILY_PROBE');
+  assert.equal(mgr.hasTradedToday(), true);
+  assert.match(sent[0], /DEMO DAILY PROBE/);
+
+  // 3. Subsequent call on same day -> skipped because hasTradedToday() === true
+  const secondProbe = await mgr.maybeOpenDemoDailyProbe({
+    currentPrice: 1769.0,
+    currentTimeHHMM: '14:00',
+    candles1m: bearish1m,
+    candles5m: bearish5m,
+  });
+  assert.equal(secondProbe, null);
+  assert.equal(ordersPlaced.length, 1);
+});

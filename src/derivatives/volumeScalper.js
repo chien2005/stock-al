@@ -2560,6 +2560,26 @@ async function pollCycle() {
         await processNew5mCandle(target5m, closed5m, oiData);
       }
     }
+
+    // ─── 3. DEMO DAILY PROBE (13:45–14:15): Đảm bảo mỗi phiên DEMO có >=1 lệnh làm data thống kê/backtest ───
+    if (config.entradeDemoEnabled && !_state.preventRetroactiveEntry) {
+      const dayMgr = getDayManager();
+      if (dayMgr && dayMgr.omsState === 'FLAT' && !dayMgr.hasTradedToday()) {
+        const probePrice = _state.lastQuote?.price || _state.processedCandles[_state.processedCandles.length - 1]?.close || null;
+        if (Number.isFinite(probePrice) && probePrice > 0) {
+          const probed = await dayMgr.maybeOpenDemoDailyProbe({
+            currentPrice: probePrice,
+            currentTimeHHMM: currentTime,
+            candles1m: _state.processedCandles,
+            candles5m: _state.processed5mCandles,
+            pillarAnalysis,
+          });
+          if (probed) {
+            _syncStateFromOms();
+          }
+        }
+      }
+    }
   } catch (e) {
     console.error(`   ⚠️ [Scalper] Poll error: ${e.message}`);
   } finally {

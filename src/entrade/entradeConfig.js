@@ -161,6 +161,13 @@ const riskRules = {
   overnightHoldMaxPullbackPts: 2.5,
   overnightHoldMaxContracts: 2,
 
+  // DEMO-ONLY Data Enrichment: Đảm bảo mỗi phiên DEMO đi ít nhất 1 lệnh (nếu tới 13:45 vẫn 0 lệnh) để có data thống kê/backtest liên tục
+  demoMinDailyTradesEnabled: parseBoolFlag(process.env.V11_DEMO_MIN_DAILY_TRADES_ENABLED, true),
+  demoMinDailyTradeWindowStart: cleanEnvString(process.env.V11_DEMO_MIN_TRADE_START) || '13:45',
+  demoMinDailyTradeWindowEnd: cleanEnvString(process.env.V11_DEMO_MIN_TRADE_END) || '14:15',
+  demoMinDailyTradeContracts: parseOptionalInt(process.env.V11_DEMO_MIN_TRADE_CONTRACTS) || 5,
+  demoMinDailyTradeSlPts: 4.5,
+
   lockTriggerPoint: 3.0,
   lockGuaranteedProfit: 0.0,
   step1_profit: 6.5,
