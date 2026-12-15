@@ -1233,19 +1233,24 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // Nhận diện Setup Playbook
+    // Nhận diện Setup Playbook (V11.2.1: truyền đủ allCandles + indicators + pillarAnalysis để bắt sớm gốc sóng & chặn đuổi lưng chừng)
     const setupInfo = tradeDecision.detectPlaybookSetup({
       candle,
+      allCandles,
       direction: proposedDirection,
       marketStructureData,
       flowData: flowCombined,
       vsaPatterns,
       predictiveSignal: predictiveAnalysis?.signal || null,
+      indicators,
+      pillarAnalysis,
     });
+    const isEarlyDominance = setupInfo?.type === 'EARLY_DOMINANCE';
 
     // Chấm điểm tin cậy 5 lớp toàn diện
     const decision = tradeDecision.calculateConfidence({
       candle,
+      allCandles,
       direction: proposedDirection,
       indicators,
       vsaPatterns,
@@ -1291,10 +1296,10 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // C. Lọc MA9 & MA26 / EMA9 & EMA21 Trend (không ngược xu hướng ngắn hạn)
+    // C. Lọc MA9 & MA26 / EMA9 & EMA21 Trend (KHÔNG chặn Tín hiệu Đón đầu & Chủ động gốc sóng EARLY_DOMINANCE)
     const emaTrendDown = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 < indicators.ema21) : (ma9_26Analysis?.isDowntrend);
     const emaTrendUp = indicators?.ema9 && indicators?.ema21 ? (indicators.ema9 > indicators.ema21) : (ma9_26Analysis?.isUptrend);
-    if (ma9_26Analysis && !isPredictiveTrigger) {
+    if (ma9_26Analysis && !isPredictiveTrigger && !isEarlyDominance) {
       if (candle.isGreen && emaTrendDown && ma26 && candle.close < ma26) {
         console.log(`   🚫 [Scalper] Chặn LONG ${candle.time}: Ngược xu hướng EMA/MA (Downtrend)`);
         return;
@@ -1317,8 +1322,8 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // E. ĐIỀU KIỆN QUYẾT ĐỊNH: ĐỦ ĐỘ TIN CẬY 5 LỚP + STOP GEOMETRY HỢP LỆ + KHÔNG RETROACTIVE ENTRY (A01, A04, D08)
-    if (decision.shouldTrade && decision.confidence >= 60 && !decision.hardBlock && !_state.preventRetroactiveEntry) {
+    // E. ĐIỀU KIỆN QUYẾT ĐỊNH: ĐỦ ĐỘ TIN CẬY (shouldTrade đã tự áp minConfReq 56/60/68 theo setup) + STOP GEOMETRY HỢP LỆ + KHÔNG RETROACTIVE ENTRY
+    if (decision.shouldTrade && !decision.hardBlock && !_state.preventRetroactiveEntry) {
       // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy 5M-1M (không clamp SL qua anchor!)
       const plan = tradeDecision.generateTradePlan(candle.close, proposedDirection, '1M', {
         atr,

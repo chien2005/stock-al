@@ -1384,3 +1384,101 @@ test('DEMO Daily Minimum 1-Trade Probe: waits until 13:45-14:15 if 0 trades toda
   assert.equal(secondProbe, null);
   assert.equal(ordersPlaced.length, 1);
 });
+
+test('V11.2.1 Early Dominance & Anti-MidWave-Chase: enters SHORT early near 1781 peak (1778.8) without waiting for lagging EMA50/5M, and blocks late chase at 1774.6', () => {
+  const tradeDecision = require('../../../src/derivatives/tradeDecision');
+
+  // Build 12 1M candles peaking at 1781.0 then sellers taking early dominance down to 1778.8 (-2.2đ from peak)
+  const earlyCandles = [
+    { time: '09:30', open: 1778.0, high: 1779.0, low: 1777.8, close: 1778.8, body: 0.8, upperWick: 0.2, lowerWick: 0.2, isGreen: true, volume: 900 },
+    { time: '09:31', open: 1778.8, high: 1779.8, low: 1778.5, close: 1779.6, body: 0.8, upperWick: 0.2, lowerWick: 0.3, isGreen: true, volume: 1000 },
+    { time: '09:32', open: 1779.6, high: 1780.5, low: 1779.4, close: 1780.3, body: 0.7, upperWick: 0.2, lowerWick: 0.2, isGreen: true, volume: 1100 },
+    { time: '09:33', open: 1780.3, high: 1781.0, low: 1780.1, close: 1780.4, body: 0.1, upperWick: 0.6, lowerWick: 0.2, isGreen: true, volume: 1200 },
+    { time: '09:34', open: 1780.4, high: 1780.6, low: 1779.6, close: 1779.7, body: 0.7, upperWick: 0.2, lowerWick: 0.1, isGreen: false, volume: 1050 },
+    { time: '09:35', open: 1779.7, high: 1779.8, low: 1778.6, close: 1778.8, body: 0.9, upperWick: 0.1, lowerWick: 0.2, isGreen: false, volume: 1300 },
+  ];
+  const earlyCandle = earlyCandles[earlyCandles.length - 1];
+  const marketStructure = {
+    vwap: 1779.2,
+    ema20: 1779.0,
+    waveStructure: 'NEUTRAL',
+    trendBias: 'NEUTRAL',
+    currentZone: 'AT_RESISTANCE',
+    nearestResistance: { price: 1781.0 },
+    nearestSupport: { price: 1771.0 },
+    todayRange: { high: 1781.0, low: 1771.0 },
+  };
+  // Lagging 5M & EMA50 are STILL BULLISH (1777.5) — old code hard-blocked here!
+  const laggingIndicators = {
+    ema9: 1779.5,
+    ema21: 1778.6,
+    ema50: 1777.5,
+    mtfContext: { trend5m: 'BULL' },
+    macdAnalysis: { curM: { macd: 0.2, signal: 0.15 }, isSlopeUp: false, hasBearishDiv: false },
+    rsiAnalysis: { curRSI: 48, isSlopeUp: false },
+  };
+  const flowBear = { delta: { trend: 'BEARISH' }, absorption: { detected: true, type: 'TOP_ABSORPTION' } };
+  const pillarsBear = { consensus: 'SHORT', bullishCount: 2, bearishCount: 5, isAlignedWithLong: false, isAlignedWithShort: true };
+
+  const earlySetup = tradeDecision.detectPlaybookSetup({
+    candle: earlyCandle,
+    allCandles: earlyCandles,
+    direction: 'SHORT',
+    marketStructureData: marketStructure,
+    flowData: flowBear,
+    indicators: laggingIndicators,
+    pillarAnalysis: pillarsBear,
+  });
+  assert.equal(earlySetup.type, 'EARLY_DOMINANCE');
+  assert.equal(earlySetup.slAnchor, 1781.0);
+
+  const earlyDecision = tradeDecision.calculateConfidence({
+    candle: earlyCandle,
+    allCandles: earlyCandles,
+    direction: 'SHORT',
+    indicators: laggingIndicators,
+    marketContext: { isOptimalTime: true, basis: { isBearish: true, text: 'Basis -1.2đ' } },
+    volRatio: 0.95,
+    marketStructureData: marketStructure,
+    flowData: flowBear,
+    pillarAnalysis: pillarsBear,
+    setupInfo: earlySetup,
+  });
+  assert.equal(earlyDecision.hardBlock, false);
+  assert.equal(earlyDecision.shouldTrade, true);
+
+  // Scenario 2: Late Mid-Wave SHORT at 1774.6 (-6.4đ below 1781.0 peak, far below EMA9 1777.0) -> BLOCKED!
+  const lateCandles = [
+    ...earlyCandles,
+    { time: '09:36', open: 1778.8, high: 1778.9, low: 1777.4, close: 1777.5, body: 1.3, upperWick: 0.1, lowerWick: 0.1, isGreen: false, volume: 1400 },
+    { time: '09:37', open: 1777.5, high: 1777.6, low: 1775.8, close: 1776.0, body: 1.5, upperWick: 0.1, lowerWick: 0.2, isGreen: false, volume: 1500 },
+    { time: '09:38', open: 1776.0, high: 1776.1, low: 1774.5, close: 1774.6, body: 1.4, upperWick: 0.1, lowerWick: 0.1, isGreen: false, volume: 1600 },
+  ];
+  const lateCandle = lateCandles[lateCandles.length - 1];
+  const lateSetup = tradeDecision.detectPlaybookSetup({
+    candle: lateCandle,
+    allCandles: lateCandles,
+    direction: 'SHORT',
+    marketStructureData: { ...marketStructure, currentZone: 'MID_RANGE', waveStructure: 'LOWER_HIGHS_LOWER_LOWS', trendBias: 'BEARISH' },
+    flowData: flowBear,
+    indicators: { ...laggingIndicators, ema9: 1777.0, ema21: 1778.0, mtfContext: { trend5m: 'BEAR' } },
+    pillarAnalysis: pillarsBear,
+  });
+  assert.notEqual(lateSetup.type, 'EARLY_DOMINANCE');
+
+  const lateDecision = tradeDecision.calculateConfidence({
+    candle: lateCandle,
+    allCandles: lateCandles,
+    direction: 'SHORT',
+    indicators: { ...laggingIndicators, ema9: 1777.0, ema21: 1778.0, mtfContext: { trend5m: 'BEAR' } },
+    marketContext: { isOptimalTime: true },
+    volRatio: 1.1,
+    marketStructureData: { ...marketStructure, currentZone: 'MID_RANGE', waveStructure: 'LOWER_HIGHS_LOWER_LOWS', trendBias: 'BEARISH' },
+    flowData: flowBear,
+    pillarAnalysis: pillarsBear,
+    setupInfo: lateSetup,
+  });
+  assert.equal(lateDecision.hardBlock, true);
+  assert.equal(lateDecision.shouldTrade, false);
+  assert.match(lateDecision.hardBlockReason, /CHẶN ĐUỔI SHORT LƯNG CHỪNG/);
+});
