@@ -1,4 +1,4 @@
-# V13 — MASTER QA TEST MATRIX (80 CASES: TC01–TC80)
+# V13 + V13.1 — MASTER QA TEST MATRIX (100 CASES: TC01–TC100)
 
 Status legend:
 - `PASS (EXISTING)` — Verified by existing `npm run test:all` suite
@@ -55,7 +55,7 @@ Status legend:
 | TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC36 | Futures before spot opens (08:45–09:00) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`PRE_OPEN_FUTURES`) |
 | TC37 | Lunch reopen volatility (13:00 warmup) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`LUNCH_REOPEN_WARMUP`) |
-| TC38 | ATC auction model or abstain | Phase 5 | `PLANNED (P5)` | — |
+| TC38 | ATC auction model or abstain | Phase 5 | `PASS (V13-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`ATC_OR_AUCTION_NEW_ENTRY_BLOCKED`) |
 | TC39 | ATO gap -> rebuild structure & risk | Phase 5 | `PASS (EXISTING)` | `entradeDemo.test.js` (PA-B overnight reanchor) |
 | TC40 | Expiry contract/policy | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `F09` (`EXPIRY_DAY_NO_OVERNIGHT_HOLD`) |
 | TC41 | F1->F2 rollover alias & contract state | Phase 1/2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `D06`, `D09` |
@@ -65,8 +65,8 @@ Status legend:
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
 | TC43 | Adverse noise -> no unauthorized stop widening | Existing | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S01`, `S02`, `S08`) |
-| TC44 | Thesis invalid after entry -> early exit | Phase 5 | `PLANNED (P5)` | — |
-| TC45 | Profit momentum weakens -> risk-adjusted exit/reduce | Phase 5 | `PLANNED (P5)` | — |
+| TC44 | Thesis invalid after entry -> early exit | Phase 5 | `PASS (V13-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`PROPOSE_EARLY_EXIT`) |
+| TC45 | Profit momentum weakens -> risk-adjusted exit/reduce | Phase 5 | `PASS (V13-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`PROPOSE_REDUCE`) |
 | TC46 | Trend extends beyond TP -> runner under policy | Existing | `PASS (EXISTING)` | `entradeDemo.test.js` (Big Trend overnight runner) |
 | TC47 | Stopped then valid new setup -> new decision + risk check | Existing | `PASS (EXISTING)` | `entradeDemo.test.js` |
 | TC48 | Pending order thesis invalid -> cancel & confirm | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O01`, `O03`) |
@@ -101,7 +101,31 @@ Status legend:
 | TC74 | Restart with active position -> restore & reconcile before entry | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O09`) |
 | TC75 | Timeout after order sent -> no blind resend, query broker | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O04`) |
 | TC76 | Feed loss while holding position -> safety plan | Existing/P5 | `PARTIAL` | `D01` (non-tradable tick ignored) |
-| TC77 | Stop distance implies qty 0 -> WAIT, no forced min qty | Phase 5 | `PLANNED (P5)` | — |
+| TC77 | Stop distance implies qty 0 -> WAIT, no forced min qty | Phase 5 | `PASS (V13-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`RISK_BUDGET_INSUFFICIENT_FOR_1_CONTRACT`) |
 | TC78 | LLM output contains order/config instruction -> untrusted, zero exec | Phase 7 | `PLANNED (P7)` | — |
 | TC79 | Challenger crash -> rollback, preserve position safety | Phase 7 | `PLANNED (P7)` | — |
 | TC80 | Shadow mode with live credentials -> zero live order API call (spy verified) | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+
+## G. V13.1 Anti-Overfiltering & Adaptive Opportunity Cases (TC81–TC100)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC81 | All indicators treated as mandatory -> global AND overfilter detected | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` (`potentialGlobalAndOverfilter`) |
+| TC82 | RSI & MACD disagree in valid range setup -> not a global hard veto | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC83 | Correlated momentum indicators agree -> capped, no artificial multiplication | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC84 | Sideway transitions to confirmed trend -> alternate playbook activates | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC85 | Optional data feed unavailable -> validated fallback/shadow, no fabricated feature | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC86 | Critical execution feed stale -> hard block new exposure, preserve exits | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC87 | Zero raw candidates in normal session -> diagnostic alert, no forced trade | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC88 | Zero approvals for 3 normal sessions -> filter audit, no auto-loosening | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC89 | Approvals without fills for 5 normal sessions -> execution diagnostics | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC90 | All candidates net negative after fees -> WAIT (zero live trades) | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC91 | 90% win rate with very low coverage & negative net value -> reject model | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC92 | Lower score increases trades but worsens risk-adjusted result -> reject | Phase 6/7 | `PLANNED (P6/P7)` | — |
+| TC93 | Strong setup with 1 non-critical warning -> evaluate context & net edge | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC94 | B-grade setup & 1 contract exceeds risk budget -> shadow/wait only | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC95 | High-scoring setup exceeds hard risk limit -> Grade F hard veto | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC96 | Repeated tick signals for same setup -> deduplicate episode counts | Phase 5 / V13.1 | `PASS (V13.1-P5)` | `v13Phase5CouncilAndFunnel.test.js` |
+| TC97 | Vetoed profitable candidate -> causal counterfactual, no hindsight promo | Phase 7 | `PLANNED (P7)` | — |
+| TC98 | T+ penny outside approved universe -> exclude & log universe error | T+ Scope | `PASS (EXISTING)` | `scripts/test_stock_hunter.js` (`V30-02`, `V30-17`) |
+| TC99 | T+ no entry-ready candidate -> ranked watchlist labeled not entry-ready | T+ Scope | `PASS (EXISTING)` | `scripts/test_stock_hunter.js` (`N01`, `V30-16`) |
+| TC100 | Challenger beats strict only in-sample -> reject/stay shadow | Phase 6/7 | `PLANNED (P6/P7)` | — |

@@ -1,4 +1,4 @@
-# V13 — IMPLEMENTATION REPORT (PHASE 0–4)
+# V13 + V13.1 — IMPLEMENTATION REPORT (PHASE 0–5)
 
 - **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
 - **Baseline Commit:** `13734cc` (`main`)
@@ -8,7 +8,8 @@
   - **Phase 2 (Microstructure Intelligence Sensors D01–D12 & Expiry/Rollover Transition Engine):** `DONE`
   - **Phase 3 (Dynamic Causal Zone Map, Predictive Liquidity Radar & Independent Trap Veto Engine):** `DONE`
   - **Phase 4 (Regime & Transition Engine R01–R16, Concept Drift Detector & First-Passage Price Path):** `DONE`
-  - **Phase 5–9 (Shadow Decision Council & Thesis Monitor, Full Replay/Walk-Forward Lab, Offline Learning/Counterfactuals, Live Shadow, Optional Pilot):** `NOT STARTED`
+  - **Phase 5 + V13.1 (Multi-Playbook OR Decision Council, 4-Class Filter Separation, Dynamic Sizing, Position Thesis Monitor & Opportunity Funnel):** `DONE`
+  - **Phase 6–9 (Walk-Forward Backtest & Risk-Coverage Lab, Offline Counterfactual Learning & Champion/Challenger Gate, Live Shadow, Optional Pilot):** `NOT STARTED`
   - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
 
 ---
@@ -45,11 +46,17 @@
 - `src/derivatives/intelligence/regimeTransitionEngine.js` — Multi-dimensional `R01–R16` state engine with normalized primary probabilities summing to `1.0`, separate overlapping context flags (`R11–R15`), transition hysteresis, fast safety overrides for news shock (`TC42`) and unseen/low-confidence data (`TC15`), and Range-to-Trend / Momentum-Loss tracking (`TC07–TC09`).
 - `src/derivatives/intelligence/pricePathEngine.js` — Horizon-separated first-passage barrier forecast engine (`upper / lower / neither`) with frozen immutable ledger snapshots (`TC32`), explicit `HEURISTIC_UNCALIBRATED` status, and out-of-sample batch evaluator (`Brier Score`, `Log Loss`, `First-Hit Accuracy`, `Base Rate`, `Abstention` & `Ambiguous Tie` tracking).
 
+### Phase 5 + V13.1 Code Modules
+- `src/derivatives/decision/opportunityFunnel.js` — Episode-deduplicated opportunity funnel (`TC96`), single-blocker / global-AND overfilter detection (`TC81`), and multi-session coverage/inactivity diagnostics (`TC87`, `TC88`, `TC89`, excluding holidays/outages, never forcing trades or auto-loosening thresholds).
+- `src/derivatives/decision/v13DecisionCouncil.js` — 4-Class Filter Separation (Global Hard Safety -> Playbook Eligibility -> Grouped Independent Soft Scoring -> Uncertainty/Optional Fallback), Multi-Playbook OR parallel candidate generator (`SWEEP_RECLAIM`, `FAILED_BREAKOUT`, `RANGE_REVERSION`, `TREND_PULLBACK`, `BREAKOUT_CONTINUATION`), `S/A/B/C/D/F` Net-EV grading (`TC90`, `TC93`), and conservative dynamic risk sizing `qty = floor(availableRiskBudget / stressedLossPerContract)` (`TC38`, `TC77`, `TC82–TC86`, `TC94`, `TC95`).
+- `src/derivatives/execution/positionThesisMonitor.js` — Continuous position thesis integrity monitor distinguishing structural thesis invalidation (`TC44` -> `PROPOSE_EARLY_EXIT`) and profitable momentum fade (`TC45` -> `PROPOSE_REDUCE` / `PROPOSE_TIGHTEN_STOP`) from normal adverse noise (`HOLD`, never widening stops).
+
 ### Automated Tests
 - `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups (`TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, `MicrostructureRecorder`).
 - `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups (`TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD guard, latency benchmark).
 - `tests/derivatives-alert/unit/v13Phase3RadarAndVeto.test.js` — 4 test groups (`TC01–TC06`, `TC14`, `TC23`, `TC33–TC34`, `TC63`, `TC69`).
 - `tests/derivatives-alert/unit/v13Phase4RegimeAndPath.test.js` — 3 test groups (`TC07–TC09`, `TC15`, `TC32`, `TC42`, `TC57`, First-Passage Brier/LogLoss calibration evaluator).
+- `tests/derivatives-alert/unit/v13Phase5CouncilAndFunnel.test.js` — 4 test groups (`TC38`, `TC44–TC45`, `TC77`, `TC81–TC90`, `TC93–TC96`).
 
 ---
 
@@ -57,9 +64,9 @@
 
 - Command: `npm run build && npm run test:all`
 - Result: **EXIT CODE 0 (100% PASS)**
-  - `scripts/test_stock_hunter.js`: PASS
+  - `scripts/test_stock_hunter.js`: PASS (including T+ universe/watchlist checks `TC98`, `TC99`)
   - `scripts/verify_production.js`: PASS
-  - `npm run test:v10`: **119/119 PASS, 0 FAIL** (`duration_ms: 4037ms`)
+  - `npm run test:v10`: **123/123 PASS, 0 FAIL** (`duration_ms: 3987ms`)
 
 ---
 
