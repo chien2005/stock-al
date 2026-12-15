@@ -135,19 +135,42 @@ test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed C
   assert.equal(sentMessages.length, 2, 'EOD summary must stay silent when notifyFillAndCloseOnly=true');
 });
 
-test('morning routine failure runs silently in background by default and deduplicates when verbose enabled', async (t) => {
-  const silentMgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO' });
-  t.mock.method(silentMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
-  const silentNotify = t.mock.method(silentMgr, 'sendNoti', async () => true);
-  assert.equal(await silentMgr.startMorningRoutine(), false);
-  assert.equal(silentNotify.mock.callCount(), 0);
+test('morning routine failure sends 1 deduped critical Telegram alert by default and honors suppressMorningErrorAlerts', async (t) => {
+  const defaultMgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO' });
+  t.mock.method(defaultMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
+  const defaultNotify = t.mock.method(defaultMgr, 'sendNoti', async () => true);
+  assert.equal(await defaultMgr.startMorningRoutine(), false);
+  assert.equal(await defaultMgr.startMorningRoutine(), false);
+  assert.equal(defaultNotify.mock.callCount(), 1, '08:59 login failure must send exactly 1 deduped Telegram alert so user is not blind all day');
+  assert.match(defaultMgr.lastMorningError, /Temporary timeout/);
 
-  const verboseMgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO', notifyFillAndCloseOnly: false });
-  t.mock.method(verboseMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
-  const verboseNotify = t.mock.method(verboseMgr, 'sendNoti', async () => true);
-  assert.equal(await verboseMgr.startMorningRoutine(), false);
-  assert.equal(await verboseMgr.startMorningRoutine(), false);
-  assert.equal(verboseNotify.mock.callCount(), 1);
+  const suppressedMgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    suppressMorningErrorAlerts: true,
+  });
+  t.mock.method(suppressedMgr.client, 'login', async () => ({ success: false, error: 'Temporary timeout' }));
+  const suppressedNotify = t.mock.method(suppressedMgr, 'sendNoti', async () => true);
+  assert.equal(await suppressedMgr.startMorningRoutine(), false);
+  assert.equal(suppressedNotify.mock.callCount(), 0);
+});
+
+test('EntradeClient.login recovers numeric investorId from JWT even when configured investorId is null/non-numeric', async (t) => {
+  const client = new EntradeClient({
+    env: 'DEMO',
+    username: 'demo-user',
+    password: 'demo-password',
+    investorId: null,
+  });
+
+  const jwtPayload = Buffer.from(JSON.stringify({ investorId: '1000072805', exp: Math.floor(Date.now() / 1000) + 3600 })).toString('base64url');
+  const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${jwtPayload}.sig`;
+  t.mock.method(axios, 'post', async () => ({ status: 200, data: { token: fakeJwt } }));
+  t.mock.method(client, 'syncMarginPortfolio', async () => 34);
+
+  const loginRes = await client.login();
+  assert.equal(loginRes.success, true);
+  assert.equal(client.investorId, 1000072805);
 });
 
 // V11 Amendment for A21 (formerly line 113): DEMO failure NEVER creates fake paper position; paper simulation lives in isolated PaperExecutionAdapter

@@ -44,6 +44,8 @@ async function sendDerivativesMessage(msg, opts) {
 let _dayManager = null;
 let _pollInFlight = false;
 let _fastTickInFlight = false;
+let _lastMorningRetryAt = 0;
+const MORNING_RETRY_COOLDOWN_MS = 60 * 1000;
 
 const OMS_STATE_FILE_PATH = path.join(__dirname, '../../data/entrade_oms_state.json');
 
@@ -65,10 +67,16 @@ async function _ensureMorningReconciledForToday() {
   if (!config.entradeDemoEnabled) return;
   const dayMgr = getDayManager();
   const todayStr = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
-  if (dayMgr.lastMorningDate !== todayStr || dayMgr.omsState === 'RECONCILING') {
-    await dayMgr.startMorningRoutine();
-    _syncStateFromOms();
+  const needsMorning = dayMgr.lastMorningDate !== todayStr || dayMgr.omsState === 'RECONCILING';
+  if (!needsMorning) return;
+  const now = Date.now();
+  if (_lastMorningRetryAt > 0 && (now - _lastMorningRetryAt) < MORNING_RETRY_COOLDOWN_MS && dayMgr.lastMorningError) {
+    return;
   }
+  _lastMorningRetryAt = now;
+  const ok = await dayMgr.startMorningRoutine();
+  if (ok) _lastMorningRetryAt = 0;
+  _syncStateFromOms();
 }
 
 function _syncStateFromOms() {
@@ -1709,6 +1717,15 @@ async function fastTickCycle() {
 
   _fastTickInFlight = true;
   try {
+    // Luôn bảo đảm đã đối soát đầu ngày / đồng bộ lệnh tồn trước khi đọc tick (tránh bỏ sót 08:59 khi VPS snapshot tạm lỗi!)
+    if (config.entradeDemoEnabled) {
+      try {
+        await _ensureMorningReconciledForToday();
+      } catch (e) {
+        console.error('   ⚠️ [DayManager MorningSync] error:', e.message);
+      }
+    }
+
     const futuresPrice = await dataFetcher.fetchRealtimeFuturesPrice();
     if (!futuresPrice || !futuresPrice.price) return;
 
@@ -1733,7 +1750,6 @@ async function fastTickCycle() {
     try {
       const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
       if (dayMgr) {
-        await _ensureMorningReconciledForToday();
         if (!dayMgr.activePosition && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
           await dayMgr.syncPendingStateWithBroker();
           _syncStateFromOms();

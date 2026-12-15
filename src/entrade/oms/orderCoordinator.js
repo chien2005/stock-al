@@ -738,19 +738,22 @@ class OrderCoordinator {
 
     let submitRes = await this.adapter.submitOrder(closeIntent);
 
-    // Auto-Price Marketable LO Fallback for exit (SL/TP/EOD) if MTL is rejected (non-TLS), avoiding stuck positions on fast markets!
+    // Auto-Price Marketable LO Fallback for exit (SL/TP/EOD) if MTL is rejected (non-TLS, non-paused), avoiding stuck positions on fast markets!
     const allowCloseAutoFallback = entradeConfig.riskRules.enableAutoPriceLoFallback !== false;
     const isHardStopOrUrgent = /STOP|FLASH|EOD|DRIFT|SHOCK/i.test(String(reasonCode || ''));
     const closeRefPrice = Number.isFinite(triggerPrice) && triggerPrice > 0
       ? triggerPrice
       : (pos.lastPrice || pos.avgEntryPrice);
+    const nonRetryableCloseError = /TLS|LIVE_MODE|MISSING_CREDENTIAL|SESSION_PAUSED|EXCHANGE SESSION PAUSED/i.test(
+      `${submitRes.code || ''} ${submitRes.error || ''}`
+    );
     if (
       allowCloseAutoFallback &&
       submitRes.outcome === 'REJECTED' &&
       !submitRes.isTlsError &&
+      !nonRetryableCloseError &&
       closeIntent.orderType === 'MTL' &&
-      Number.isFinite(closeRefPrice) &&
-      /MTL|ORDER_TYPE|MATCH|PRICE|LIMIT/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`)
+      Number.isFinite(closeRefPrice)
     ) {
       const slipPts = isHardStopOrUrgent
         ? (entradeConfig.riskRules.slAutoLoSlippagePts ?? 0.8)

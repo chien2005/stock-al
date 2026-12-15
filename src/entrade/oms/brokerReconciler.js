@@ -18,8 +18,8 @@ class BrokerReconciler {
     journal = null,
     clock = null,
     emergencyDefaultStopPts = entradeConfig.riskRules.maxInitialSL || 5.8,
-    verifyPollAttempts = 3,
-    verifyPollIntervalMs = 250,
+    verifyPollAttempts = 4,
+    verifyPollIntervalMs = 350,
   }) {
     this.adapter = adapter;
     this.positionStore = positionStore;

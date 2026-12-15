@@ -113,6 +113,7 @@ function startBotHandler() {
     bot.onText(/^\/f1stats\b/i, handleF1StatsCommand);
     bot.onText(/^\/(f1ssi|psflow|ke|f1ke)\b/i, handleF1SsiVpsCommand);
     bot.onText(/^\/(psnoti|radar)\b/i, handlePsNotiCommand);
+    bot.onText(/^\/(demo|psdemo|entrade)(?:\s+(sync|reconcile))?\b/i, handleEntradeDemoCommand);
 
     bot.on('polling_error', (error) => {
       if (error.code !== 'ETELEGRAM') {
@@ -152,6 +153,7 @@ async function handleHelpCommand(msg) {
     `<code>/sl VCB 63.0</code> - Nâng Stop Loss thủ công (không hạ thấp hơn SL cũ)\n` +
     `<code>/danhmuc</code> | <code>/thongke</code> | <code>/resetkill</code>\n\n` +
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
+    `<code>/demo</code> (hoặc <code>/demo sync</code>) - Kiểm tra &amp; đối soát nhanh Entrade Demo OMS\n` +
     `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) &amp; đang kê (VPS) + Δ\n` +
     `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
     `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
@@ -923,6 +925,99 @@ async function handlePsNotiCommand(msg) {
     await bot.sendMessage(chatId, '✅ Đã bắn xong bản tin Radar PS (có SSI & VPS)!');
   } catch (e) {
     await bot.sendMessage(chatId, `❌ Lỗi bắn Radar PS: ${e.message}`);
+  }
+}
+
+async function handleEntradeDemoCommand(msg, match) {
+  const chatId = msg.chat.id;
+  const action = String(match?.[2] || '').trim().toLowerCase();
+  try {
+    const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
+    const dm = getDayManager();
+
+    if (action === 'sync' || action === 'reconcile') {
+      await bot.sendMessage(chatId, '🔄 Đang đăng nhập & đối soát lại tài khoản Entrade Demo...');
+      await dm.startMorningRoutine({ force: true });
+      syncStateFromOms();
+    }
+
+    let liveBalanceText = 'N/A';
+    let liveDealsText = 'Chưa truy vấn';
+    if (dm?.client && dm.executionMode === 'DEMO') {
+      try {
+        if (!dm.client.isLoggedIn) {
+          await dm.client.login();
+        }
+        if (dm.client.isLoggedIn) {
+          const bal = await dm.client.getAccountBalance().catch(() => null);
+          const cash = bal?.cashBalance ?? bal?.equity ?? dm.currentEquity;
+          if (Number.isFinite(Number(cash)) && Number(cash) > 0) {
+            liveBalanceText = `${Math.round(Number(cash)).toLocaleString('vi-VN')}đ`;
+          }
+          const dealsRes = await dm.client.getDealsResult().catch(() => ({ ok: false, deals: [] }));
+          if (dealsRes?.ok) {
+            const openDeals = (dealsRes.deals || []).filter((d) => {
+              const status = String(d?.status || '').toUpperCase();
+              const closed = ['CLOSED', 'DONE', 'COMPLETED', 'SETTLED', 'CANCELLED'].includes(status);
+              const openQty = Math.max(0, Number(d?.openQuantity ?? (Number(d?.quantity || 0) - Number(d?.closedQuantity || 0))));
+              return !closed && openQty > 0;
+            });
+            if (openDeals.length === 0) {
+              liveDealsText = '0 HĐ (FLAT)';
+            } else {
+              liveDealsText = openDeals.map((d) => {
+                const rawSide = String(d?.side || d?.position || '').toUpperCase();
+                const side = (rawSide === 'NB' || rawSide === 'BUY' || rawSide === 'LONG') ? 'LONG' : 'SHORT';
+                const qty = Math.max(0, Number(d?.openQuantity ?? (Number(d?.quantity || 0) - Number(d?.closedQuantity || 0))));
+                const px = Number(d?.costPrice || d?.averageCostPrice || d?.avgPrice || d?.openPrice || 0);
+                return `${side} ${qty} HĐ ${d?.symbol || 'VN30F1M'} @ ${px > 0 ? px.toFixed(1) : 'N/A'}`;
+              }).join(' | ');
+            }
+          } else {
+            liveDealsText = `⚠️ Lỗi đọc deals (${dealsRes?.error || 'UNKNOWN'})`;
+          }
+        } else {
+          liveDealsText = `⚠️ Chưa đăng nhập Entrade (${dm.lastMorningError || 'LOGIN_FAILED'})`;
+        }
+      } catch (e) {
+        liveDealsText = `⚠️ ${e.message}`;
+      }
+    }
+
+    const pos = dm?.activePosition || null;
+    const rev = process.env.RENDER_GIT_COMMIT ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7) : 'local';
+    const lines = [
+      `🤖 <b>TRẠNG THÁI ENTRADE DEMO OMS</b>`,
+      `• <b>Chế độ:</b> ${dm?.executionMode || config.executionMode} | DemoEnabled: ${config.entradeDemoEnabled ? 'ON' : 'OFF'} | Mặc định: <b>${dm?.defaultContracts || 5} HĐ</b>`,
+      `• <b>OMS State:</b> <code>${dm?.omsState || 'N/A'}</code>${dm?.isHalted ? ` 🛑 HALT (${dm.haltReason || 'UNKNOWN'})` : ' ✅ Sẵn sàng'}`,
+      `• <b>Đối soát 08:59 gần nhất:</b> ${dm?.lastMorningDate || 'Chưa chạy hôm nay'}`,
+      `• <b>Sàn Entrade (Live):</b> ${liveDealsText}`,
+      `• <b>Số dư khả dụng:</b> ${liveBalanceText}`,
+    ];
+
+    if (pos) {
+      const qty = Number(pos.confirmedQty || pos.qty || 0);
+      const entry = Number(pos.avgEntryPrice || pos.entryPrice || 0);
+      const sl = Number(pos.hardStop || pos.slPrice || 0);
+      lines.push(
+        `• <b>Vị thế Bot đang giữ:</b> <b>${pos.side} ${qty} HĐ</b> (${pos.contractId || 'VN30F1M'}) @ <b>${entry > 0 ? entry.toFixed(1) : 'N/A'}</b>`,
+        `  └ SL: <b>${sl > 0 ? sl.toFixed(1) : 'N/A'}</b> | TP1: <b>${pos.tp1 ? Number(pos.tp1).toFixed(1) : 'N/A'}</b>${pos.tp1Hit ? '✅' : ''} | TP2: <b>${pos.tp2 ? Number(pos.tp2).toFixed(1) : 'N/A'}</b>${pos.tp2Hit ? '✅' : ''} | TP3: <b>${pos.tp3 ? Number(pos.tp3).toFixed(1) : 'N/A'}</b>`
+      );
+    } else {
+      lines.push(`• <b>Vị thế Bot đang giữ:</b> Trống vị thế (FLAT) — đang rình điểm vào mới`);
+    }
+
+    if (dm?.lastMorningError) {
+      lines.push(`• ⚠️ <b>Lỗi 08:59 gần nhất:</b> <code>${String(dm.lastMorningError).slice(0, 140)}</code>`);
+    }
+    if (dm?.lastCloseError) {
+      lines.push(`• ⚠️ <b>Lỗi đóng lệnh gần nhất:</b> <code>${String(dm.lastCloseError).slice(0, 140)}</code>`);
+    }
+    lines.push(`• <i>Build: ${rev} | Dùng <code>/demo sync</code> để đối soát lại ngay</i>`);
+
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi kiểm tra Entrade Demo: ${e.message}`);
   }
 }
 

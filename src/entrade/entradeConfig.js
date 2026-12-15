@@ -203,17 +203,20 @@ const entradeConfig = {
   },
 
   // Zero hardcoded credentials or personal identifiers (A12)
-  credentials: {
-    username: cleanEnvString(process.env.ENTRADE_USERNAME),
-    password: cleanEnvString(process.env.ENTRADE_PASSWORD),
-    investorId: parseOptionalInt(process.env.ENTRADE_INVESTOR_ID),
-    investorIdFromEnv: Boolean(cleanEnvString(process.env.ENTRADE_INVESTOR_ID)),
-    investorAccountIdDemo: parseOptionalInt(process.env.ENTRADE_ACCOUNT_ID_DEMO),
-    investorAccountIdLive: null,
-    bankMarginPortfolioId: parseOptionalInt(process.env.ENTRADE_MARGIN_PORTFOLIO_ID) || 34,
-    ownerName: cleanEnvString(process.env.ENTRADE_OWNER_NAME) || null,
-    chatIdTradingDemo: cleanEnvString(process.env.TELEGRAM_CHAT_ID_TRADING_DEMO) || null,
-  },
+  credentials: (() => {
+    const parsedInvestorId = parseOptionalInt(process.env.ENTRADE_INVESTOR_ID);
+    return {
+      username: cleanEnvString(process.env.ENTRADE_USERNAME),
+      password: cleanEnvString(process.env.ENTRADE_PASSWORD),
+      investorId: parsedInvestorId,
+      investorIdFromEnv: Number.isSafeInteger(parsedInvestorId),
+      investorAccountIdDemo: parseOptionalInt(process.env.ENTRADE_ACCOUNT_ID_DEMO),
+      investorAccountIdLive: null,
+      bankMarginPortfolioId: parseOptionalInt(process.env.ENTRADE_MARGIN_PORTFOLIO_ID) || 34,
+      ownerName: cleanEnvString(process.env.ENTRADE_OWNER_NAME) || null,
+      chatIdTradingDemo: cleanEnvString(process.env.TELEGRAM_CHAT_ID_TRADING_DEMO) || null,
+    };
+  })(),
 
   riskRules,
   strategyRules,

@@ -38,11 +38,14 @@ class AutonomousDayManager {
     this.notifyFillAndCloseOnly = options.notifyFillAndCloseOnly !== undefined
       ? Boolean(options.notifyFillAndCloseOnly)
       : (String(process.env.TRADING_DEMO_NOTIFY_VERBOSE || '').toLowerCase() !== 'true');
+    this.suppressMorningErrorAlerts = Boolean(options.suppressMorningErrorAlerts);
 
     this.morningRun = null;
     this.lastMorningDate = null;
     this.lastMorningNotiDate = null;
     this.lastMorningFailureDate = null;
+    this.lastMorningError = null;
+    this.lastCloseError = null;
     this.dateStr = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
     this.initialEquity = options.initialEquity ?? null;
@@ -188,9 +191,15 @@ class AutonomousDayManager {
     this.dateStr = date;
     const loginRes = await this.client.login();
     if (!loginRes.success) {
+      this.lastMorningError = `${loginRes.code || 'LOGIN_FAILED'}: ${loginRes.error || 'Unknown error'}`;
       if (this.lastMorningFailureDate !== date) {
         this.lastMorningFailureDate = date;
-        this._dispatchBackgroundLog(`⚠️ [08:59] Không thể đăng nhập Entrade DEMO: ${loginRes.error}`);
+        const errMsg = `⚠️ <b>[08:59 LỖI ĐĂNG NHẬP ENTRADE DEMO]</b>\n• Mã lỗi: <code>${loginRes.code || 'LOGIN_FAILED'}</code>\n• Chi tiết: ${loginRes.error || 'Unknown'}\n• Kiểm tra biến môi trường Render (<code>ENTRADE_USERNAME</code>, <code>ENTRADE_PASSWORD</code>, đảm bảo <code>ENTRADE_TLS_INSECURE</code> không bật true).`;
+        if (this.notifyFillAndCloseOnly && this.suppressMorningErrorAlerts) {
+          this._dispatchBackgroundLog(errMsg);
+        } else {
+          this._dispatchNotiNonBlocking(errMsg);
+        }
       }
       return false;
     }
@@ -213,11 +222,17 @@ class AutonomousDayManager {
     }
 
     if (!recon.ok) {
-      this._dispatchBackgroundLog(
-        `🛑 [OMS HALTED] Đối soát đầu ngày thất bại (${recon.reasonCode}). Đã khóa mở vị thế mới.`
-      );
+      this.lastMorningError = `RECONCILE_FAILED: ${recon.reasonCode}`;
+      if (this.lastMorningFailureDate !== date) {
+        this.lastMorningFailureDate = date;
+        this._dispatchNotiNonBlocking(
+          `🛑 <b>[08:59 LỖI ĐỐI SOÁT ENTRADE DEMO]</b>\n• Lý do: <code>${recon.reasonCode}</code>\n• Bot tạm khóa mở mới và sẽ tự thử đối soát lại sau 60s (hoặc gõ <code>/demo sync</code>).`
+        );
+      }
       return false;
     }
+
+    this.lastMorningError = null;
 
     // Đầu ngày mới đã đối soát thành công với sàn -> gỡ latch cầu dao vận hành của phiên trước (nếu không phải lỗi bảo mật TLS/LIVE)
     if (canRecoverHalt && this.oms.riskGate.circuitBreakerLatched) {
@@ -876,8 +891,9 @@ ${resultIcon}${suffix}
       return null;
     }
 
-    // Rejected or unknown -> exposure remains OPEN / RECONCILING, ZERO PnL booked, log silently in background (O07)
+    // Rejected or unknown -> exposure remains OPEN / RECONCILING, ZERO PnL booked, alert clearly on close error (O07)
     if (!res.closed && !res.partial) {
+      this.lastCloseError = `${res.reasonCode}${res.error ? `: ${res.error}` : ''}`;
       if (this.activePosition) {
         this.exitArbiter.clearClosedEpoch(this.activePosition);
       }
@@ -886,6 +902,7 @@ ${resultIcon}${suffix}
       );
       return null;
     }
+    this.lastCloseError = null;
 
     const trade = res.trade;
     const summary = this.oms.fillLedger.getSummary();

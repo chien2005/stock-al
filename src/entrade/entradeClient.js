@@ -149,7 +149,7 @@ class EntradeClient {
         this.token = res.data.token;
         try {
           const payload = JSON.parse(Buffer.from(this.token.split('.')[1], 'base64url').toString('utf8'));
-          if (payload.investorId && !entradeConfig.credentials.investorIdFromEnv) {
+          if (payload.investorId && (!Number.isSafeInteger(this.investorId) || !entradeConfig.credentials.investorIdFromEnv)) {
             this.investorId = Number(payload.investorId);
           }
           if (payload.fullName) {

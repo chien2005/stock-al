@@ -240,10 +240,22 @@ async function main() {
   // ─── 6. DERIVATIVES VN30F ENGINE (V11.2 AI TRADING + KNOWLEDGE BRIDGE) ──
   // Gộp toàn bộ nguồn dữ liệu PS (OI, Evening Plan, Radar Fibo, Flow) vào ExperienceLedger & KnowledgeStore, không bắn noti group PS
   const knowledgeBridge = initMarketKnowledgeBridge();
-  const { getDayManager } = require('./derivatives/volumeScalper');
+  const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
   getDayManager().learningBridge = knowledgeBridge;
   startVolumeScalper();
   startDerivativeAlerts();
+
+  // Nếu bot khởi động/wake-up trong khung giờ giao dịch (08:45-14:45), tự đối soát Entrade ngay
+  if (config.entradeDemoEnabled && isCurrentInstanceActive() && isWeekday() && require('./stock_hunter/core/calendar').isTradingDay()) {
+    const vnBoot = new Date(new Date().toLocaleString('en-US', { timeZone: config.timezone }));
+    const bootMin = vnBoot.getHours() * 60 + vnBoot.getMinutes();
+    if (bootMin >= 8 * 60 + 45 && bootMin <= 14 * 60 + 45) {
+      Promise.resolve()
+        .then(() => getDayManager().startMorningRoutine({ force: false }))
+        .then(() => syncStateFromOms())
+        .catch((err) => console.error('🌅 [Entrade Boot Reconcile] Lỗi:', err.message));
+    }
+  }
 
   cron.schedule('59 8 * * 1-5', async () => {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
@@ -330,6 +342,36 @@ async function main() {
   const server = http.createServer((req, res) => {
     const uptime = Math.floor((Date.now() - startedAt.getTime()) / 1000);
     if (req.url === '/health') {
+      let entradeDemo = null;
+      try {
+        const dm = getDayManager();
+        const activePos = dm?.activePosition || null;
+        entradeDemo = {
+          omsState: dm?.omsState || null,
+          isHalted: Boolean(dm?.isHalted),
+          haltReason: dm?.haltReason || null,
+          defaultContracts: dm?.defaultContracts || null,
+          lastMorningDate: dm?.lastMorningDate || null,
+          lastMorningError: dm?.lastMorningError || null,
+          lastCloseError: dm?.lastCloseError || null,
+          investorIdResolved: Number.isSafeInteger(dm?.client?.investorId),
+          activePosition: activePos ? {
+            contractId: activePos.contractId || null,
+            side: activePos.side || null,
+            confirmedQty: Number(activePos.confirmedQty || activePos.qty || 0),
+            avgEntryPrice: activePos.avgEntryPrice ?? activePos.entryPrice ?? null,
+            hardStop: activePos.hardStop ?? activePos.slPrice ?? null,
+            tp1: activePos.tp1 ?? null,
+            tp2: activePos.tp2 ?? null,
+            tp3: activePos.tp3 ?? null,
+            tp1Hit: Boolean(activePos.tp1Hit),
+            tp2Hit: Boolean(activePos.tp2Hit),
+          } : null,
+        };
+      } catch (e) {
+        entradeDemo = { error: e.message };
+      }
+
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         status: 'ok',
@@ -340,6 +382,7 @@ async function main() {
         entradeDemoEnabled: config.entradeDemoEnabled,
         aiTradingNotifyFillCloseOnly: config.aiTradingNotifyFillCloseOnly,
         disablePsGroupNotifications: config.telegram.disablePsGroupNotifications,
+        entradeDemo,
         v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),
         uptimeSeconds: uptime,
@@ -358,8 +401,12 @@ async function main() {
   });
 
   // ─── 8. KEEP-ALIVE 24/24 (Chống Render Free Tier ngủ đông sau 15p) ──
-  const RENDER_URL = process.env.RENDER_EXTERNAL_URL || process.env.RENDER_SERVICE_URL || process.env.PING_URL || 'https://vn-stock-bot.onrender.com';
-  if (process.env.RENDER || process.env.NODE_ENV === 'production' || process.env.RENDER_EXTERNAL_URL || process.env.PING_URL) {
+  const explicitRenderUrl = process.env.RENDER_EXTERNAL_URL || process.env.RENDER_SERVICE_URL || process.env.PING_URL || '';
+  const RENDER_URL = explicitRenderUrl || 'https://vn-stock-bot.onrender.com';
+  if (process.env.RENDER || process.env.NODE_ENV === 'production' || explicitRenderUrl) {
+    if (!explicitRenderUrl) {
+      console.warn('⚠️ [Keep-Alive] Chưa có RENDER_EXTERNAL_URL / PING_URL! Đang fallback về https://vn-stock-bot.onrender.com — nếu không phải URL thật của dịch vụ này, Render Free Tier sẽ ngủ đông sau 15 phút!');
+    }
     const axios = require('axios');
     const pingUrl = `${RENDER_URL.replace(/\/+$/, '')}/health`;
     setInterval(() => {
