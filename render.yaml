@@ -43,6 +43,8 @@ services:
         value: "true"
       - key: AI_TRADING_NOTIFY_FILL_CLOSE_ONLY
         value: "true"
+      - key: NOTIFY_ON_DEPLOY
+        value: "true"
       - key: DISABLE_PS_GROUP_NOTIFICATIONS
         value: "true"
       - key: V11_DATA_GATE

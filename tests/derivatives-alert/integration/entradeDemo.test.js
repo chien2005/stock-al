@@ -1001,3 +1001,52 @@ test('Overnight dual-plan PA-B: Entrade resets cost price at 09:00 open (1774.6 
   assert.equal(manager.activePosition.tp1Hit, true);
   assert.equal(manager.activePosition.hardStop, 1768.8);
 });
+
+test('Render deployNotifier skips locally, fires on Render to AI Trading Demo with live deals & ACTIVE_DAYS status', async () => {
+  const { shouldNotifyOnDeploy, sendRenderDeploySuccessNotification } = require('../../../src/entrade/deployNotifier');
+
+  assert.equal(shouldNotifyOnDeploy({}), false);
+  assert.equal(shouldNotifyOnDeploy({ RENDER: 'true' }), true);
+  assert.equal(shouldNotifyOnDeploy({ RENDER: 'true', NOTIFY_ON_DEPLOY: 'false' }), false);
+  assert.equal(shouldNotifyOnDeploy({ NOTIFY_ON_DEPLOY: 'true' }), true);
+
+  const sent = [];
+  const mockDayManager = {
+    defaultContracts: 5,
+    client: {
+      isLoggedIn: false,
+      login: async () => ({ success: true }),
+      getAccountBalance: async () => ({ cashBalance: 939197802 }),
+      getDealsResult: async () => ({
+        ok: true,
+        deals: [{ symbol: '41I1GC000', side: 'NS', openQuantity: 2, costPrice: 1774.6, status: 'OPEN' }],
+      }),
+    },
+  };
+
+  // Skips on local environment
+  const localRes = await sendRenderDeploySuccessNotification({
+    dayManager: mockDayManager,
+    env: {},
+    sendFn: async (m) => { sent.push(m); return true; },
+  });
+  assert.equal(localRes.skipped, true);
+  assert.equal(sent.length, 0);
+
+  // Fires on Render environment with complete summary
+  const renderRes = await sendRenderDeploySuccessNotification({
+    dayManager: mockDayManager,
+    pingUrl: 'https://my-bot.onrender.com/health',
+    hasExplicitPingUrl: true,
+    env: { RENDER: 'true', RENDER_GIT_COMMIT: '2aa6531abcdef', RENDER_SERVICE_NAME: 'vn-stock-bot', ACTIVE_DAYS: 'all' },
+    isActiveFn: () => true,
+    sendFn: async (m) => { sent.push(m); return true; },
+  });
+  assert.equal(renderRes.sent, true);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /BUILD &amp; DEPLOY RENDER THÀNH CÔNG/);
+  assert.match(sent[0], /2aa6531/);
+  assert.match(sent[0], /ACTIVE hôm nay/);
+  assert.match(sent[0], /SHORT 2 HĐ.*1774\.6/);
+  assert.match(sent[0], /939\.197\.802/);
+});

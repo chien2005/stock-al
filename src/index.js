@@ -44,6 +44,7 @@ const {
   stopDerivativeAlerts,
 } = require('./derivatives');
 const { initMarketKnowledgeBridge, getMarketKnowledgeBridge } = require('./derivatives/learning');
+const { sendRenderDeploySuccessNotification } = require('./entrade/deployNotifier');
 
 const startedAt = new Date();
 const lastJobRun = {};
@@ -396,19 +397,15 @@ async function main() {
     res.end(`<h3>VN Stock Bot — AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion}</h3><p>Mode: ${STOCK_HUNTER_CONFIG.mode} | Uptime: ${uptime}s</p>`);
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Health server listening on port ${PORT}`);
-  });
-
   // ─── 8. KEEP-ALIVE 24/24 (Chống Render Free Tier ngủ đông sau 15p) ──
   const explicitRenderUrl = process.env.RENDER_EXTERNAL_URL || process.env.RENDER_SERVICE_URL || process.env.PING_URL || '';
   const RENDER_URL = explicitRenderUrl || 'https://vn-stock-bot.onrender.com';
+  const pingUrl = `${RENDER_URL.replace(/\/+$/, '')}/health`;
   if (process.env.RENDER || process.env.NODE_ENV === 'production' || explicitRenderUrl) {
     if (!explicitRenderUrl) {
       console.warn('⚠️ [Keep-Alive] Chưa có RENDER_EXTERNAL_URL / PING_URL! Đang fallback về https://vn-stock-bot.onrender.com — nếu không phải URL thật của dịch vụ này, Render Free Tier sẽ ngủ đông sau 15 phút!');
     }
     const axios = require('axios');
-    const pingUrl = `${RENDER_URL.replace(/\/+$/, '')}/health`;
     setInterval(() => {
       axios.get(pingUrl, { timeout: 15000 }).then((res) => {
         console.log(`🏓 Keep-alive 24/24: ${res.status} OK (${new Date().toLocaleTimeString('vi-VN', { timeZone: config.timezone })})`);
@@ -418,6 +415,18 @@ async function main() {
     }, 4 * 60 * 1000);
     console.log(`🏓 Keep-alive 24/24 active: ${pingUrl} (mỗi 4 phút)`);
   }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Health server listening on port ${PORT}`);
+    // ─── 9. BẮN NOTI BUILD & DEPLOY RENDER THÀNH CÔNG SANG AI TRADING DEMO ──
+    setTimeout(() => {
+      sendRenderDeploySuccessNotification({
+        dayManager: getDayManager(),
+        pingUrl,
+        hasExplicitPingUrl: Boolean(explicitRenderUrl),
+      }).catch((err) => console.warn('⚠️ [Deploy Noti]:', err.message));
+    }, 1500);
+  });
 }
 
 process.on('unhandledRejection', (reason) => {
