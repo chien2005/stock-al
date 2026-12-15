@@ -23,15 +23,26 @@ class ProfitLockGuard {
     const confirmedQty = Number(positionView.confirmedQty ?? positionView.quantity ?? 1);
     if (!Number.isInteger(confirmedQty) || confirmedQty < 2) return 0;
 
+    if (stage === 'HALF_SL') {
+      const ratio = this.rules.halfSlCutRatio ?? 0.6;
+      const rawQty = Math.round(confirmedQty * ratio);
+      return Math.min(confirmedQty - 1, Math.max(1, rawQty));
+    }
+
     const initialQty = Number.isInteger(positionView.initialQty) && positionView.initialQty >= confirmedQty
       ? positionView.initialQty
       : confirmedQty;
+
+    // Nếu trước TP1 vị thế bị hạ bớt (do 50% SL hoặc trader/margin chốt tay còn 2,3,4 HĐ) -> tính theo số HĐ thực tế đang cầm
+    const baseQty = (stage === 'TP1' && !positionView.tp1Hit && confirmedQty < initialQty)
+      ? confirmedQty
+      : initialQty;
 
     const ratio = stage === 'TP1'
       ? (this.rules.tp1ScaleOutRatio ?? 0.6)
       : (this.rules.tp2ScaleOutRatio ?? 0.2);
 
-    const rawQty = Math.round(initialQty * ratio);
+    const rawQty = Math.round(baseQty * ratio);
     return Math.min(confirmedQty - 1, Math.max(1, rawQty));
   }
 
@@ -120,11 +131,47 @@ class ProfitLockGuard {
 
     const isLong = pos.side === 'LONG';
     const entryPrice = Number(pos.avgEntryPrice ?? pos.entryPrice);
+    const hardStop = Number(pos.hardStop ?? pos.currentSL);
     const rawPoints = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
     const tp1Pts = this.rules.tp1Points ?? 3.0;
     const tp1Lock = this.rules.tp1LockOffset ?? 0.0;
     const tp2Pts = this.rules.tp2Points ?? 6.5;
     const tp2Lock = this.rules.tp2LockOffset ?? 4.0;
+
+    // 0. Quản trị rủi ro 50% SL: Giá đi ngược >= 50% khoảng cách SL gốc (chưa chạm hardStop) -> hạ 60% vị thế đang có (VD: 5 HĐ -> hạ 3 HĐ, giữ 2 HĐ)
+    const confirmedQty = Number(pos.confirmedQty ?? pos.quantity ?? 1);
+    const isLosingStop = Number.isFinite(hardStop) && (isLong ? hardStop < entryPrice : hardStop > entryPrice);
+    if (
+      this.rules.halfSlCutEnabled !== false &&
+      !pos.halfSlCutDone &&
+      !pos.tp1Hit &&
+      !pos.isLocked &&
+      isLosingStop &&
+      Number.isInteger(confirmedQty) &&
+      confirmedQty >= 2
+    ) {
+      const slDistance = isLong ? (entryPrice - hardStop) : (hardStop - entryPrice);
+      const adversePts = -rawPoints;
+      const halfThreshold = slDistance * (this.rules.halfSlThresholdRatio ?? 0.5);
+      if (slDistance >= 1.5 && adversePts >= halfThreshold && adversePts < slDistance) {
+        const cutQty = this.computeScaleOutQty(pos, 'HALF_SL');
+        if (cutQty > 0) {
+          return {
+            positionId: pos.positionId || pos.id,
+            positionEpoch: pos.epoch ?? 1,
+            observedAt,
+            ruleId: 'HALF_SL_RISK_REDUCE_60',
+            priority: EXIT_PRIORITY.P2_INVALIDATION,
+            action: 'REDUCE',
+            closeQty: cutQty,
+            tpMilestone: 'HALF_SL',
+            triggerPrice: currentPrice,
+            reasonCode: 'HALF_SL_PARTIAL_CUT',
+            reasonText: `Giá đi ngược đạt 50% SL (${currentPrice.toFixed(1)} | -${adversePts.toFixed(1)}đ / -${slDistance.toFixed(1)}đ) -> Tự động hạ 60% (${cutQty} HĐ), giữ ${confirmedQty - cutQty} HĐ tới SL ${hardStop.toFixed(1)}`,
+          };
+        }
+      }
+    }
 
     // 1. TP1 (+3.0đ): Chốt 60% (3/5 HĐ) và dời SL về giá vốn
     if (!pos.tp1Hit && rawPoints >= tp1Pts) {

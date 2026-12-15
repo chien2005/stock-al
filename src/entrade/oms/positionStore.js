@@ -144,6 +144,9 @@ class PositionStore {
     tp2Hit = false,
     tp1ClosedQty = 0,
     tp2ClosedQty = 0,
+    halfSlCutDone = false,
+    halfSlCutQty = 0,
+    holdingOvernightBigTrend = false,
     isOvernightRestored = false,
     postOpenPriceSynced = null,
     brokerDealVerified = false,
@@ -219,6 +222,9 @@ class PositionStore {
       tp2Hit: Boolean(tp2Hit),
       tp1ClosedQty: Number.isInteger(tp1ClosedQty) ? tp1ClosedQty : 0,
       tp2ClosedQty: Number.isInteger(tp2ClosedQty) ? tp2ClosedQty : 0,
+      halfSlCutDone: Boolean(halfSlCutDone),
+      halfSlCutQty: Number.isInteger(halfSlCutQty) ? halfSlCutQty : 0,
+      holdingOvernightBigTrend: Boolean(holdingOvernightBigTrend),
       isOvernightRestored: Boolean(isOvernightRestored),
       postOpenPriceSynced: postOpenPriceSynced !== null ? Boolean(postOpenPriceSynced) : !Boolean(isOvernightRestored),
       brokerDealVerified: Boolean(brokerDealVerified),
@@ -436,6 +442,8 @@ class PositionStore {
     if (newTpTarget) this.position.tpTarget = newTpTarget;
     this.position.tp1Hit = false;
     this.position.tp2Hit = false;
+    this.position.halfSlCutDone = false;
+    this.position.holdingOvernightBigTrend = false;
     this.position.mfe = 0;
     this.position.mae = 0;
     this.position.maxProfitReached = 0;
@@ -490,6 +498,11 @@ class PositionStore {
       if (Number.isInteger(closedQty) && closedQty > 0) {
         this.position.tp2ClosedQty = (this.position.tp2ClosedQty || 0) + closedQty;
       }
+    } else if (key === 'HALF_SL') {
+      this.position.halfSlCutDone = true;
+      if (Number.isInteger(closedQty) && closedQty > 0) {
+        this.position.halfSlCutQty = (this.position.halfSlCutQty || 0) + closedQty;
+      }
     } else {
       return { updated: false, reasonCode: 'UNKNOWN_TP_MILESTONE' };
     }
@@ -507,6 +520,66 @@ class PositionStore {
       milestone: key,
       remainingQty: this.position.confirmedQty,
     };
+  }
+
+  /**
+   * Đồng bộ khối lượng vị thế đang mở khi con người chốt bớt/thêm tay hoặc sàn call margin giảm HĐ (1,2,3,4 HĐ).
+   * Giữ nguyên epoch & mức SL/TP hiện tại để bot tiếp tục quản trị mượt mà số HĐ còn lại!
+   */
+  syncExternalQuantityChange({ newConfirmedQty, newAvgEntryPrice = null, reason = 'EXTERNAL_QTY_SYNC', observedAt = null } = {}) {
+    if (!this.position || this.state !== OMS_STATES.OPEN) {
+      return { updated: false, reasonCode: 'NO_OPEN_POSITION' };
+    }
+    if (!Number.isInteger(newConfirmedQty) || newConfirmedQty <= 0) {
+      return { updated: false, reasonCode: 'INVALID_NEW_QTY' };
+    }
+    const ts = Number.isFinite(observedAt) ? observedAt : this.clock.now();
+    const prevQty = this.position.confirmedQty;
+    this.position.confirmedQty = newConfirmedQty;
+    this.position.quantity = newConfirmedQty;
+    if (newConfirmedQty > (this.position.initialQty || 0)) {
+      this.position.initialQty = newConfirmedQty;
+    }
+    if (Number.isFinite(newAvgEntryPrice) && newAvgEntryPrice > 0) {
+      this.position.avgEntryPrice = Number(newAvgEntryPrice.toFixed(1));
+      this.position.entryPrice = this.position.avgEntryPrice;
+    }
+    this.position.brokerDealVerified = true;
+    this.lastUpdatedTs = ts;
+
+    this.journal?.logEvent('EXTERNAL_QTY_SYNC', {
+      positionId: this.position.positionId,
+      contractId: this.position.contractId,
+      side: this.position.side,
+      prevQty,
+      newConfirmedQty,
+      avgEntryPrice: this.position.avgEntryPrice,
+      reason,
+    }, ts);
+    this._persistToDisk();
+    return {
+      updated: true,
+      prevQty,
+      newConfirmedQty,
+    };
+  }
+
+  markOvernightBigTrendHold({ reason = 'BIG_TREND_OVERNIGHT_HOLD', observedAt = null } = {}) {
+    if (!this.position || this.state !== OMS_STATES.OPEN) return false;
+    const ts = Number.isFinite(observedAt) ? observedAt : this.clock.now();
+    this.position.holdingOvernightBigTrend = true;
+    this.position.isOvernightRestored = true;
+    this.position.postOpenPriceSynced = false;
+    this.journal?.logEvent('BIG_TREND_OVERNIGHT_HOLD', {
+      positionId: this.position.positionId,
+      contractId: this.position.contractId,
+      side: this.position.side,
+      confirmedQty: this.position.confirmedQty,
+      hardStop: this.position.hardStop,
+      reason,
+    }, ts);
+    this._persistToDisk();
+    return true;
   }
 
   /**

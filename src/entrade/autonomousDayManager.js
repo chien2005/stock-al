@@ -31,6 +31,10 @@ class AutonomousDayManager {
     this._lastStatusReportAt = 0;
     this.pendingSyncIntervalMs = options.pendingSyncIntervalMs ?? 10 * 1000;
     this._lastPendingSyncAt = 0;
+    this.liveBrokerSyncIntervalMs = options.liveBrokerSyncIntervalMs ?? 20 * 1000;
+    this._lastLiveBrokerSyncAt = 0;
+    this.sessionKeepAliveIntervalMs = options.sessionKeepAliveIntervalMs ?? 90 * 1000;
+    this._lastSessionKeepAliveAt = 0;
     this.defaultContracts = Number.isInteger(options.defaultContracts) && options.defaultContracts > 0
       ? options.defaultContracts
       : (entradeConfig.riskRules.defaultContracts || 5);
@@ -368,20 +372,28 @@ ${sideBanner}${suffix}
     const milestone = String(closeMeta.tpMilestone || '').toUpperCase();
     const tpTitle = milestone === 'TP1'
       ? '🎯 <b>[CHỐT LỜI TP1]</b>'
-      : (milestone === 'TP2' ? '🎯 <b>[CHỐT LỜI TP2]</b>' : '⚠️ <b>[ĐÓNG MỘT PHẦN]</b>');
+      : (milestone === 'TP2'
+        ? '🎯 <b>[CHỐT LỜI TP2]</b>'
+        : (milestone === 'HALF_SL'
+          ? '⚠️ <b>[HẠ 60% VỊ THẾ TẠI 50% SL]</b>'
+          : (milestone === 'PRE_ATC_TRIM' ? '🏁 <b>[HẠ BỚT TRƯỚC ATC — GIỮ RUNNER BIG TREND]</b>' : '⚠️ <b>[ĐÓNG MỘT PHẦN]</b>')));
     const updatedSL = pos?.hardStop;
     const slTag = milestone === 'TP1'
       ? '<i>(Giá vốn)</i>'
-      : (milestone === 'TP2' ? '<i>(Giá vốn +4.0đ)</i>' : '');
+      : (milestone === 'TP2'
+        ? '<i>(Giá vốn +4.0đ)</i>'
+        : (milestone === 'HALF_SL' ? '<i>(Giữ nguyên SL gốc cho phần còn lại)</i>' : ''));
     const slLine = Number.isFinite(updatedSL)
-      ? `🛡️ <b>SL mới đã dời:</b> <code>${updatedSL.toFixed(1)}</code> ${slTag}`.trim()
+      ? `🛡️ <b>SL ${milestone === 'HALF_SL' ? 'hiện tại' : 'mới đã dời'}:</b> <code>${updatedSL.toFixed(1)}</code> ${slTag}`.trim()
       : '';
     let nextTargetLine = '';
-    if (milestone === 'TP1' && pos) {
+    if (milestone === 'HALF_SL' && pos) {
+      nextTargetLine = `⏭️ <b>Quản trị tiếp:</b> Giữ <b>${res.residualQty} HĐ</b> còn lại tới SL <code>${pos.hardStop.toFixed(1)}</code> (hoặc quay đầu đạt TP1 <code>${Number.isFinite(pos.tp1) ? pos.tp1.toFixed(1) : 'N/A'}</code>)`;
+    } else if (milestone === 'TP1' && pos) {
       const nextTp2 = Number.isFinite(pos.tp2) ? `<code>${pos.tp2.toFixed(1)}</code> (+6.5đ)` : '+6.5đ';
       nextTargetLine = `⏭️ <b>Mục tiêu kế tiếp:</b> TP2 ${nextTp2} → Chốt thêm 20%, dời SL về giá vốn +4.0đ`;
     } else if (milestone === 'TP2' && pos) {
-      const tp3Str = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code> hoặc Đảo chiều` : 'Theo sóng / Đảo chiều';
+      const tp3Str = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code> hoặc Đảo chiều / Big Trend qua đêm` : 'Theo sóng / Đảo chiều / Big Trend qua đêm';
       nextTargetLine = `⏭️ <b>Mục tiêu kế tiếp (TP3):</b> Hold <b>${res.residualQty} HĐ</b> runner đến ${tp3Str}`;
     }
 
@@ -730,6 +742,14 @@ ${resultIcon}${suffix}
         return { action: 'NO_POSITION' };
       }
     }
+
+    // Đồng bộ định kỳ với sàn trong phiên: tự bắt tình huống trader chốt/cắt tay, call margin giảm HĐ (1,2,3,4 HĐ -> tiếp tục quản trị) hoặc đóng hết (0 HĐ -> về FLAT), đồng thời giữ token luôn sống nếu trader đăng nhập App!
+    if (this.activePosition && (observedAt - this._lastLiveBrokerSyncAt >= this.liveBrokerSyncIntervalMs)) {
+      const liveSync = await this.syncOpenPositionWithBroker({ observedAt });
+      if (liveSync?.closedExternally || !this.activePosition) {
+        return { action: 'NO_POSITION', reasonCode: 'EXTERNAL_FULL_CLOSE_SYNCED' };
+      }
+    }
     const decision = this.exitArbiter.arbitrateTick({
       position: this.activePosition,
       price: currentPrice,
@@ -891,8 +911,15 @@ ${resultIcon}${suffix}
       return null;
     }
 
-    // Rejected or unknown -> exposure remains OPEN / RECONCILING, ZERO PnL booked, alert clearly on close error (O07)
+    // Rejected or unknown -> kiểm tra nhanh xem trader/margin call có vừa đóng hết hoặc hạ bớt HĐ trên sàn hay không trước khi cảnh báo!
     if (!res.closed && !res.partial) {
+      if (this.activePosition && res.reasonCode === 'BROKER_CLOSE_REJECTED') {
+        const extSync = await this.syncOpenPositionWithBroker({ force: true, observedAt: closeMeta.observedAt ?? this.clock.now() });
+        if (extSync?.closedExternally) {
+          this.lastCloseError = null;
+          return null;
+        }
+      }
       this.lastCloseError = `${res.reasonCode}${res.error ? `: ${res.error}` : ''}`;
       if (this.activePosition) {
         this.exitArbiter.clearClosedEpoch(this.activePosition);
@@ -953,14 +980,251 @@ ${resultIcon}${suffix}
   }
 
   /**
-   * 14:28 EOD — Nếu còn vị thế mở sẽ đóng qua closePosition (bắn noti ĐÓNG LỆNH),
-   * sau đó đối soát ngầm xác nhận deals === 0 trên sàn, không bắn banner tổng kết gây spam (A10, O12).
+   * Giữ phiên token Entrade luôn sống khi đang trống lệnh (FLAT):
+   * nếu trader đăng nhập bất chợt vào App Entrade khiến token cũ bị đá (401), lệnh GET nhẹ này sẽ tự relogin & cập nhật token mới ngay!
    */
-  async endOfDayReport(lastPrice = null) {
+  async keepBrokerSessionAlive({ force = false, observedAt = this.clock.now() } = {}) {
+    if (!this.client || this.executionMode !== 'DEMO') return { checked: false, skipped: true };
+    if (!force && (observedAt - this._lastSessionKeepAliveAt < this.sessionKeepAliveIntervalMs)) {
+      return { checked: false, throttled: true };
+    }
+    this._lastSessionKeepAliveAt = observedAt;
+    try {
+      const bal = await this.client.getAccountBalance();
+      if (bal?.success && Number.isFinite(bal.totalCash)) {
+        this.currentEquity = bal.totalCash;
+        this.availableCash = bal.availableCash;
+        return { checked: true, ok: true, equity: bal.totalCash };
+      }
+      return { checked: true, ok: false, code: bal?.code || 'KEEPALIVE_FAILED' };
+    } catch (err) {
+      return { checked: true, ok: false, error: err.message };
+    }
+  }
+
+  /**
+   * Đồng bộ vị thế đang mở với sàn trong phiên (tự thích nghi khi con người chốt/SL tay, call margin giảm HĐ 1,2,3,4 hoặc đóng hết về 0 HĐ).
+   * Đồng thời mỗi lần poll GET /derivative/deals cũng giữ phiên token luôn tươi (tự relogin nếu trader vừa đăng nhập App).
+   */
+  async syncOpenPositionWithBroker({ force = false, observedAt = this.clock.now() } = {}) {
+    const pos = this.activePosition;
+    if (!pos || this.omsState !== OMS_STATES.OPEN) {
+      return { synced: false, skipped: true };
+    }
+    if (!force && (observedAt - this._lastLiveBrokerSyncAt < this.liveBrokerSyncIntervalMs)) {
+      return { synced: false, throttled: true };
+    }
+    this._lastLiveBrokerSyncAt = observedAt;
+
+    try {
+      const dealsRes = await this.oms.adapter.fetchDeals();
+      if (!dealsRes || !dealsRes.success) {
+        return { synced: false, reasonCode: 'DEALS_FETCH_FAILED' };
+      }
+
+      const matchingDeal = (dealsRes.deals || []).find(
+        d => d.status === 'OPEN' && d.symbol === pos.contractId && d.side === pos.side && d.openQty > 0
+      ) || null;
+
+      // 1. Không còn deal mở trên sàn -> chỉ kết luận đã đóng hết nếu deal này ĐÃ TỪNG được xác nhận trên sàn (tránh false flat do độ trễ sàn hoặc mock tĩnh)
+      if (!matchingDeal) {
+        if (!pos.brokerDealVerified) {
+          return { synced: false, waitingBrokerMaterialize: true };
+        }
+        const prevQty = pos.confirmedQty;
+        const prevSide = pos.side;
+        const prevContract = pos.contractId;
+        this.oms.positionStore.setReconciling('EXTERNAL_FULL_CLOSE_DETECTED');
+        this.oms.positionStore.confirmFlat('EXTERNAL_FULL_CLOSE_CONFIRMED');
+        this.oms.fillLedger.entryLots = this.oms.fillLedger.entryLots.filter(l => l.contractId !== prevContract);
+        this.profitGuard = null;
+        this.exitArbiter.resetEpochTracking();
+        this._dispatchNotiNonBlocking(`
+🔄 <b>[ĐỒNG BỘ SÀN — ĐÃ ĐÓNG HẾT VỊ THẾ]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Vị thế trước đó:</b> <b>${prevSide === 'LONG' ? '🟢 LONG' : '🔴 SHORT'} ${prevQty} HĐ</b> <code>${prevContract}</code>
+✅ <b>Trạng thái sàn hiện tại:</b> <b>0 HĐ (FLAT)</b> <i>(Đã đóng tay trên App hoặc Call Margin)</i>
+🚀 Bot đã đưa trạng thái về <b>trống lệnh (FLAT)</b> và tiếp tục theo dõi tìm điểm vào lệnh mới!
+`.trim());
+        return { synced: true, closedExternally: true, prevQty };
+      }
+
+      // Đánh dấu deal đã thực sự hiện diện trên sàn
+      if (!pos.brokerDealVerified) {
+        this.oms.positionStore.position.brokerDealVerified = true;
+      }
+
+      // 2. Số lượng HĐ thực tế trên sàn khác với local (VD: 5 -> 4, 3, 2, 1 do chốt tay / call margin, hoặc trader bồi thêm HĐ)
+      if (Number.isInteger(matchingDeal.openQty) && matchingDeal.openQty > 0 && matchingDeal.openQty !== pos.confirmedQty) {
+        const prevQty = pos.confirmedQty;
+        const nextQty = matchingDeal.openQty;
+        const nextEntry = Number.isFinite(matchingDeal.avgEntryPrice) && matchingDeal.avgEntryPrice > 0
+          ? matchingDeal.avgEntryPrice
+          : pos.avgEntryPrice;
+
+        this.oms.positionStore.syncExternalQuantityChange({
+          newConfirmedQty: nextQty,
+          newAvgEntryPrice: nextEntry,
+          reason: nextQty < prevQty ? 'EXTERNAL_REDUCE_OR_MARGIN_CALL' : 'EXTERNAL_ADD_QTY',
+          observedAt,
+        });
+        this.oms.fillLedger.seedOpenExposureFromReconcile({
+          contractId: pos.contractId,
+          side: pos.side,
+          confirmedQty: nextQty,
+          avgEntryPrice: nextEntry,
+          fillTs: pos.firstFillTs,
+          dealId: matchingDeal.dealId,
+        });
+        this.profitGuard = new ProfitLockGuard(this.activePosition);
+
+        const changeVerb = nextQty < prevQty ? 'giảm' : 'tăng';
+        this._dispatchNotiNonBlocking(`
+🔄 <b>[ĐỒNG BỘ SÀN — CẬP NHẬT KHỐI LƯỢNG]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Hợp đồng:</b> <code>${pos.contractId}</code> | <b>Vị thế:</b> ${pos.side === 'LONG' ? '🟢 LONG' : '🔴 SHORT'}
+📦 <b>Khối lượng ${changeVerb}:</b> <b>${prevQty} HĐ</b> ➔ <b>${nextQty} HĐ</b> <i>(Chốt/chỉnh tay hoặc Call Margin)</i>
+🛡️ <b>SL hiện tại:</b> <code>${this.activePosition.hardStop.toFixed(1)}</code> | <b>TP1:</b> <code>${Number.isFinite(this.activePosition.tp1) ? this.activePosition.tp1.toFixed(1) : 'N/A'}</code> | <b>TP2:</b> <code>${Number.isFinite(this.activePosition.tp2) ? this.activePosition.tp2.toFixed(1) : 'N/A'}</code>
+✅ Bot tiếp tục theo dõi &amp; quản trị <b>${nextQty} HĐ</b> còn lại bình thường!
+`.trim());
+        return { synced: true, quantityChanged: true, prevQty, newQty: nextQty };
+      }
+
+      return { synced: true, unchanged: true, openQty: matchingDeal.openQty };
+    } catch (err) {
+      console.warn('[DayManager] Live broker sync warning:', err.message);
+      return { synced: false, error: err.message };
+    }
+  }
+
+  /**
+   * Đánh giá Big Trend Runner lúc 14:28 (trước ATC):
+   * Được quyền hold runner vào ATC / qua đêm khi đã đạt vùng TP2/TP3, lãi đang mở rộng tốt & chưa bị kéo ngược từ đỉnh sóng!
+   */
+  evaluateBigTrendHoldOvernight(pos, lastPrice, trendContext = null) {
+    if (!pos || !Number.isFinite(lastPrice) || lastPrice <= 0) {
+      return { shouldHold: false, reason: 'NO_POSITION_OR_PRICE' };
+    }
+    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    if (rules.overnightBigTrendHoldEnabled === false) {
+      return { shouldHold: false, reason: 'BIG_TREND_HOLD_DISABLED' };
+    }
+    if (trendContext?.isReversing === true || trendContext?.forceFlatten === true) {
+      return { shouldHold: false, reason: 'REVERSAL_OR_FORCE_FLATTEN' };
+    }
+
+    const isLong = pos.side === 'LONG';
+    const entry = Number(pos.avgEntryPrice ?? pos.entryPrice);
+    const hardStop = Number(pos.hardStop ?? pos.currentSL);
+    const currentProfitPts = Number((isLong ? (lastPrice - entry) : (entry - lastPrice)).toFixed(2));
+    const lockedProfitPts = Number((isLong ? (hardStop - entry) : (entry - hardStop)).toFixed(2));
+    const peakPts = Math.max(Number(pos.mfe || 0), currentProfitPts);
+    const pullbackFromPeak = Number((peakPts - currentProfitPts).toFixed(2));
+
+    const minProfitPts = rules.overnightHoldMinProfitPts ?? 8.0;
+    const minLockedPts = rules.overnightHoldMinLockedPts ?? 4.0;
+    const maxPullbackPts = rules.overnightHoldMaxPullbackPts ?? 2.5;
+    const maxOvernightContracts = rules.overnightHoldMaxContracts ?? 2;
+
+    const inTp2Tp3Zone = Boolean(pos.tp2Hit) || currentProfitPts >= minProfitPts;
+    const strongProfit = currentProfitPts >= minProfitPts;
+    const safeLockedStop = lockedProfitPts >= minLockedPts;
+    const trendStillExpanding = pullbackFromPeak <= maxPullbackPts;
+
+    if (inTp2Tp3Zone && strongProfit && safeLockedStop && trendStillExpanding) {
+      return {
+        shouldHold: true,
+        trimToQty: pos.confirmedQty > maxOvernightContracts ? 1 : null,
+        currentProfitPts,
+        lockedProfitPts,
+        peakPts,
+        pullbackFromPeak,
+        reason: `Big ${pos.side} đang mở rộng lãi TP3 (+${currentProfitPts.toFixed(1)}đ | Đỉnh +${peakPts.toFixed(1)}đ | Lùi ${pullbackFromPeak.toFixed(1)}đ | SL khóa +${lockedProfitPts.toFixed(1)}đ)`,
+      };
+    }
+
+    return {
+      shouldHold: false,
+      currentProfitPts,
+      lockedProfitPts,
+      peakPts,
+      pullbackFromPeak,
+      reason: 'BELOW_BIG_TREND_HOLD_CRITERIA',
+    };
+  }
+
+  /**
+   * 14:28 EOD — Nếu có Big Trend (TP2/TP3 lãi mở rộng hợp lý & chưa suy yếu) -> được quyền giữ runner qua ATC / qua đêm;
+   * ngược lại đóng bắt buộc trước ATC & đối soát xác nhận deals === 0 trên sàn (A10, O12).
+   */
+  async endOfDayReport(lastPrice = null, options = {}) {
     if (this.activePosition) {
       const exitPx = Number.isFinite(lastPrice)
         ? lastPrice
         : (this.activePosition.lastPrice || this.activePosition.avgEntryPrice);
+
+      const bigTrendEval = options.forceFlatten
+        ? { shouldHold: false, reason: 'FORCE_FLATTEN' }
+        : this.evaluateBigTrendHoldOvernight(this.activePosition, exitPx, options.trendContext || null);
+
+      if (bigTrendEval.shouldHold) {
+        // Nếu đang cầm quá nhiều HĐ (>2 HĐ) thì chốt bớt trước ATC, chỉ giữ lại 1 HĐ runner để kiểm soát rủi ro gap qua đêm
+        if (Number.isInteger(bigTrendEval.trimToQty) && this.activePosition.confirmedQty > bigTrendEval.trimToQty) {
+          const trimQty = this.activePosition.confirmedQty - bigTrendEval.trimToQty;
+          await this.closePosition(exitPx, `Big Trend trước ATC: chốt bớt ${trimQty} HĐ, giữ ${bigTrendEval.trimToQty} HĐ runner qua đêm`, {
+            quantity: trimQty,
+            reasonCode: 'PRE_ATC_BIG_TREND_TRIM',
+            tpMilestone: 'PRE_ATC_TRIM',
+            sourceRule: 'BIG_TREND_OVERNIGHT_POLICY',
+          });
+        }
+
+        if (this.activePosition) {
+          const pos = this.activePosition;
+          const isLong = pos.side === 'LONG';
+          const trailDist = entradeConfig.riskRules.trailingDistance ?? 2.8;
+          const tightStop = Number((isLong ? exitPx - trailDist : exitPx + trailDist).toFixed(1));
+          const isBetterStop = isLong ? tightStop > pos.hardStop : tightStop < pos.hardStop;
+          if (isBetterStop) {
+            this.oms.positionStore.updateStop({
+              newHardStop: tightStop,
+              newSoftStop: tightStop,
+              reason: 'BIG_TREND_OVERNIGHT_STOP_LOCK',
+              observedAt: this.clock.now(),
+            });
+          }
+          this.oms.positionStore.markOvernightBigTrendHold({
+            reason: bigTrendEval.reason,
+            observedAt: this.clock.now(),
+          });
+
+          const summary = this.oms.fillLedger.getSummary();
+          const finalPos = this.activePosition;
+          const finalLockedPts = (isLong ? (finalPos.hardStop - finalPos.avgEntryPrice) : (finalPos.avgEntryPrice - finalPos.hardStop)).toFixed(1);
+          this._dispatchNotiNonBlocking(`
+🚀 <b>[14:28 BIG TREND — GIỮ RUNNER QUA ATC / QUA ĐÊM]</b> [ENTRADE DEMO]
+━━━━━━━━━━━━━━━━━━━━━━
+📌 <b>Hợp đồng:</b> <code>${finalPos.contractId}</code> | <b>Giữ tiếp:</b> <b>${finalPos.confirmedQty} HĐ</b> (${isLong ? '🟢 BIG LONG' : '🔴 BIG SHORT'})
+📍 <b>Giá vốn:</b> <code>${finalPos.avgEntryPrice.toFixed(1)}</code> | <b>Giá 14:28:</b> <code>${exitPx.toFixed(1)}</code> (<b>+${bigTrendEval.currentProfitPts.toFixed(1)}đ</b> | Đỉnh: +${bigTrendEval.peakPts.toFixed(1)}đ)
+🛡️ <b>SL khóa lãi:</b> <code>${finalPos.hardStop.toFixed(1)}</code> (<b>+${finalLockedPts}đ</b>)
+🔥 <b>Quyết định:</b> ${bigTrendEval.reason} → Giữ runner qua ATC/qua đêm, sáng mai 08:59 tự đối soát &amp; quản trị tiếp!
+📈 <b>Lãi đã chốt trong phiên:</b> <b>${summary.dailyRealizedNetVnd >= 0 ? '+' : ''}${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>
+`.trim());
+
+          return {
+            verifiedFlat: false,
+            heldOvernightBigTrend: true,
+            escalationCode: null,
+            omsState: this.omsState,
+            residualQty: finalPos.confirmedQty,
+            totalNetMoney: summary.dailyRealizedNetVnd,
+            totalNetPoints: summary.dailyNetPoints,
+            winRate: summary.winRate,
+            bigTrendReason: bigTrendEval.reason,
+          };
+        }
+      }
+
       await this.closePosition(exitPx, 'Đóng bắt buộc cuối phiên 14h28 (Không giữ qua đêm)', {
         reasonCode: 'EOD_MANDATORY_FLATTEN',
         sourceRule: 'SESSION_EOD_CUTOFF',

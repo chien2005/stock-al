@@ -142,6 +142,18 @@ const riskRules = {
   tp2ScaleOutRatio: 0.2,
   tp2LockOffset: 4.0,           // Dời SL về giá vốn + 4.0đ sau TP2 (gần sát TP1)
 
+  // Bảo vệ rủi ro 50% SL: Giá đi ngược 50% khoảng cách SL gốc -> tự động hạ 60% vị thế đang có (VD: 5 HĐ -> hạ 3 HĐ, giữ 2 HĐ tới SL gốc)
+  halfSlCutEnabled: parseBoolFlag(process.env.V11_HALF_SL_CUT_ENABLED, true),
+  halfSlThresholdRatio: 0.5,
+  halfSlCutRatio: 0.6,
+
+  // Big Trend Runner (TP2/TP3): Được quyền giữ runner qua ATC / qua đêm khi lãi TP3 đang mở rộng mạnh & chưa suy yếu
+  overnightBigTrendHoldEnabled: parseBoolFlag(process.env.V11_OVERNIGHT_BIG_TREND_HOLD, true),
+  overnightHoldMinProfitPts: 8.0,
+  overnightHoldMinLockedPts: 4.0,
+  overnightHoldMaxPullbackPts: 2.5,
+  overnightHoldMaxContracts: 2,
+
   lockTriggerPoint: 3.0,
   lockGuaranteedProfit: 0.0,
   step1_profit: 6.5,

@@ -1051,3 +1051,252 @@ test('Render deployNotifier skips locally, fires on Render to AI Trading Demo wi
   assert.match(sent[0], /939\.197\.802/);
   assert.doesNotMatch(sent[0], /Keep-Alive/i);
 });
+
+test('Auto-relogin keeps Entrade connection alive when user logs into app mid-session (401 on GET and POST), while POST timeout never retries', async (t) => {
+  const client = new EntradeClient({
+    env: 'DEMO',
+    username: 'demo-user',
+    password: 'demo-password',
+    investorId: 1000072805,
+  });
+
+  let loginCalls = 0;
+  let getCalls = 0;
+  let orderPostCalls = 0;
+  const freshJwt = (seq) => {
+    const payload = Buffer.from(JSON.stringify({ investorId: '1000072805', exp: Math.floor(Date.now() / 1000) + 3600, seq })).toString('base64url');
+    return `hdr.${payload}.sig${seq}`;
+  };
+
+  t.mock.method(axios, 'post', async (url, data, cfg) => {
+    if (url.includes('/auth')) {
+      loginCalls += 1;
+      return { status: 200, data: { token: freshJwt(loginCalls) } };
+    }
+    orderPostCalls += 1;
+    // First order POST gets 401 (user just logged into mobile app -> old token kicked)
+    if (orderPostCalls === 1) {
+      const err = new Error('Unauthorized');
+      err.response = { status: 401, data: { message: 'Token invalidated by new login' } };
+      throw err;
+    }
+    assert.match(cfg.headers.Authorization, /sig2/, 'Retried POST must use refreshed token');
+    return { status: 200, data: { orderId: 'ORD-RELOGIN-OK', status: 'FILLED', matchedQuantity: 5, matchedPrice: 1775.0 } };
+  });
+
+  t.mock.method(axios, 'get', async (url) => {
+    if (url.includes('derivative_margin_portfolios')) {
+      return { status: 200, data: { data: [{ id: 34 }] } };
+    }
+    getCalls += 1;
+    // First deals GET gets 401 -> must auto-relogin and succeed
+    if (getCalls === 1) {
+      const err = new Error('Unauthorized');
+      err.response = { status: 401, data: { message: 'Session expired' } };
+      throw err;
+    }
+    return { status: 200, data: { data: [{ id: 'D1', symbol: '41I1GC000', side: 'NS', openQuantity: 2, costPrice: 1774.6, status: 'OPEN' }] } };
+  });
+
+  client.token = 'stale-token-before-app-login';
+
+  // 1. GET deals hits 401 -> auto relogin #1 -> succeeds
+  const deals = await client.getDealsResult();
+  assert.equal(deals.success, true);
+  assert.equal(deals.data.length, 1);
+  assert.equal(loginCalls, 1);
+
+  // 2. POST order hits 401 -> auto relogin #2 -> succeeds cleanly
+  const ord = await client.placeOrder({ symbol: '41I1GC000', side: 'SHORT', quantity: 5, orderType: 'MTL' });
+  assert.equal(ord.success, true);
+  assert.equal(loginCalls, 2);
+  assert.equal(orderPostCalls, 2);
+});
+
+test('50% SL Risk Cut: SHORT 5 HĐ @ 1775, SL 1781 -> at 1778 (+50% SL) cuts 60% (3 HĐ), keeps 2 HĐ to full SL 1781', async (t) => {
+  const ordersPlaced = [];
+  let brokerOpenQty = 5;
+  const mockClient = {
+    env: 'DEMO',
+    investorId: 1000072805,
+    token: 'mock-token',
+    getAccountBalance: async () => ({ success: true, totalCash: 500000000, availableCash: 500000000 }),
+    getOrdersResult: async () => ({ success: true, data: [] }),
+    getDealsResult: async () => ({
+      success: true,
+      data: brokerOpenQty > 0
+        ? [{ id: 'D-SL50', symbol: '41I1GC000', side: 'NS', openQuantity: brokerOpenQty, costPrice: 1775.0, status: 'OPEN' }]
+        : [],
+    }),
+    placeOrder: async (order) => {
+      ordersPlaced.push(order);
+      if (ordersPlaced.length === 1) {
+        brokerOpenQty = order.quantity;
+        return { success: true, outcome: 'ACK', order: { orderId: 'ORD-S5', symbol: order.symbol, side: 'NS', quantity: 5, matchedQuantity: 5, matchedPrice: 1775.0, status: 'FILLED' } };
+      }
+      brokerOpenQty = Math.max(0, brokerOpenQty - order.quantity);
+      const fillPx = ordersPlaced.length === 2 ? 1778.0 : 1781.0;
+      return { success: true, outcome: 'ACK', order: { orderId: `ORD-X${ordersPlaced.length}`, symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: fillPx, status: 'FILLED' } };
+    },
+  };
+
+  let nowTs = 1765420000000;
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: mockClient,
+    defaultContracts: 5,
+    initialEquity: 500000000,
+    clock: { now: () => nowTs },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+  });
+  mgr._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(mgr, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  const opened = await mgr.openPosition({ side: 'SHORT', quantity: 5, entryPrice: 1775.0, hardStop: 1781.0, softStop: 1781.0 });
+  assert.ok(opened);
+  assert.equal(opened.confirmedQty, 5);
+
+  // Price rises to 1777.5 (below 50% SL 1778.0) -> HOLD all 5 HĐ
+  nowTs += 4000;
+  const holdRes = await mgr.onPriceTick(1777.5, { observedAt: nowTs });
+  assert.equal(holdRes.action, 'HOLD');
+  assert.equal(mgr.activePosition.confirmedQty, 5);
+
+  // Price rises to 1778.0 (exact 50% SL = +3.0đ adverse out of 6.0đ SL) -> cuts 60% = 3 HĐ, keeps 2 HĐ!
+  nowTs += 4000;
+  const cutRes = await mgr.onPriceTick(1778.0, { observedAt: nowTs });
+  assert.equal(cutRes.action, 'REDUCE');
+  assert.equal(cutRes.tpMilestone, 'HALF_SL');
+  assert.equal(ordersPlaced[1].quantity, 3);
+  assert.equal(mgr.activePosition.confirmedQty, 2);
+  assert.equal(mgr.activePosition.halfSlCutDone, true);
+  assert.equal(mgr.activePosition.hardStop, 1781.0);
+  assert.match(sent[1], /HẠ 60% VỊ THẾ TẠI 50% SL/);
+
+  // Price rises to 1779.5 -> must NOT cut a second time; holds 2 HĐ until full SL 1781.0
+  nowTs += 4000;
+  const holdAfterCut = await mgr.onPriceTick(1779.5, { observedAt: nowTs });
+  assert.equal(holdAfterCut.action, 'HOLD');
+  assert.equal(mgr.activePosition.confirmedQty, 2);
+
+  // Price hits full SL 1781.0 -> closes remaining 2 HĐ -> FLAT
+  nowTs += 4000;
+  const fullSl = await mgr.onPriceTick(1781.0, { observedAt: nowTs });
+  assert.equal(fullSl.action, 'CLOSE');
+  assert.equal(ordersPlaced[2].quantity, 2);
+  assert.equal(mgr.activePosition, null);
+  assert.equal(mgr.omsState, 'FLAT');
+});
+
+test('External human / margin-call partial reduce (5->3 HĐ) keeps managing 3 HĐ seamlessly; external full close (3->0 HĐ) returns to FLAT cleanly', async (t) => {
+  let brokerDeals = [{ id: 'D-EXT', symbol: '41I1GC000', side: 'NS', openQuantity: 5, costPrice: 1775.0, status: 'OPEN' }];
+  const ordersPlaced = [];
+  const mockClient = {
+    env: 'DEMO',
+    investorId: 1000072805,
+    token: 'mock-token',
+    getAccountBalance: async () => ({ success: true, totalCash: 500000000, availableCash: 500000000 }),
+    getOrdersResult: async () => ({ success: true, data: [] }),
+    getDealsResult: async () => ({ success: true, data: brokerDeals }),
+    placeOrder: async (order) => {
+      ordersPlaced.push(order);
+      if (ordersPlaced.length === 1) {
+        return { success: true, outcome: 'ACK', order: { orderId: 'ORD-E5', symbol: order.symbol, side: 'NS', quantity: 5, matchedQuantity: 5, matchedPrice: 1775.0, status: 'FILLED' } };
+      }
+      brokerDeals = [{ id: 'D-EXT', symbol: '41I1GC000', side: 'NS', openQuantity: Math.max(0, 3 - order.quantity), costPrice: 1775.0, status: 'OPEN' }].filter(d => d.openQuantity > 0);
+      return { success: true, outcome: 'ACK', order: { orderId: 'ORD-TP1', symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: 1772.0, status: 'FILLED' } };
+    },
+  };
+
+  let nowTs = 1765420000000;
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: mockClient,
+    defaultContracts: 5,
+    initialEquity: 500000000,
+    liveBrokerSyncIntervalMs: 15000,
+    clock: { now: () => nowTs },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+  });
+  mgr._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(mgr, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  await mgr.openPosition({ side: 'SHORT', quantity: 5, entryPrice: 1775.0, hardStop: 1780.5 });
+  assert.equal(mgr.activePosition.confirmedQty, 5);
+
+  // 1. Human / margin call reduces 5 HĐ -> 3 HĐ externally on broker!
+  brokerDeals = [{ id: 'D-EXT', symbol: '41I1GC000', side: 'NS', openQuantity: 3, costPrice: 1775.0, status: 'OPEN' }];
+  nowTs += 20000;
+  await mgr.onPriceTick(1774.5, { observedAt: nowTs });
+
+  assert.equal(mgr.omsState, 'OPEN', 'Must stay OPEN (never HALT) when human/margin reduces qty');
+  assert.equal(mgr.activePosition.confirmedQty, 3);
+  assert.match(sent[1], /ĐỒNG BỘ SÀN — CẬP NHẬT KHỐI LƯỢNG/);
+
+  // 2. Price reaches TP1 (1772.0, +3.0đ) on remaining 3 HĐ -> cuts 60% of 3 = 2 HĐ, leaves 1 HĐ runner & moves SL to BE 1775.0!
+  nowTs += 4000;
+  await mgr.onPriceTick(1772.0, { observedAt: nowTs });
+  assert.equal(ordersPlaced[1].quantity, 2);
+  assert.equal(mgr.activePosition.confirmedQty, 1);
+  assert.equal(mgr.activePosition.hardStop, 1775.0);
+
+  // 3. Human closes remaining 1 HĐ manually on app -> broker deals becomes [] -> bot detects & moves cleanly to FLAT!
+  brokerDeals = [];
+  nowTs += 20000;
+  const flatTick = await mgr.onPriceTick(1771.0, { observedAt: nowTs });
+  assert.equal(flatTick.action, 'NO_POSITION');
+  assert.equal(mgr.omsState, 'FLAT', 'Must cleanly transition to FLAT so bot can hunt new trades');
+  assert.equal(mgr.activePosition, null);
+  assert.match(sent[sent.length - 1], /ĐỒNG BỘ SÀN — ĐÃ ĐÓNG HẾT VỊ THẾ/);
+});
+
+test('14:28 EOD Big Trend Runner: holds 1 HĐ TP3 runner overnight when expanding strongly (+12đ near peak), closes normal/fading trade before ATC', async (t) => {
+  const ordersPlaced = [];
+  const mockClient = {
+    env: 'DEMO',
+    investorId: 1000072805,
+    token: 'mock-token',
+    getAccountBalance: async () => ({ success: true, totalCash: 500000000, availableCash: 500000000 }),
+    getOrdersResult: async () => ({ success: true, data: [] }),
+    getDealsResult: async () => ({
+      success: true,
+      data: [{ id: 'D-BT', symbol: '41I1GC000', side: 'NS', openQuantity: 1, costPrice: 1775.0, status: 'OPEN' }],
+    }),
+    placeOrder: async (order) => {
+      ordersPlaced.push(order);
+      return { success: true, outcome: 'ACK', order: { orderId: 'ORD-BT', symbol: order.symbol, side: order.side === 'LONG' ? 'NB' : 'NS', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: 1775.0, status: 'FILLED' } };
+    },
+  };
+
+  let nowTs = 1765420000000;
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: mockClient,
+    defaultContracts: 1,
+    initialEquity: 500000000,
+    clock: { now: () => nowTs },
+  });
+  mgr._resolveOrderSymbol = async () => '41I1GC000';
+  const sent = [];
+  t.mock.method(mgr, 'sendNoti', async (m) => { sent.push(m); return true; });
+
+  await mgr.openPosition({ side: 'SHORT', quantity: 1, entryPrice: 1775.0, hardStop: 1780.0 });
+  // Simulate Big Short expanding to 1762.5 (+12.5đ), then holding near peak at 1763.0 (+12.0đ) at 14:28
+  nowTs += 10000;
+  await mgr.onPriceTick(1762.5, { observedAt: nowTs });
+  mgr.oms.positionStore.markTpMilestone({ milestone: 'TP2', closedQty: 0, observedAt: nowTs });
+
+  const eodHold = await mgr.endOfDayReport(1763.0);
+  assert.equal(eodHold.heldOvernightBigTrend, true);
+  assert.equal(eodHold.residualQty, 1);
+  assert.equal(ordersPlaced.length, 1, 'Must NOT flatten Big Trend TP3 runner at 14:28');
+  assert.equal(mgr.omsState, 'OPEN');
+  assert.equal(mgr.activePosition.holdingOvernightBigTrend, true);
+  assert.ok(mgr.activePosition.hardStop <= 1765.8, 'Must tighten overnight trailing stop to protect Big Trend profit');
+  assert.match(sent[sent.length - 1], /14:28 BIG TREND — GIỮ RUNNER QUA ATC \/ QUA ĐÊM/);
+});

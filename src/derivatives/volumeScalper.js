@@ -1753,6 +1753,8 @@ async function fastTickCycle() {
         if (!dayMgr.activePosition && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
           await dayMgr.syncPendingStateWithBroker();
           _syncStateFromOms();
+        } else if (!dayMgr.activePosition && dayMgr.omsState === 'FLAT') {
+          await dayMgr.keepBrokerSessionAlive({ observedAt: now });
         }
         if (dayMgr.activePosition) {
           await dayMgr.onPriceTick(currentPrice, {

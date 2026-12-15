@@ -62,6 +62,22 @@ function isAmbiguousTransportError(error) {
   );
 }
 
+function isAuthRejectedError(error) {
+  if (!error) return false;
+  const status = Number(error.response?.status);
+  if (status === 401) return true;
+  const rawMsg = [
+    error.response?.data?.message,
+    error.response?.data?.error,
+    error.response?.data?.code,
+    error.message,
+  ].filter(Boolean).join(' ').toLowerCase();
+  if (status === 403 && /token|jwt|session|unauthori|expired|phiên|đăng nhập/i.test(rawMsg)) {
+    return true;
+  }
+  return /invalid.?token|token.?expired|jwt.?expired|session.?expired|unauthorized/i.test(rawMsg);
+}
+
 class EntradeClient {
   constructor(options = {}) {
     this.env = String(options.env || entradeConfig.environment || 'DEMO').trim().toUpperCase();
@@ -69,6 +85,8 @@ class EntradeClient {
     this.config = this.isDemo ? entradeConfig.endpoints.DEMO : null;
     this.credentials = { ...entradeConfig.credentials, ...options };
     this.token = null;
+    this.tokenExpiresAt = null;
+    this._loginPromise = null;
     this.investorId = this.credentials.investorId ?? null;
     this.bankMarginPortfolioId = this.credentials.bankMarginPortfolioId || 34;
     this.insecureTlsRequested = Boolean(
@@ -116,10 +134,43 @@ class EntradeClient {
     }
   }
 
+  isTokenNearExpiry(bufferMs = 120000) {
+    if (!this.token) return true;
+    if (!Number.isFinite(this.tokenExpiresAt)) return false;
+    return Date.now() >= (this.tokenExpiresAt - bufferMs);
+  }
+
   /**
-   * Đăng nhập lấy JWT Bearer Token chính thức từ Entrade (DEMO only)
+   * Đảm bảo luôn có JWT hợp lệ trước khi gọi API (tự login lại nếu token sắp hết hạn).
+   */
+  async ensureValidToken(forceRelogin = false) {
+    if (!forceRelogin && this.token && !this.isTokenNearExpiry()) {
+      return { success: true, reused: true };
+    }
+    if (forceRelogin) {
+      this.token = null;
+      this.tokenExpiresAt = null;
+    }
+    return this.login();
+  }
+
+  /**
+   * Đăng nhập lấy JWT Bearer Token chính thức từ Entrade (DEMO only).
+   * Single-flight lock: nhiều request đồng thời cùng gọi login sẽ dùng chung 1 phiên đăng nhập sạch.
    */
   async login() {
+    if (this._loginPromise) {
+      return this._loginPromise;
+    }
+    this._loginPromise = this._performLogin();
+    try {
+      return await this._loginPromise;
+    } finally {
+      this._loginPromise = null;
+    }
+  }
+
+  async _performLogin() {
     try {
       this._assertSafetyGuards();
     } catch (guardErr) {
@@ -147,8 +198,12 @@ class EntradeClient {
 
       if (res.data && res.data.token) {
         this.token = res.data.token;
+        this.tokenExpiresAt = null;
         try {
           const payload = JSON.parse(Buffer.from(this.token.split('.')[1], 'base64url').toString('utf8'));
+          if (Number.isFinite(Number(payload.exp))) {
+            this.tokenExpiresAt = Number(payload.exp) * 1000;
+          }
           if (payload.investorId && (!Number.isSafeInteger(this.investorId) || !entradeConfig.credentials.investorIdFromEnv)) {
             this.investorId = Number(payload.investorId);
           }
@@ -159,7 +214,7 @@ class EntradeClient {
             this.loggedInUsername = payload.username;
           }
         } catch (e) { /* ignore JWT parse error */ }
-        console.log(`[Entrade ${this.env}] ✅ Đăng nhập thành công.`);
+        console.log(`[Entrade ${this.env}] ✅ Đăng nhập & cập nhật token thành công.`);
         await this.syncMarginPortfolio();
         return { success: true, tokenProvided: true };
       }
@@ -203,12 +258,13 @@ class EntradeClient {
 
   /**
    * Wrapper cho request cần auth.
-   * allowRetry=false bắt buộc cho non-idempotent POST để tránh gửi lệnh lặp (O04).
+   * - Tự động cập nhật lại token nếu sắp hết hạn hoặc bị App đá phiên khi trader đăng nhập bất chợt (401/token expired).
+   * - allowRetry=false cho POST chống lặp lệnh khi timeout/5xx (O04), nhưng allowAuthReloginOnPost=true cho phép relogin 1 lần duy nhất nếu sàn từ chối HTTP 401 (chưa nhận lệnh).
    */
-  async _requestWithAuthRetry(fn, { allowRetry = true } = {}) {
+  async _requestWithAuthRetry(fn, { allowRetry = true, allowAuthReloginOnPost = false } = {}) {
     this._assertSafetyGuards();
-    if (!this.token) {
-      const loginRes = await this.login();
+    if (!this.token || this.isTokenNearExpiry()) {
+      const loginRes = await this.ensureValidToken(false);
       if (!loginRes.success) {
         const err = new Error(loginRes.error || 'Entrade login failed');
         err.code = loginRes.code || 'LOGIN_FAILED';
@@ -218,9 +274,11 @@ class EntradeClient {
     try {
       return await fn();
     } catch (error) {
-      if (allowRetry && error.response?.status === 401) {
-        console.warn(`[Entrade ${this.env}] 🔄 Token hết hạn (401), đang đăng nhập lại cho truy vấn GET...`);
-        const relogin = await this.login();
+      const authRejected = isAuthRejectedError(error);
+      const canRetryAuth = (allowRetry && authRejected) || (allowAuthReloginOnPost && Number(error.response?.status) === 401);
+      if (canRetryAuth) {
+        console.warn(`[Entrade ${this.env}] 🔄 Phiên token bị cập nhật/hết hạn (${error.response?.status || 'AUTH'}), tự động đăng nhập lại để giữ kết nối...`);
+        const relogin = await this.ensureValidToken(true);
         if (relogin.success) {
           return await fn();
         }
@@ -438,8 +496,8 @@ class EntradeClient {
       };
     }
 
-    if (!this.token) {
-      const login = await this.login();
+    if (!this.token || this.isTokenNearExpiry()) {
+      const login = await this.ensureValidToken(false);
       if (!login.success) {
         return {
           success: false,
@@ -462,18 +520,23 @@ class EntradeClient {
     };
 
     try {
-      // Non-idempotent POST: allowRetry = false to prevent duplicate orders on 401/timeout
+      // Non-idempotent POST: tuyệt đối KHÔNG retry khi timeout/5xx (O04).
+      // Chỉ cho phép relogin 1 lần nếu sàn trả HTTP 401 (từ chối xác thực trước khi vào sổ lệnh, vd do trader vừa đăng nhập app).
       const res = await this._requestWithAuthRetry(() => this._http({
         method: 'post',
         url: this.config.ordersUrl,
-        data: payload,
+        data: {
+          ...payload,
+          bankMarginPortfolioId: this.bankMarginPortfolioId,
+          investorId: this.investorId,
+        },
         timeout: 10000,
         headers: {
           Authorization: `Bearer ${this.token}`,
           'Content-Type': 'application/json',
           'User-Agent': 'Mozilla/5.0',
         },
-      }), { allowRetry: false });
+      }), { allowRetry: false, allowAuthReloginOnPost: true });
 
       return {
         success: true,
@@ -503,5 +566,6 @@ class EntradeClient {
 
 EntradeClient.isTlsCertificateError = isTlsCertificateError;
 EntradeClient.isAmbiguousTransportError = isAmbiguousTransportError;
+EntradeClient.isAuthRejectedError = isAuthRejectedError;
 
 module.exports = EntradeClient;
