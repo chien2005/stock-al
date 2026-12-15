@@ -25,6 +25,7 @@ const { analyzeOrderbookTape } = require('./orderbookTape');
 const { computeSmartMoneyProfile } = require('../data/smartMoneyProvider');
 const { evaluateSymbolCatalyst } = require('../data/vnNewsRadarService');
 const { computeStockDnaProfile, scoreDnaStrategyFit } = require('../learning/stockDnaProfiler');
+const { buildTop10TPlusRanking } = require('./tplusRanker');
 
 function scoreCandidate({
   setup,
@@ -359,6 +360,12 @@ function runDecisionPipeline({
   const avoidCandidates = [];
   const nextSpecialEpisodes = { ...(priorState.specialWatchBySymbol || {}) };
   const nextSupplyDemandState = {};
+  const funnelCounters = {
+    eligibleCount: 0,
+    strategyMatched: 0,
+    planValid: 0,
+    criteriaPassed: 0,
+  };
 
   const currentSessionHOSE = sessionAt(asOf, 'HOSE');
   const isSessionOpenContinuous = isContinuousSession(currentSessionHOSE);
@@ -429,8 +436,8 @@ function runDecisionPipeline({
     });
     if (avoid) avoidCandidates.push({ ...avoid, sector: inst.sector });
 
-    // Hard Gates trước khi xét BUY / EARLY_RADAR
-    if ((marketRegime.breadth?.coverage ?? 0) < cfg.market.minUniverseCoverage) continue;
+    // Hard Gates trước khi xét BUY / EARLY_RADAR (đồng bộ minMarketCoverage = 0.90 tránh lọc trắng oan ở 90-91%)
+    if ((marketRegime.breadth?.coverage ?? 0) < (cfg.market.minMarketCoverage || 0.90)) continue;
     if (!inst.eligibleForBuy || !feat || !zones || !sd) continue;
     if (quote?.quality !== 'VALID') continue;
 
@@ -445,6 +452,8 @@ function runDecisionPipeline({
     if (marketRegime.regime === 'UNKNOWN') continue;
     if (marketRegime.regime === 'PANIC' && shockState?.type !== 'INTRADAY_BULL_SHOCK') continue;
     if (lotsBySym.has(sym)) continue;
+
+    funnelCounters.eligibleCount++;
 
     const setups = evaluateStrategies({
       symbol: sym,
@@ -463,6 +472,7 @@ function runDecisionPipeline({
       asOf,
     });
     if (setups.length === 0) continue;
+    funnelCounters.strategyMatched++;
 
     const evaluatedSetups = [];
     for (const setup of setups) {
@@ -544,6 +554,7 @@ function runDecisionPipeline({
         });
         continue;
       }
+      funnelCounters.planValid++;
 
       const agentOverlay = agentBridge
         ? agentBridge.computeAgentScoreOverlay({ regime: marketRegime.regime, strategyId: setup.strategyId, dna, priorMemory })
@@ -590,6 +601,7 @@ function runDecisionPipeline({
       const firstBounceGuard = agentOverlay.isFirstBounceAfterDowntrend && !(setup.strategyId === 'S09' && shockState?.type === 'INTRADAY_BULL_SHOCK');
 
       if (!firstBounceGuard && scored.total >= minScore && criteriaEval.criteriaPct >= minCriteriaPct) {
+        funnelCounters.criteriaPassed++;
         const action = isSessionOpenContinuous
           ? 'BUY_ZONE'
           : (currentSessionHOSE === 'ATO' || currentSessionHOSE === 'LUNCH_BREAK' ? 'WATCH' : 'NEXT_SESSION_WATCH');
@@ -727,6 +739,32 @@ function runDecisionPipeline({
 
   avoidCandidates.sort((a, b) => (b.severity - a.severity) || (b.medianValue20Bil - a.medianValue20Bil));
 
+  // 7. V5.1 Top 10 Xếp Hạng CP Trading T+ Theo Mức Độ (S / A / B / C / D / F) — Tách bạch hoàn toàn với buySignals
+  const tplusRanking = buildTop10TPlusRanking({
+    allInstruments,
+    featuresMap,
+    zonesMap,
+    sdMap,
+    smartMoneyMap,
+    orderbookMap,
+    shakeoutMap,
+    catalystEvalMap,
+    dnaMap,
+    priorMemoryMap,
+    sectorRotationMap: sectorRotation.sectorMap,
+    specialWatchMap: nextSpecialEpisodes,
+    quotesBySymbol,
+    metadataBySymbol,
+    marketRegime,
+    approvedBuys,
+    earlyRadarList,
+    watchList: topWatch,
+    heldSymbols: new Set(lotsBySym.keys()),
+    funnelCounters,
+    topN: cfg.notifications.topTPlusRanked || 10,
+    maxPerSector: cfg.notifications.maxTop10PerSector || 3,
+  });
+
   const overallAction = approvedBuys.length > 0
     ? (isSessionOpenContinuous ? 'BUY_OPPORTUNITIES' : 'NEXT_SESSION_PREP')
     : (earlyRadarList.length > 0 ? 'EARLY_RADAR_WATCH' : 'NO_TRADE');
@@ -742,6 +780,9 @@ function runDecisionPipeline({
     portfolioRiskState,
     exitDecisions,
     buySignals: approvedBuys,
+    top10TPlus: tplusRanking.top10,
+    tplusGradeCounts: tplusRanking.gradeCounts,
+    opportunityFunnel: tplusRanking.opportunityFunnel,
     earlyRadarList,
     watchList: topWatch,
     specialWatchList: specialWatchList.slice(0, cfg.notifications.topSpecialWatch),

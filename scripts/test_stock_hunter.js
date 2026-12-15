@@ -1342,8 +1342,166 @@ test('V50-06', 'Notifier V5.0 Formatters: Hiển thị khối Trí Nhớ AI Agen
   assert(hocMsg.includes('KHO TRI THỨC') && hocMsg.includes('UPTREND_STRONG × S09') && hocMsg.includes('AI <b>+6đ</b>'));
 });
 
+// ── 12. V5.1 ADAPTIVE TOP 10 T+ GRADED RANKING & ANTI-OVERFILTERING ──
+test('V51-01', 'Top 10 T+ Ranker: Xếp hạng S/A/B/C/D/F, chặn tuyệt đối Grade F (HBC/NVL/NN xả), đa dạng hóa tối đa 3 mã/ngành', () => {
+  const mkInst = (symbol, sector, sectorCode, eligible = true, failReasons = [], tier = 'TIER_A') => ({
+    symbol, sector, sectorCode, exchange: 'HOSE', eligibleForBuy: eligible, failReasons, qualityTier: tier, qualityState: eligible ? `QUALITY_${tier}` : 'QUALITY_FAIL',
+  });
+  const mkFeat = (symbol, price, ma9, ma20, rs5, rs20, rvol = 1.3, chg = 1.8) => ({
+    symbol,
+    currentPrice: price,
+    changePct: chg,
+    rs5,
+    rs20,
+    weekly: { trend: 'UP' },
+    daily: {
+      ma9, ma20, ma50: ma20 * 0.96, ma9SlopePct: 0.4, ma20SlopePct: 0.2,
+      atr14Prior: price * 0.025, rvolPartial: rvol, upDownVolRatio8d: 1.45,
+      vwapVnd: price * 0.995, high20D: price * 1.01,
+      currentMetrics: { clv: 0.72, upperWickRatio: 0.15, returnPct: chg },
+      currentBar: { open: price * 0.99, high: price * 1.005, low: price * 0.985, close: price, volume: 1500000 },
+    },
+  });
+
+  // 4 mã Ngân hàng + 2 mã Công nghệ + 2 mã Chứng khoán + 2 mã BĐS + 2 mã Bán lẻ + 2 mã Grade F (NVL, HBC)
+  const instruments = [
+    mkInst('MBB', 'Ngân hàng', 'BANK'),
+    mkInst('ACB', 'Ngân hàng', 'BANK'),
+    mkInst('CTG', 'Ngân hàng', 'BANK'),
+    mkInst('TCB', 'Ngân hàng', 'BANK'),
+    mkInst('FPT', 'Công nghệ', 'TECH'),
+    mkInst('CMG', 'Công nghệ', 'TECH'),
+    mkInst('SSI', 'Chứng khoán', 'SECURITIES'),
+    mkInst('HCM', 'Chứng khoán', 'SECURITIES'),
+    mkInst('MWG', 'Bán lẻ', 'RETAIL'),
+    mkInst('FRT', 'Bán lẻ', 'RETAIL'),
+    mkInst('HPG', 'Thép', 'STEEL'),
+    mkInst('NVL', 'BĐS', 'REAL_ESTATE', false, ['U06_QUALITY_SCORE_LOW'], 'FAIL'),
+    mkInst('HBC', 'Xây dựng', 'CONSTRUCTION', false, ['U02_TRADING_STATUS_WARNING'], 'FAIL'),
+    mkInst('DUMP', 'BĐS', 'REAL_ESTATE', true, [], 'TIER_B'), // bị khối ngoại xả nặng -> Grade F
+  ];
+
+  const featuresMap = new Map();
+  const zonesMap = new Map();
+  const sdMap = new Map();
+  const smartMoneyMap = new Map();
+  const orderbookMap = new Map();
+  const shakeoutMap = new Map();
+  const quotesBySymbol = new Map();
+
+  for (const inst of instruments) {
+    const px = 30000;
+    featuresMap.set(inst.symbol, mkFeat(inst.symbol, px, 29400, 28800, 2.5, 4.0, 1.35, 1.6));
+    zonesMap.set(inst.symbol, { structure: 'HH_HL', nearestSupport: { low: 28800, center: 29000 }, resistanceZones: [{ low: 32500, center: 32800 }] });
+    sdMap.set(inst.symbol, { state: 'DEMAND_CONFIRMED', demandScore: 20, rvolD: 1.35, cues: ['DEMAND_EXPANSION_D'] });
+    smartMoneyMap.set(inst.symbol, inst.symbol === 'DUMP'
+      ? { isForeignDumpVeto: true, scorePts: 0, pattern: 'FOREIGN_DISTRIBUTION', foreignNet5dBil: -180 }
+      : { isForeignDumpVeto: false, scorePts: 8, pattern: 'FOREIGN_ACCUMULATION', foreignNet5dBil: 45 });
+    orderbookMap.set(inst.symbol, { available: true, aboveVwap: true, vwapVnd: 29800 });
+    shakeoutMap.set(inst.symbol, { stage: 'STAGE_2_ADVANCE', verdict: 'NONE', shakeoutScore: 0 });
+    quotesBySymbol.set(inst.symbol, { priceVnd: px, quality: 'VALID', isLimitDownLocked: false, ceilingVnd: 32100 });
+  }
+
+  const approvedFpt = {
+    symbol: 'FPT', strategyId: 'S10', strategyName: 'MA9 Quiet Accumulation', score: 86,
+    tradePlan: { valid: true, entryZone: { min: 29750, max: 30150 }, entryWorst: 30150, stopVnd: 28750, stopDistancePct: 4.64, tpRef1: 32800, rrNet: 1.75 },
+  };
+
+  const ranked = sh.tplusRanker.buildTop10TPlusRanking({
+    allInstruments: instruments,
+    featuresMap,
+    zonesMap,
+    sdMap,
+    smartMoneyMap,
+    orderbookMap,
+    shakeoutMap,
+    quotesBySymbol,
+    marketRegime: { regime: 'RANGE_WIDE', exposureCap: 0.6 },
+    approvedBuys: [approvedFpt],
+    funnelCounters: { eligibleCount: 11, strategyMatched: 1, planValid: 1, criteriaPassed: 1 },
+    topN: 10,
+    maxPerSector: 3,
+  });
+
+  assert.strictEqual(ranked.top10.length, 10, 'Phải trả về đủ Top 10 mã đạt từ C trở lên');
+  assert.strictEqual(ranked.top10[0].symbol, 'FPT', 'Mã đạt chuẩn điểm cao nhất phải đứng #1');
+  assert.strictEqual(ranked.top10[0].grade, 'S', 'FPT đạt chuẩn 86đ + R:R 1.75 phải đạt Hạng S');
+  assert.strictEqual(ranked.gradeCounts.F, 3, 'NVL + HBC + DUMP phải bị xếp Hạng F');
+  assert(!ranked.top10.some(i => ['NVL', 'HBC', 'DUMP'].includes(i.symbol)), 'Grade F tuyệt đối không được lọt Top 10');
+  const bankInTop10 = ranked.top10.filter(i => i.sectorCode === 'BANK').length;
+  assert(bankInTop10 <= 3, `Đa dạng hóa ngành: tối đa 3 mã Ngân hàng trong Top 10 (thực tế: ${bankInTop10})`);
+  assert(ranked.top10.every(i => i.plan && i.plan.stopVnd > 0 && i.plan.tp1Vnd > i.plan.entryZone.max), 'Mọi mã trong Top 10 đều phải có kế hoạch Entry/SL/TP1 hợp lệ');
+});
+
+test('V51-02', 'Formatter V5.1: Tách bạch MUA MỚI (NO_TRADE) vs TOP 10 CP T+ theo mức độ và định dạng /top10 chuẩn HTML', () => {
+  const sampleResult = {
+    asOf: '2026-12-15T14:00:00+07:00',
+    session: 'CONTINUOUS_PM',
+    marketRegime: {
+      regime: 'RANGE_WIDE', liquidityLabel: 'NORMAL', liquidityRatio: 1.02, exposureCap: 0.6,
+      vnindex: { index: 1275, changePct: 0.35, ma20: 1268 },
+      breadth: { validCount: 125, expectedCount: 131, advancing: 70, declining: 45, unchanged: 10, pctAboveMA20: 55.2 },
+    },
+    portfolioRiskState: { navVnd: 60000000, availableCashVnd: 60000000 },
+    buySignals: [],
+    top10TPlus: [
+      {
+        rank: 1, symbol: 'FPT', sector: 'Công nghệ', qualityTier: 'TIER_A', grade: 'A', icon: '🟢', gradeLabelVi: 'Tốt',
+        actionSuggestion: 'MUA T+ / NHỊP 1 (50-70%)', setupTag: 'T+_MA9', setupLabelVi: 'Bám MA9 hút dòng tiền',
+        tplusScore: 76, priceVnd: 132000, changePct: 1.54, rvolD: 1.32, rs5: 2.1, foreignNet5dBil: 85,
+        plan: { entryZone: { min: 131000, max: 132500 }, triggerVnd: 132000, distanceToTriggerPct: 0, stopVnd: 126500, stopDistancePct: 4.53, tp1Vnd: 141000, rrNet: 1.58 },
+        passedTags: ['Cấu trúc tăng', 'Vol 1.32x TB'], missingTags: ['Chờ chốt nến 15m'],
+      },
+      {
+        rank: 2, symbol: 'MBB', sector: 'Ngân hàng', qualityTier: 'TIER_A', grade: 'B', icon: '🟡', gradeLabelVi: 'Tiềm năng',
+        actionSuggestion: 'CANH MUA / THĂM DÒ 20-30%', setupTag: 'T+_PB20', setupLabelVi: 'Test nền MA20 / Hỗ trợ',
+        tplusScore: 64, priceVnd: 24800, changePct: 0.81, rvolD: 0.95, rs5: 0.9, foreignNet5dBil: 15,
+        plan: { entryZone: { min: 24600, max: 24900 }, triggerVnd: 25200, distanceToTriggerPct: 1.61, stopVnd: 23800, stopDistancePct: 4.42, tp1Vnd: 26600, rrNet: 1.41 },
+        passedTags: ['Test cung cạn vol'], missingTags: ['Vol chưa bùng nổ'],
+      },
+    ],
+    tplusGradeCounts: { S: 0, A: 1, B: 4, C: 12, D: 80, F: 28 },
+    opportunityFunnel: { universeTotal: 131, eligibleCount: 97, strategyMatched: 4, planValid: 2, criteriaPassed: 0, approvedBuyCount: 0, top10Count: 2, dominantBlocker: 'Chưa đạt đồng thời điểm AI >= 70 & bộ lọc tiêu chí' },
+    watchList: [],
+    specialWatchList: [],
+    avoidList: [],
+    exitDecisions: [],
+  };
+
+  const mainMsg = sh.notifierService.formatMainScanReport(sampleResult, '14:00');
+  assert(mainMsg.includes('KHÔNG CÓ KÈO ĐẠT CHUẨN'), 'Giữ rạch ròi trạng thái chưa có kèo mua chuẩn');
+  assert(mainMsg.includes('TOP 2 CP TRADING T+ THEO MỨC ĐỘ'), 'Hiển thị khối Top 10 CP Trading T+ ngay trong báo cáo chính');
+  assert(mainMsg.includes('[Hạng A] FPT') && mainMsg.includes('[Hạng B] MBB'), 'Hiển thị đúng thứ hạng & phân cấp S/A/B/C');
+  assert(mainMsg.includes('Phễu lọc:'), 'Hiển thị phễu lọc chẩn đoán nguyên nhân');
+
+  const top10Msg = sh.notifierService.formatTop10TPlusReport(sampleResult, 'TOP 10 T+');
+  assert(top10Msg.includes('TOP 10 CP TRADING T+ THEO MỨC ĐỘ') && top10Msg.includes('FPT') && top10Msg.includes('MBB'));
+});
+
+test('V51-03', 'Anti-Overfiltering NAV 60tr: Mở khóa ADVISORY_MIN_LOT_100 cho kèo chất lượng 76đ (giá 90k, rủi ro 1 lô <= 1.25% NAV)', () => {
+  const qualityCand = {
+    symbol: 'MWG',
+    score: 76,
+    riskCluster: 'RETAIL',
+    qualityTier: 'TIER_A',
+    medianVol20: 3000000,
+    tradePlan: {
+      valid: true, entryWorst: 90000, stopVnd: 84000, netRiskPerShare: 6500, stressedLossPerShare: 13000,
+    },
+  };
+  const alloc = sh.riskEngine.allocatePortfolioCandidates(
+    [qualityCand],
+    { availableCashVnd: 60000000, positionLots: [], navPeakVnd: 60000000 },
+    new Map(),
+    { regime: 'UPTREND_STRONG', exposureCap: 1.0 }
+  );
+  // 100 cp * 6,500đ = 650,000đ = 1.08% NAV (<= 1.25% NAV), vượt nhẹ 600k risk cơ bản -> mở khóa ADVISORY_MIN_LOT_100 thay vì loại trắng!
+  assert.strictEqual(alloc.allocated[0].allocationStatus, 'ADVISORY_MIN_LOT_100');
+  assert.strictEqual(alloc.allocated[0].recommendedQty, 100);
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
-console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V5.0: ${passed} PASSED | ${failed} FAILED`);
+console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V5.1: ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 if (failed > 0) process.exit(1);

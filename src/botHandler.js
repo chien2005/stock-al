@@ -85,6 +85,7 @@ function startBotHandler() {
     bot.onText(/^\/help/, handleHelpCommand);
     bot.onText(/^\/gia\s+(.+)/i, handlePriceCommand);
     bot.onText(/^\/quet/i, handleScanCommand);
+    bot.onText(/^\/(top10|tplus|rank)\b/i, handleTop10TPlusCommand);
     bot.onText(/^\/mua\s+(.+)/i, handleBuyFillCommand);
     bot.onText(/^\/ban\s+(.+)/i, handleSellFillCommand);
     bot.onText(/^\/sl\s+(.+)/i, handleUpdateStopCommand);
@@ -137,7 +138,8 @@ async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
   const help = `📖 <b>AI STOCK HUNTER v5.0 (AI AGENT CƠ SỞ T+) &amp; VN30F</b>\n\n` +
     `<b>📌 Lệnh Cơ sở T+:</b>\n` +
-    `<code>/quet</code> - Quét toàn bộ Universe (131 mã) kèm Trí nhớ AI Agent\n` +
+    `<code>/quet</code> - Quét toàn bộ Universe (131 mã) kèm Top 10 T+ &amp; Trí nhớ AI Agent\n` +
+    `<code>/top10</code> (hoặc <code>/tplus</code>) - Bảng xếp hạng Top 10 CP Trading T+ theo mức độ (S/A/B/C)\n` +
     `<code>/som</code> - Radar phát hiện sớm bám MA9 / Rũ bỏ lấy lại nền (S08/S09/S10)\n` +
     `<code>/hoso FPT</code> - Hồ sơ AI Agent 1 mã (DNA biến động + Nhật ký đa phiên + Luận điểm)\n` +
     `<code>/hoc</code> - Bảng Kho Tri Thức &amp; Tự Học T+5 (Lợi thế / Bẫy AI đang thưởng-phạt)\n` +
@@ -203,6 +205,22 @@ async function handleScanCommand(msg) {
     await sendSafeTelegramMessage(chatId, report);
   } catch (error) {
     await bot.sendMessage(chatId, `❌ Lỗi quét: ${error.message}`);
+  }
+}
+
+async function handleTop10TPlusCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    let result = getLastScanResult();
+    const isFresh = result?.asOf && (Date.now() - new Date(result.asOf).getTime()) < 15 * 60 * 1000 && Array.isArray(result.top10TPlus);
+    if (!isFresh) {
+      await bot.sendMessage(chatId, '⏳ Đang chấm điểm & xếp hạng Top 10 CP Trading T+ toàn Universe...');
+      result = await runStockHunterScan({ isMainReport: false, sendTelegram: false });
+    }
+    const report = notifierService.formatTop10TPlusReport(result, 'TOP 10 T+');
+    await sendSafeTelegramMessage(chatId, report);
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi xếp hạng Top 10 T+: ${error.message}`);
   }
 }
 

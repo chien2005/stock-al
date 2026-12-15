@@ -37,8 +37,8 @@ const HOLIDAYS_BY_YEAR = {
 const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
 
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '5.0',
-  ruleVersion: '5.0.0',
+  schemaVersion: '5.1',
+  ruleVersion: '5.1.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
@@ -130,7 +130,7 @@ const STOCK_HUNTER_CONFIG = {
 
   strategies: {
     buyScoreMin: 70,
-    minCriteriaPct: 70,
+    minCriteriaPct: 60, // V5.1 Anti-Overfiltering: 6/10 tiêu chí mềm thay vì ép cứng 7/10 AND (vẫn giữ điểm >= 70, R:R >= 1.5 & Hard Gates)
     watchScoreMin: 60,
     reversalScoreMin: 80,
     minRrNet: 1.5,
@@ -166,6 +166,8 @@ const STOCK_HUNTER_CONFIG = {
 
   notifications: {
     topBuy: 10,
+    topTPlusRanked: 10,
+    maxTop10PerSector: 3,
     topWatch: 10,
     topSpecialWatch: 10,
     topAvoid: 10,

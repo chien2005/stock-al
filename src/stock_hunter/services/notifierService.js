@@ -153,6 +153,44 @@ function translateReasons(codes = []) {
     .filter(Boolean);
 }
 
+function formatTop10TPlusLine(item, compact = true) {
+  const p = item.plan;
+  const heldTag = item.isHeld ? ' [Đang giữ]' : '';
+  const tierTag = item.qualityTier === 'TIER_A' ? 'A' : 'B';
+  const trigDist = p && Number.isFinite(p.distanceToTriggerPct)
+    ? (Math.abs(p.distanceToTriggerPct) < 0.2 ? 'tại điểm' : `${p.distanceToTriggerPct > 0 ? '+' : ''}${p.distanceToTriggerPct}% tới mốc ${fmtK(p.triggerVnd)}`)
+    : null;
+  const planStr = p
+    ? `Mua: <b>${fmtK(p.entryZone.min)}–${fmtK(p.entryZone.max)}</b> | SL: <b>${fmtK(p.stopVnd)}</b> (-${p.stopDistancePct}%) | TP1: <b>${fmtK(p.tp1Vnd)}</b> (R:R ${p.rrNet})`
+    : `Giá: <b>${fmtK(item.priceVnd)}</b>`;
+  const passedStr = (item.passedTags || []).slice(0, 2).join(', ');
+  const missingStr = (item.missingTags || []).slice(0, 2).join(', ');
+
+  if (compact) {
+    const noteParts = [];
+    if (passedStr) noteParts.push(`✅ ${escHtml(passedStr)}`);
+    if (missingStr && item.grade !== 'S') noteParts.push(`⏳ ${escHtml(missingStr)}`);
+    const noteLine = noteParts.length > 0 ? `\n   ↳ ${noteParts.join(' | ')}` : '';
+    return (
+      `${item.rank}. ${item.icon} <b>[Hạng ${item.grade}] ${item.symbol}</b> (${escHtml(item.sector)} | T-${tierTag}${heldTag}) — <b>${item.tplusScore}/100</b> | ${escHtml(item.actionSuggestion)}\n` +
+      `   Giá <b>${fmtK(item.priceVnd)}</b> (${fmtSignedPct(item.changePct)}) | ${planStr}${trigDist ? ` | ${trigDist}` : ''}${noteLine}`
+    );
+  }
+
+  const smStr = item.foreignNet5dBil !== null && item.foreignNet5dBil !== undefined
+    ? ` | NN 5p: ${item.foreignNet5dBil >= 0 ? '+' : ''}${item.foreignNet5dBil} tỷ`
+    : '';
+  const volStr = item.rvolD !== null && item.rvolD !== undefined ? ` | KL ${item.rvolD}x` : '';
+  const rsStr = item.rs5 !== null && item.rs5 !== undefined ? ` | RS5 ${item.rs5 >= 0 ? '+' : ''}${item.rs5}` : '';
+  return (
+    `${item.rank}. ${item.icon} <b>[Hạng ${item.grade} — ${escHtml(item.gradeLabelVi)}] ${item.symbol}</b> (${escHtml(item.sector)} | Tier ${tierTag}${heldTag}) | <b>${item.tplusScore}/100</b>\n` +
+    `   • Hành động: <b>${escHtml(item.actionSuggestion)}</b> (${escHtml(item.setupLabelVi || item.setupTag)})\n` +
+    `   • Giá: <b>${fmtK(item.priceVnd)}</b> (${fmtSignedPct(item.changePct)})${volStr}${rsStr}${smStr}\n` +
+    `   • Kế hoạch T+: ${planStr}${trigDist ? ` (${trigDist})` : ''}\n` +
+    `   • ${passedStr ? `✅ ${escHtml(passedStr)}` : '✅ Đạt lọc thanh khoản'}${missingStr && item.grade !== 'S' ? ` | ⏳ Cần thêm: ${escHtml(missingStr)}` : ''}`
+  );
+}
+
 function formatBuyLine(sig) {
   const p = sig.tradePlan;
   const confVi = sig.confidence === 'HIGH' ? 'Cao' : sig.confidence === 'MEDIUM' ? 'Trung bình' : 'Thấp';
@@ -269,16 +307,32 @@ function formatMainScanReport(result, label = null) {
   }
 
   // ── 1. KHUYẾN NGHỊ MUA / THEO DÕI PHIÊN KẾ ──
+  const minCritPct = STOCK_HUNTER_CONFIG.strategies.minCriteriaPct ?? 60;
   if (result.buySignals && result.buySignals.length > 0) {
-    const title = isPostClose ? '🔵 THEO DÕI PHIÊN KẾ TIẾP (Đạt từ 70% tiêu chí):' : '🟢 KHUYẾN NGHỊ MUA MỚI T+ (Đạt từ 70% tiêu chí):';
+    const title = isPostClose ? `🔵 THEO DÕI PHIÊN KẾ TIẾP (Đạt từ ${minCritPct}% tiêu chí):` : `🟢 KHUYẾN NGHỊ MUA MỚI T+ (Đạt từ ${minCritPct}% tiêu chí):`;
     lines.push(`<b>${title}</b>`);
     for (const sig of result.buySignals.slice(0, 10)) {
       lines.push(formatBuyLine(sig));
     }
   } else {
-    lines.push(`⚪ <b>MUA MỚI: KHÔNG CÓ KÈO ĐẠT CHUẨN (>= 70% tiêu chí)</b> — Chưa mã nào thỏa mãn đồng thời Cung-Cầu, Smart Money và R:R.`);
+    lines.push(`⚪ <b>MUA MỚI: KHÔNG CÓ KÈO ĐẠT CHUẨN (>= ${minCritPct}% tiêu chí)</b> — Chưa mã nào thỏa mãn đồng thời Cung-Cầu, Smart Money và R:R.`);
   }
   lines.push('');
+
+  // ── 1a. V5.1 TOP 10 CP TRADING T+ XẾP HẠNG THEO MỨC ĐỘ (S / A / B / C — Tách bạch với Mua chuẩn) ──
+  if (result.top10TPlus && result.top10TPlus.length > 0) {
+    const gc = result.tplusGradeCounts || {};
+    const funnel = result.opportunityFunnel;
+    lines.push(`<b>🏆 TOP ${result.top10TPlus.length} CP TRADING T+ THEO MỨC ĐỘ (🟣S / 🟢A / 🟡B / 🔵C):</b>`);
+    lines.push(`<i>Phân tầng toàn rổ: S:${gc.S || 0} | A:${gc.A || 0} | B:${gc.B || 0} | C:${gc.C || 0} | D:${gc.D || 0} | F(Chặn):${gc.F || 0}</i>`);
+    if (funnel && funnel.dominantBlocker) {
+      lines.push(`<i>Phễu lọc: ${funnel.eligibleCount}/${funnel.universeTotal} đủ chuẩn → ${funnel.strategyMatched} khớp setup → ${funnel.approvedBuyCount} mua chuẩn (${escHtml(funnel.dominantBlocker)})</i>`);
+    }
+    for (const item of result.top10TPlus.slice(0, 10)) {
+      lines.push(formatTop10TPlusLine(item, true));
+    }
+    lines.push('');
+  }
 
   // ── 1b. RADAR SỚM MA9 / RŨ GÃY / RÚT CHÂN (V4.0/V5.0) ──
   if (result.earlyRadarList && result.earlyRadarList.length > 0) {
@@ -496,6 +550,37 @@ function formatStockDossier(dossier, feat = null, shk = null, meta = null) {
   return lines.join('\n');
 }
 
+function formatTop10TPlusReport(result, label = null) {
+  const vn = toVnComponents(new Date(result.asOf || Date.now()));
+  const timeStr = label || vn.timeLabel;
+  const mr = result.marketRegime || {};
+  const regimeStr = REGIME_LABELS[mr.regime] || mr.regime || 'Chưa rõ';
+  const vniStr = mr.vnindex ? `${mr.vnindex.index} (${fmtSignedPct(mr.vnindex.changePct)})` : 'N/A';
+  const gc = result.tplusGradeCounts || {};
+  const funnel = result.opportunityFunnel;
+  const list = result.top10TPlus || [];
+
+  const lines = [
+    `🏆 <b>[${timeStr} | TOP 10 CP TRADING T+ THEO MỨC ĐỘ]</b>`,
+    `• VN-Index: <b>${vniStr}</b> | Bối cảnh: <b>${regimeStr}</b> (Cap ${Math.round((mr.exposureCap || 0) * 100)}%)`,
+    `• Phân tầng toàn rổ: 🟣S: <b>${gc.S || 0}</b> | 🟢A: <b>${gc.A || 0}</b> | 🟡B: <b>${gc.B || 0}</b> | 🔵C: <b>${gc.C || 0}</b> | ⚪D: ${gc.D || 0} | ⛔F: ${gc.F || 0}`,
+  ];
+  if (funnel) {
+    lines.push(`• Phễu lọc: ${funnel.eligibleCount}/${funnel.universeTotal} đạt thanh khoản → ${funnel.strategyMatched} khớp setup → ${funnel.approvedBuyCount} mua chuẩn${funnel.dominantBlocker ? ` (${escHtml(funnel.dominantBlocker)})` : ''}`);
+  }
+  lines.push(`<i>Quy ước: 🟣S = Mua chuẩn | 🟢A = Mua T+ nhịp 1 (50–70%) | 🟡B = Canh vượt trigger / Thăm dò 20–30% | 🔵C = Quan sát Watchlist | ⛔F = Đã loại tuyệt đối</i>`);
+  lines.push('');
+
+  if (list.length === 0) {
+    lines.push(`⚪ <i>Hiện không có cổ phiếu nào đạt từ Hạng C trở lên (thị trường đang quá yếu hoặc thiếu dữ liệu).</i>`);
+  } else {
+    for (const item of list.slice(0, 10)) {
+      lines.push(formatTop10TPlusLine(item, false));
+    }
+  }
+  return lines.join('\n');
+}
+
 function formatLearningDashboard(summary) {
   const lines = [
     `🧠 <b>KHO TRI THỨC &amp; TỰ HỌC AI CƠ SỞ T+ (V5.0)</b>`,
@@ -533,6 +618,8 @@ function formatLearningDashboard(summary) {
 
 module.exports = {
   formatMainScanReport,
+  formatTop10TPlusReport,
+  formatTop10TPlusLine,
   formatCompactBuyAlert,
   formatShockAlert,
   formatEarlyRadarAlert,

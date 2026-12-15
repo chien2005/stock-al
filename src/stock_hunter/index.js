@@ -26,6 +26,7 @@ const tradePlan = require('./engines/tradePlan');
 const riskEngine = require('./engines/riskEngine');
 const exitEngine = require('./engines/exitEngine');
 const decisionEngine = require('./engines/decisionEngine');
+const tplusRanker = require('./engines/tplusRanker');
 const { LedgerService } = require('./services/ledgerService');
 const { StateStore } = require('./services/stateStore');
 const { ShadowTrackerService } = require('./services/shadowTrackerService');
@@ -64,6 +65,7 @@ module.exports = {
   riskEngine,
   exitEngine,
   decisionEngine,
+  tplusRanker,
   LedgerService,
   StateStore,
   ShadowTrackerService,

@@ -246,8 +246,8 @@ function allocatePortfolioCandidates(rankedCandidates, ledgerSnapshot, quotesByS
     let qFinal = Math.floor(Math.max(0, rawMin) / cfg.lotSize) * cfg.lotSize;
     let status = 'APPROVED_BUY';
 
-    // V3.0: Cho phép 1 lô tối thiểu (100 cp) cho kèo chất lượng cao (>= 85đ) nếu chỉ thiếu nhẹ qRisk nhưng rủi ro 1 lô <= 1.25% NAV
-    if (qFinal < cfg.lotSize && qRisk < cfg.lotSize && (cand.score || 0) >= 85) {
+    // V5.1: Cho phép 1 lô tối thiểu (100 cp) cho kèo chất lượng tốt (>= 72đ) nếu chỉ thiếu nhẹ qRisk nhưng rủi ro 1 lô <= 1.25% NAV (chống lỗi NAV nhỏ chỉ lọt penny!)
+    if (qFinal < cfg.lotSize && qRisk < cfg.lotSize && (cand.score || 0) >= 72) {
       const nonRiskMin = Math.min(qStress, qCash, qSymbol, qCluster, qRegime, qLiquidity);
       const oneLotRiskPct = (cfg.lotSize * plan.netRiskPerShare) / Math.max(1, state.navVnd);
       if (nonRiskMin >= cfg.lotSize && oneLotRiskPct <= (cfg.advisoryMinLotMaxRiskPct || 0.0125)) {
