@@ -20,6 +20,7 @@ const { sendTradingDemoMessage } = require('../telegramService');
 const { resolveActiveContracts } = require('../derivatives/data/contractResolver');
 const { createOmsStack, OMS_STATES } = require('./oms');
 const { ExitArbiter, EXIT_PRIORITY } = require('../derivatives/execution/exitArbiter');
+const { ExpiryRolloverEngine } = require('../derivatives/intelligence/expiryRolloverEngine');
 
 class AutonomousDayManager {
   constructor(options = {}) {
@@ -78,6 +79,7 @@ class AutonomousDayManager {
 
     this.profitGuard = null;
     this.learningBridge = options.learningBridge || null;
+    this.expiryEngine = options.expiryEngine || new ExpiryRolloverEngine();
   }
 
   // ─── READ-ONLY PROJECTIONS FROM SINGLE OMS STORE ─────────────
@@ -193,6 +195,8 @@ class AutonomousDayManager {
 
   async initializeMorning(date) {
     this.dateStr = date;
+    // Làm mới bảng hợp đồng F1M/F2M đầu ngày (đặc biệt quan trọng sau ngày đáo hạn Thứ 5 tuần thứ 3 để chuyển pha F1 mới trơn tru)
+    resolveActiveContracts(true).catch(() => null);
     const loginRes = await this.client.login();
     if (!loginRes.success) {
       this.lastMorningError = `${loginRes.code || 'LOGIN_FAILED'}: ${loginRes.error || 'Unknown error'}`;
@@ -1111,6 +1115,18 @@ ${resultIcon}${suffix}
     }
     if (trendContext?.isReversing === true || trendContext?.forceFlatten === true) {
       return { shouldHold: false, reason: 'REVERSAL_OR_FORCE_FLATTEN' };
+    }
+
+    // Tuyệt đối KHÔNG giữ hợp đồng đang đáo hạn (Expiry Day — Thứ 5 tuần thứ 3) qua đêm vào thanh toán tiền mặt!
+    const expiryCheck = trendContext?.isExpiryDay === true
+      ? { isExpiryDay: true }
+      : this.expiryEngine.evaluate({
+          asOfMs: this.clock.now(),
+          f1Symbol: pos.contractId,
+          f1MatureDate: trendContext?.f1MatureDate || null,
+        });
+    if (expiryCheck.isExpiryDay) {
+      return { shouldHold: false, reason: 'EXPIRY_DAY_NO_OVERNIGHT_HOLD' };
     }
 
     const isLong = pos.side === 'LONG';

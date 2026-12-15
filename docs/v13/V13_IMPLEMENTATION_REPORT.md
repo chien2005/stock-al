@@ -1,11 +1,12 @@
-# V13 — IMPLEMENTATION REPORT (PHASE 0 & PHASE 1)
+# V13 — IMPLEMENTATION REPORT (PHASE 0, PHASE 1 & PHASE 2)
 
 - **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
 - **Baseline Commit:** `13734cc` (`main`)
 - **Status:**
   - **Phase 0 (Repo/Data Audit & Contracts):** `DONE`
   - **Phase 1 (Data Hub, Quality Engine, Event Recorder & Replay Skeleton):** `DONE`
-  - **Phase 2–9 (Sensors, Liquidity Radar, Regime/Price Path, Council, Backtest Lab, Learning, Pilot):** `NOT STARTED` (prerequisites Phase 0–1 now satisfied)
+  - **Phase 2 (Microstructure Intelligence Sensors D01–D12 & Expiry/Rollover Transition Engine):** `DONE`
+  - **Phase 3–9 (Predictive Liquidity Radar & Dynamic Zones, Regime/Price Path, Decision Council, Full Backtest Lab, Learning, Pilot):** `NOT STARTED`
   - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
 
 ---
@@ -27,8 +28,14 @@
 - `src/derivatives/backtest/v13ReplayEngine.js` — Causal `availableTs`-ordered event replay engine with prefix determinism (`TC66`), OHLC dual-barrier tie ambiguity (`TC67`), delayed EOD OI lag enforcement (`TC68`), and shadow-mode zero-live-broker guard (`TC80`).
 - `src/derivatives/volumeScalper.js` — Added isolated, error-wrapped, default-OFF `V13_RECORD_ONLY` snapshot observer hook in `fastTickCycle()`.
 
+### Phase 2 Code Modules
+- `src/derivatives/intelligence/expiryRolloverEngine.js` — D11 Expiry & Rollover Transition Engine (`NORMAL` -> `PRE_EXPIRY` -> `EXPIRY_DAY` -> `POST_EXPIRY_ROLLOVER`), verified `matureDate` / 3rd-Thursday calculation, F2/F1 liquidity migration & calendar spread, session micro-phases (`PRE_OPEN_FUTURES`, `LUNCH_REOPEN_WARMUP`, `ATC_AUCTION`), open-F1 pinning vs new-entry F2 rollover routing (`TC36`, `TC37`, `TC40`, `TC41`, `F09`).
+- `src/derivatives/intelligence/microstructureEngine.js` — Unified causal multi-window (`5s/15s/60s/300s`) D01–D12 microstructure engine reusing `BasisVelocityEngine` and `EffortResultEngine`: OFI (Cont/Kukanov/Stoikov), CVD & divergence (`TC22`), Liquidity Vacuum (`TC21`), Absorption Candidate (`TC18`, `TC19`), Quote Withdrawal/Replenishment Candidates (`TC16`, `TC17`, `TC20`, `intentInferred: false`), VN30 Breadth & Pillar Concentration (`TC30`, `TC31`), time-of-day volume baseline (`TC35`), and automatic buffer flush on contract rollover (`TC41`).
+- `src/entrade/autonomousDayManager.js` — Added **Expiry-Day Hard Guard** (`EXPIRY_DAY_NO_OVERNIGHT_HOLD` prevents Big Trend overnight hold from dragging expiring F1M into settlement) and `08:59` `resolveActiveContracts(true)` refresh so post-expiry rollover morning picks up the new front-month F1M contract cleanly.
+
 ### Automated Tests
-- `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups covering V13 flags, `TC24`, `TC25`, `TC26`, `TC27`, `TC28`, `TC62`, `TC66`, `TC67`, `TC68`, `TC70`, `TC71`, `TC72`, `TC73`, `TC80`, and `MicrostructureRecorder` round-trip/redaction/pruning.
+- `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups covering V13 flags, `TC24–TC28`, `TC62`, `TC66–TC68`, `TC70–TC73`, `TC80`, and `MicrostructureRecorder`.
+- `tests/derivatives-alert/unit/v13Phase2SensorsAndExpiry.test.js` — 5 test groups covering `TC16–TC22`, `TC29–TC31`, `TC35–TC37`, `TC40–TC41`, Expiry-Day EOD flatten override, and 200-event latency benchmark (p95 well under 50ms budget).
 
 ---
 
@@ -38,8 +45,7 @@
 - Result: **EXIT CODE 0 (100% PASS)**
   - `scripts/test_stock_hunter.js`: PASS
   - `scripts/verify_production.js`: PASS
-  - `npm run test:v10`: **107/107 PASS, 0 FAIL** (`duration_ms: 3807ms`)
-  - Including all 6 new Phase 1 V13 test suites (`v13Phase1Foundation.test.js`).
+  - `npm run test:v10`: **112/112 PASS, 0 FAIL** (`duration_ms: 3914ms`)
 
 ---
 

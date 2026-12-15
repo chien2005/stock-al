@@ -29,13 +29,13 @@ Status legend:
 ## B. Order Flow & Liquidity (TC16–TC28)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
-| TC16 | Large bid disappears -> withdrawal flag only | Phase 2 | `PLANNED (P2)` | — |
-| TC17 | Large ask disappears -> withdrawal flag only | Phase 2 | `PLANNED (P2)` | — |
-| TC18 | Buy aggression, price stalls -> absorption candidate | Phase 2 | `PLANNED (P2)` | — |
-| TC19 | Sell aggression, price stalls -> absorption candidate | Phase 2 | `PLANNED (P2)` | — |
-| TC20 | Depth replenished after fills (with limitation label) | Phase 2 | `PLANNED (P2)` | — |
-| TC21 | Fast price, small volume -> liquidity vacuum | Phase 2 | `PLANNED (P2)` | — |
-| TC22 | CVD divergence -> raise uncertainty | Phase 2 | `PLANNED (P2)` | — |
+| TC16 | Large bid disappears -> withdrawal flag only | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`intentInferred: false`) |
+| TC17 | Large ask disappears -> withdrawal flag only | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`intentInferred: false`) |
+| TC18 | Buy aggression, price stalls -> absorption candidate | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`isHypothesisOnly: true`) |
+| TC19 | Sell aggression, price stalls -> absorption candidate | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
+| TC20 | Depth replenished after fills (with limitation label) | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
+| TC21 | Fast price, small volume -> liquidity vacuum | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
+| TC22 | CVD divergence -> raise uncertainty | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC23 | Divergence but trend continues -> no auto reversal | Phase 3 | `PLANNED (P3)` | — |
 | TC24 | Providers disagree -> alignment & quality gate | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `v11DataGateAndTransport.test.js` (`N02`) |
 | TC25 | Aggressor side missing -> UNKNOWN, no fake BU/SD | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
@@ -46,19 +46,19 @@ Status legend:
 ## C. VN30F1M Specifics (TC29–TC42)
 | ID | Scenario | Target Phase | Current Status | Evidence / Test File |
 |---|---|---|---|---|
-| TC29 | F1 rises, spot flat -> lead-lag/basis evaluation | Phase 2 | `PLANNED (P2)` | `D07` (basis timestamp sync) |
-| TC30 | Few pillars rise, breadth weak -> concentration flag | Phase 2 | `PLANNED (P2)` | — |
-| TC31 | Broad spot agreement -> update evidence | Phase 2 | `PLANNED (P2)` | — |
+| TC29 | F1 rises, spot flat -> lead-lag/basis evaluation | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `D07` |
+| TC30 | Few pillars rise, breadth weak -> concentration flag | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
+| TC31 | Broad spot agreement -> update evidence | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
 | TC32 | Pillar suddenly reverses -> refresh forecast | Phase 4 | `PLANNED (P4)` | — |
 | TC33 | Large positive basis -> no unconditional Short | Phase 3 | `PLANNED (P3)` | — |
 | TC34 | Large negative basis -> no unconditional Long | Phase 3 | `PLANNED (P3)` | — |
-| TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PLANNED (P2)` | — |
-| TC36 | Futures before spot opens (08:45–09:00) | Phase 2/5 | `PLANNED (P2)` | — |
-| TC37 | Lunch reopen volatility (13:00 warmup) | Phase 2/5 | `PLANNED (P2)` | — |
+| TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` |
+| TC36 | Futures before spot opens (08:45–09:00) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`PRE_OPEN_FUTURES`) |
+| TC37 | Lunch reopen volatility (13:00 warmup) | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` (`LUNCH_REOPEN_WARMUP`) |
 | TC38 | ATC auction model or abstain | Phase 5 | `PLANNED (P5)` | — |
 | TC39 | ATO gap -> rebuild structure & risk | Phase 5 | `PASS (EXISTING)` | `entradeDemo.test.js` (PA-B overnight reanchor) |
-| TC40 | Expiry contract/policy | Phase 5 | `PASS (EXISTING)` | `v11DataGateAndTransport.test.js` (`F09`) |
-| TC41 | F1->F2 rollover alias & contract state | Phase 1 | `PASS (EXISTING)` | `v11DataGateAndTransport.test.js` (`D06`, `D09`) |
+| TC40 | Expiry contract/policy | Phase 2/5 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `F09` (`EXPIRY_DAY_NO_OVERNIGHT_HOLD`) |
+| TC41 | F1->F2 rollover alias & contract state | Phase 1/2 | `PASS (V13-P2)` | `v13Phase2SensorsAndExpiry.test.js` + `D06`, `D09` |
 | TC42 | Unexpected news -> defense | Phase 4/5 | `PLANNED (P4)` | — |
 
 ## D. Position Management & OMS (TC43–TC54)
