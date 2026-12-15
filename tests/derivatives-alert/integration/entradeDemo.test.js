@@ -1482,3 +1482,114 @@ test('V11.2.1 Early Dominance & Anti-MidWave-Chase: enters SHORT early near 1781
   assert.equal(lateDecision.shouldTrade, false);
   assert.match(lateDecision.hardBlockReason, /CHẶN ĐUỔI SHORT LƯNG CHỪNG/);
 });
+
+test('V11.2.2 Anti-Pullback-Fade: rejects blind SHORT on normal 3.2pt uptrend pullback and blind LONG on normal 3.2pt downtrend bounce', () => {
+  const tradeDecision = require('../../../src/derivatives/tradeDecision');
+
+  // Case A: Strong UPTREND (VWAP 1775.0, EMA21 1776.5, 5M BULL, HH/HL) rallies to 1781.0 then pulls back 3.2đ to 1777.8 (NO resistance absorption/divergence)
+  const bullPullbackCandles = [
+    { time: '09:30', open: 1776.0, high: 1778.0, low: 1775.8, close: 1777.8, body: 1.8, upperWick: 0.2, lowerWick: 0.2, isGreen: true, volume: 1200 },
+    { time: '09:31', open: 1777.8, high: 1779.8, low: 1777.6, close: 1779.5, body: 1.7, upperWick: 0.3, lowerWick: 0.2, isGreen: true, volume: 1300 },
+    { time: '09:32', open: 1779.5, high: 1781.0, low: 1779.4, close: 1780.8, body: 1.3, upperWick: 0.2, lowerWick: 0.1, isGreen: true, volume: 1400 },
+    { time: '09:33', open: 1780.8, high: 1780.9, low: 1779.2, close: 1779.4, body: 1.4, upperWick: 0.1, lowerWick: 0.2, isGreen: false, volume: 900 },
+    { time: '09:34', open: 1779.4, high: 1779.5, low: 1778.3, close: 1778.5, body: 0.9, upperWick: 0.1, lowerWick: 0.2, isGreen: false, volume: 850 },
+    { time: '09:35', open: 1778.5, high: 1778.6, low: 1777.7, close: 1777.8, body: 0.7, upperWick: 0.1, lowerWick: 0.1, isGreen: false, volume: 800 },
+  ];
+  const pbCandle = bullPullbackCandles[bullPullbackCandles.length - 1];
+  const bullStructure = {
+    vwap: 1775.0,
+    ema20: 1776.5,
+    waveStructure: 'HIGHER_HIGHS_HIGHER_LOWS',
+    trendBias: 'BULLISH',
+    currentZone: 'MID_RANGE',
+    nearestResistance: { price: 1786.0 },
+    nearestSupport: { price: 1774.0 },
+    todayRange: { high: 1781.0, low: 1770.0 },
+  };
+  const bullIndicators = {
+    ema9: 1778.8,
+    ema21: 1776.5,
+    ema50: 1774.0,
+    mtfContext: { trend5m: 'BULL' },
+    macdAnalysis: { curM: { macd: 0.8, signal: 0.5 }, isSlopeUp: true, hasBearishDiv: false },
+    rsiAnalysis: { curRSI: 54, isSlopeUp: false },
+  };
+  const neutralFlow = { delta: { trend: 'NEUTRAL' }, absorption: { detected: false } };
+
+  const pbSetup = tradeDecision.detectPlaybookSetup({
+    candle: pbCandle,
+    allCandles: bullPullbackCandles,
+    direction: 'SHORT',
+    marketStructureData: bullStructure,
+    flowData: neutralFlow,
+    indicators: bullIndicators,
+    pillarAnalysis: { consensus: 'NEUTRAL', bullishCount: 4, bearishCount: 3, isAlignedWithLong: false, isAlignedWithShort: false },
+  });
+  assert.notEqual(pbSetup.type, 'EARLY_DOMINANCE', 'Normal 3.2pt pullback in uptrend MUST NOT trigger EARLY_DOMINANCE SHORT');
+
+  const pbDecision = tradeDecision.calculateConfidence({
+    candle: pbCandle,
+    allCandles: bullPullbackCandles,
+    direction: 'SHORT',
+    indicators: bullIndicators,
+    marketContext: { isOptimalTime: true },
+    volRatio: 0.85,
+    marketStructureData: bullStructure,
+    flowData: neutralFlow,
+    setupInfo: pbSetup,
+  });
+  assert.equal(pbDecision.shouldTrade, false, 'Blind SHORT on normal uptrend pullback must be blocked');
+
+  // Case B: Strong DOWNTREND (VWAP 1776.0, EMA21 1774.5, 5M BEAR, LH/LL) drops to 1769.0 then bounces +3.2đ to 1772.2 (NO bottom absorption/divergence)
+  const bearBounceCandles = [
+    { time: '10:10', open: 1774.0, high: 1774.2, low: 1772.0, close: 1772.2, body: 1.8, upperWick: 0.2, lowerWick: 0.2, isGreen: false, volume: 1200 },
+    { time: '10:11', open: 1772.2, high: 1772.4, low: 1770.2, close: 1770.5, body: 1.7, upperWick: 0.2, lowerWick: 0.3, isGreen: false, volume: 1300 },
+    { time: '10:12', open: 1770.5, high: 1770.6, low: 1769.0, close: 1769.2, body: 1.3, upperWick: 0.1, lowerWick: 0.2, isGreen: false, volume: 1400 },
+    { time: '10:13', open: 1769.2, high: 1770.8, low: 1769.1, close: 1770.6, body: 1.4, upperWick: 0.2, lowerWick: 0.1, isGreen: true, volume: 900 },
+    { time: '10:14', open: 1770.6, high: 1771.7, low: 1770.5, close: 1771.5, body: 0.9, upperWick: 0.2, lowerWick: 0.1, isGreen: true, volume: 850 },
+    { time: '10:15', open: 1771.5, high: 1772.3, low: 1771.4, close: 1772.2, body: 0.7, upperWick: 0.1, lowerWick: 0.1, isGreen: true, volume: 800 },
+  ];
+  const bounceCandle = bearBounceCandles[bearBounceCandles.length - 1];
+  const bearStructure = {
+    vwap: 1776.0,
+    ema20: 1774.5,
+    waveStructure: 'LOWER_HIGHS_LOWER_LOWS',
+    trendBias: 'BEARISH',
+    currentZone: 'MID_RANGE',
+    nearestResistance: { price: 1776.0 },
+    nearestSupport: { price: 1764.0 },
+    todayRange: { high: 1780.0, low: 1769.0 },
+  };
+  const bearIndicators = {
+    ema9: 1771.2,
+    ema21: 1774.5,
+    ema50: 1776.5,
+    mtfContext: { trend5m: 'BEAR' },
+    macdAnalysis: { curM: { macd: -0.8, signal: -0.5 }, isSlopeUp: false, hasBullishDiv: false },
+    rsiAnalysis: { curRSI: 46, isSlopeUp: true },
+  };
+
+  const bounceSetup = tradeDecision.detectPlaybookSetup({
+    candle: bounceCandle,
+    allCandles: bearBounceCandles,
+    direction: 'LONG',
+    marketStructureData: bearStructure,
+    flowData: neutralFlow,
+    indicators: bearIndicators,
+    pillarAnalysis: { consensus: 'NEUTRAL', bullishCount: 3, bearishCount: 4, isAlignedWithLong: false, isAlignedWithShort: false },
+  });
+  assert.notEqual(bounceSetup.type, 'EARLY_DOMINANCE', 'Normal 3.2pt bounce in downtrend MUST NOT trigger EARLY_DOMINANCE LONG');
+
+  const bounceDecision = tradeDecision.calculateConfidence({
+    candle: bounceCandle,
+    allCandles: bearBounceCandles,
+    direction: 'LONG',
+    indicators: bearIndicators,
+    marketContext: { isOptimalTime: true },
+    volRatio: 0.85,
+    marketStructureData: bearStructure,
+    flowData: neutralFlow,
+    setupInfo: bounceSetup,
+  });
+  assert.equal(bounceDecision.shouldTrade, false, 'Blind LONG on normal downtrend bounce must be blocked');
+});

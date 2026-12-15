@@ -176,9 +176,11 @@ function detectPlaybookSetup(params) {
     };
   }
 
-  // 0.5. CHỦ ĐỘNG ĐÁNH SỚM KHI 1 BÊN CHIẾM ƯU THẾ TẠI GỐC SÓNG (EARLY DOMINANCE SHIFT — V11.2.1)
-  // Phù hợp đặc thù VN30F1M (vol lỏng, phiên ngắn 1-2 pha sáng/chiều): vào sớm khi lệch cung cầu ngay gần đỉnh/đáy 12p (<=4.2đ),
-  // KHÔNG đợi EMA50 / 5M chạy trễ 7-8đ rồi mới đu lưng chừng sóng!
+  // 0.5. CHỦ ĐỘNG ĐÁNH SỚM KHI 1 BÊN CHIẾM ƯU THẾ CÓ CƠ SỞ KỸ THUẬT RÕ RÀNG (EARLY DOMINANCE SHIFT — V11.2.2)
+  // Nguyên tắc:
+  // - CHỈ vào khi còn sát gốc sóng (0.8đ - 4.2đ từ cực trị 12p), KHÔNG đuổi lưng chừng 6-8đ.
+  // - BẮT BUỘC có lý do kỹ thuật thật (Phản ứng S/R-Fibo + Absorption/VSA, HOẶC gãy/lấy VWAP+EMA21+BOS 5p kèm Flow, HOẶC thuận sóng sau pullback).
+  // - CẤM TUYỆT ĐỐI nhảy vào Short chỉ vì trend tăng vừa chỉnh 3-4đ, hoặc nhảy vào Long chỉ vì trend giảm vừa hồi 3-4đ!
   if (candle && Array.isArray(allCandles) && allCandles.length >= 6) {
     const isLongDir = direction === 'LONG';
     const recent12 = allCandles.slice(-12);
@@ -186,13 +188,12 @@ function detectPlaybookSetup(params) {
     const recentLow12 = Math.min(...recent12.map(c => Number.isFinite(c.low) ? c.low : c.close));
     const waveOffset = isLongDir ? (candle.close - recentLow12) : (recentHigh12 - candle.close);
 
-    // Chỉ tính là gốc sóng khi mới chạy 0.8đ - 4.2đ từ cực trị gần nhất (tránh đuổi lưng chừng 6-8đ)
     if (waveOffset >= 0.8 && waveOffset <= 4.2) {
       const range = Math.max(0.1, (candle.high ?? candle.close) - (candle.low ?? candle.close));
       const closePos = (candle.close - (candle.low ?? candle.close)) / range;
       const body = Number.isFinite(candle.body) ? candle.body : Math.abs(candle.close - (candle.open ?? candle.close));
       const prev1 = allCandles[allCandles.length - 2];
-      const prev3 = allCandles.slice(-4, -1);
+      const prev5 = allCandles.slice(-6, -1);
 
       const strongBar = isLongDir
         ? (candle.isGreen && body >= 0.7 && closePos >= 0.65)
@@ -205,56 +206,100 @@ function detectPlaybookSetup(params) {
       const hasAlignedVsa = vsaPatterns.some(p => p.direction === direction && !p.isTrap);
 
       if (strongBar || twoBarShift || hasAlignedVsa) {
-        let dominanceCues = 0;
-        const cueLabels = [];
-
-        // Cue 1: Order Flow / Delta / Absorption / Sweep nghiêng về phía ta
-        const flowAligned = isLongDir
-          ? (flowData?.delta?.trend === 'BULLISH' || flowData?.delta?.trend === 'POSITIVE' || flowData?.absorption?.type === 'BOTTOM_ABSORPTION')
-          : (flowData?.delta?.trend === 'BEARISH' || flowData?.delta?.trend === 'NEGATIVE' || flowData?.absorption?.type === 'TOP_ABSORPTION');
-        if (flowAligned) {
-          dominanceCues++;
-          cueLabels.push('Flow/Delta chiếm ưu thế');
-        }
-
-        // Cue 2: Phá vỡ cấu trúc vi mô 3 nến hoặc lấy/gãy EMA9 / VWAP
         const ema9 = indicators?.ema9 ?? indicators?.ma9 ?? null;
+        const ema21 = indicators?.ema21 ?? indicators?.ma26 ?? marketStructureData?.ema20 ?? null;
         const vwapPx = marketStructureData?.vwap ?? null;
-        const prev3High = prev3.length ? Math.max(...prev3.map(c => c.high ?? c.close)) : null;
-        const prev3Low = prev3.length ? Math.min(...prev3.map(c => c.low ?? c.close)) : null;
-        const microBreak = isLongDir
-          ? ((ema9 && candle.close > ema9) || (vwapPx && candle.close >= vwapPx) || (prev3High && candle.close > prev3High))
-          : ((ema9 && candle.close < ema9) || (vwapPx && candle.close <= vwapPx) || (prev3Low && candle.close < prev3Low));
-        if (microBreak) {
-          dominanceCues++;
-          cueLabels.push(isLongDir ? 'Vượt EMA9/VWAP/Cản 3p' : 'Gãy EMA9/VWAP/Đáy 3p');
-        }
+        const trend5m = indicators?.mtfContext?.trend5m ?? null;
+        const waveStruct = marketStructureData?.waveStructure ?? 'NEUTRAL';
+        const trendBias = marketStructureData?.trendBias ?? 'NEUTRAL';
 
-        // Cue 3: 7 Trụ VN30 đồng thuận hoặc nghiêng cùng chiều (không đối nghịch)
-        const pillarSupport = !pillarAnalysis || (isLongDir
-          ? (!pillarAnalysis.isAlignedWithShort && ((pillarAnalysis.bullishCount || 0) >= (pillarAnalysis.bearishCount || 0)))
-          : (!pillarAnalysis.isAlignedWithLong && ((pillarAnalysis.bearishCount || 0) >= (pillarAnalysis.bullishCount || 0))));
-        if (pillarAnalysis && pillarSupport && ((isLongDir && (pillarAnalysis.bullishCount || 0) >= 3) || (!isLongDir && (pillarAnalysis.bearishCount || 0) >= 3))) {
-          dominanceCues++;
-          cueLabels.push(`Trụ VN30 ủng hộ ${direction}`);
-        }
+        // 1. Kiểm tra vùng kỹ thuật (S/R, VAH/VAL, Đỉnh/Đáy ngày, Fibo)
+        const resistRef = marketStructureData?.nearestResistance?.price ?? marketStructureData?.vah ?? marketStructureData?.todayRange?.high ?? null;
+        const supportRef = marketStructureData?.nearestSupport?.price ?? marketStructureData?.val ?? marketStructureData?.todayRange?.low ?? null;
+        const fiboArr = marketStructureData?.fiboZones
+          ? [marketStructureData.fiboZones.f382, marketStructureData.fiboZones.f500, marketStructureData.fiboZones.f618].filter(Number.isFinite)
+          : [];
+        const atKeyResistance = !isLongDir && (
+          marketStructureData?.currentZone === 'AT_RESISTANCE' ||
+          (Number.isFinite(resistRef) && Math.abs(recentHigh12 - resistRef) <= 1.8) ||
+          fiboArr.some(f => Math.abs(recentHigh12 - f) <= 1.5)
+        );
+        const atKeySupport = isLongDir && (
+          marketStructureData?.currentZone === 'AT_SUPPORT' ||
+          (Number.isFinite(supportRef) && Math.abs(recentLow12 - supportRef) <= 1.8) ||
+          fiboArr.some(f => Math.abs(recentLow12 - f) <= 1.5)
+        );
+        const atKeyZone = isLongDir ? atKeySupport : atKeyResistance;
 
-        // Cue 4: Thanh khoản hoạt động (linh hoạt theo VN30F vol lỏng >= 650 HĐ hoặc >= 0.7x MA20)
+        // 2. Bằng chứng đảo chiều / hấp thụ / phân kỳ thật
+        const hasAbsorption = isLongDir
+          ? (flowData?.absorption?.detected && (flowData.absorption.type === 'BOTTOM_ABSORPTION' || flowData.absorption.detected === 'SELL_ABSORPTION'))
+          : (flowData?.absorption?.detected && (flowData.absorption.type === 'TOP_ABSORPTION' || flowData.absorption.detected === 'BUY_ABSORPTION'));
+        const hasDiv = isLongDir
+          ? Boolean(indicators?.macdAnalysis?.hasBullishDiv)
+          : Boolean(indicators?.macdAnalysis?.hasBearishDiv);
+        const hasFailedBreak = !isLongDir && marketStructureData?.structuralBreak === 'FAILED_BREAKOUT_BEARISH';
+        const peakRejectionWick = recent12.slice(-4).some(c => isLongDir ? ((c.lowerWick || 0) >= 0.8) : ((c.upperWick || 0) >= 0.8));
+        const hasReversalEvidence = hasAbsorption || hasDiv || hasFailedBreak || hasAlignedVsa;
+
+        // 3. Dòng lệnh Flow/Delta & Phá cấu trúc thực (VWAP + BOS 5p)
+        const flowAligned = isLongDir
+          ? (flowData?.delta?.trend === 'BULLISH' || flowData?.delta?.trend === 'POSITIVE' || hasAbsorption)
+          : (flowData?.delta?.trend === 'BEARISH' || flowData?.delta?.trend === 'NEGATIVE' || hasAbsorption);
+
+        const prev5High = prev5.length ? Math.max(...prev5.map(c => c.high ?? c.close)) : null;
+        const prev5Low = prev5.length ? Math.min(...prev5.map(c => c.low ?? c.close)) : null;
+        const onRightSideOfVwap = vwapPx !== null ? (isLongDir ? candle.close >= vwapPx : candle.close <= vwapPx) : false;
+        const brokeEma21 = ema21 !== null ? (isLongDir ? candle.close > ema21 : candle.close < ema21) : false;
+        const brokeEma9 = ema9 !== null ? (isLongDir ? candle.close > ema9 : candle.close < ema9) : false;
+        const brokeMicro5 = isLongDir
+          ? (prev5High !== null && candle.close > prev5High)
+          : (prev5Low !== null && candle.close < prev5Low);
+        const structuralShift = (onRightSideOfVwap || brokeEma21) && (brokeEma9 || brokeMicro5);
+
+        // 4. Phân biệt THUẬN SÓNG vs NGƯỢC SÓNG (Chặn tuyệt đối fade nhịp chỉnh 3-4đ của trend mạnh!)
+        const isStrongBullTrend = trend5m === 'BULL' || waveStruct === 'HIGHER_HIGHS_HIGHER_LOWS' || trendBias === 'BULLISH';
+        const isStrongBearTrend = trend5m === 'BEAR' || waveStruct === 'LOWER_HIGHS_LOWER_LOWS' || trendBias === 'BEARISH';
+        const isTrendAligned = isLongDir ? (isStrongBullTrend && !isStrongBearTrend) : (isStrongBearTrend && !isStrongBullTrend);
+        const isCounterTrend = isLongDir ? isStrongBearTrend : isStrongBullTrend;
+        const stillInsideTrendSide = isCounterTrend && (
+          isLongDir
+            ? ((vwapPx !== null && candle.close < vwapPx) || (ema21 !== null && candle.close < ema21))
+            : ((vwapPx !== null && candle.close > vwapPx) || (ema21 !== null && candle.close > ema21))
+        );
+
+        // 5. 3 Lý do kỹ thuật hợp lệ (bắt buộc đạt ít nhất 1 catalyst thật sự!)
+        const techCatalyst1_KeyZoneReversal = atKeyZone && (hasReversalEvidence || (peakRejectionWick && flowAligned));
+        const techCatalyst2_StructuralBosVwap = structuralShift && brokeMicro5 && flowAligned;
+        const techCatalyst3_TrendAlignedOrigin = isTrendAligned && (onRightSideOfVwap || brokeEma9) && flowAligned;
+
+        // Khóa chống đánh ngược nhịp chỉnh 3-4đ: nếu đang ngược trend mà GIÁ VẪN NẰM PHÍA TREND (chưa phá VWAP/EMA21)
+        // thì CHỈ được phép đảo chiều khi có ĐỦ: Vùng S/R cực trị + Hấp thụ/Phân kỳ/FailedBreakout + Flow đảo chiều!
+        const counterTrendAllowed = !stillInsideTrendSide || (atKeyZone && hasReversalEvidence && flowAligned);
+
+        // Đếm số lớp kỹ thuật xác nhận độc lập (tối thiểu 2 lớp thực chất + không ngược 7 Trụ + vol >= 650)
+        const cueLabels = [];
+        let technicalCues = 0;
+        if (flowAligned) { technicalCues++; cueLabels.push(hasAbsorption ? 'Hấp thụ + Flow đảo chiều' : 'Flow/Delta chiếm ưu thế'); }
+        if (structuralShift) { technicalCues++; cueLabels.push(isLongDir ? 'Lấy lại VWAP/EMA + BOS 5p' : 'Gãy VWAP/EMA + BOS 5p'); }
+        if (atKeyZone && (hasReversalEvidence || peakRejectionWick)) { technicalCues++; cueLabels.push(isLongDir ? 'Từ chối hỗ trợ/Fibo' : 'Từ chối kháng cự/Fibo'); }
+        const pillarAligned = pillarAnalysis && (isLongDir
+          ? (!pillarAnalysis.isAlignedWithShort && (pillarAnalysis.bullishCount || 0) >= 3 && (pillarAnalysis.bullishCount || 0) >= (pillarAnalysis.bearishCount || 0))
+          : (!pillarAnalysis.isAlignedWithLong && (pillarAnalysis.bearishCount || 0) >= 3 && (pillarAnalysis.bearishCount || 0) >= (pillarAnalysis.bullishCount || 0)));
+        if (pillarAligned) { technicalCues++; cueLabels.push(`Trụ VN30 ủng hộ ${direction}`); }
+
         const volActive = (candle.volume || 0) >= 650;
-        if (volActive && twoBarShift) {
-          dominanceCues++;
-          cueLabels.push('2 nến đẩy dứt khoát');
-        }
-
         const notAgainstPillars = !pillarAnalysis || (isLongDir ? !pillarAnalysis.isAlignedWithShort : !pillarAnalysis.isAlignedWithLong);
-        if (dominanceCues >= 2 && volActive && notAgainstPillars) {
+        const hasValidTechReason = techCatalyst1_KeyZoneReversal || techCatalyst2_StructuralBosVwap || techCatalyst3_TrendAlignedOrigin;
+
+        if (hasValidTechReason && counterTrendAllowed && technicalCues >= 2 && volActive && notAgainstPillars) {
           return {
             type: 'EARLY_DOMINANCE',
             label: `⚡ CHỦ ĐỘNG GỐC SÓNG ${direction} (${cueLabels.slice(0, 2).join(' + ')})`,
             quality: 'HIGH',
             slAnchor: isLongDir ? recentLow12 : recentHigh12,
             waveOffset: Number(waveOffset.toFixed(1)),
-            description: `1 bên chiếm ưu thế sớm cách gốc sóng ${waveOffset.toFixed(1)}đ — Vào chủ động, không đợi trễ EMA50/5M`,
+            description: `Có lý do kỹ thuật rõ tại gốc sóng (${waveOffset.toFixed(1)}đ): ${cueLabels.join(', ')}`,
           };
         }
       }
