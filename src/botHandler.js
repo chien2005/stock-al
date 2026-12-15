@@ -945,18 +945,22 @@ async function handleEntradeDemoCommand(msg, match) {
     let liveDealsText = 'Chưa truy vấn';
     if (dm?.client && dm.executionMode === 'DEMO') {
       try {
-        if (!dm.client.isLoggedIn) {
+        if (!dm.client.token && !dm.client.isLoggedIn) {
           await dm.client.login();
         }
-        if (dm.client.isLoggedIn) {
+        if (dm.client.token || dm.client.isLoggedIn) {
           const bal = await dm.client.getAccountBalance().catch(() => null);
-          const cash = bal?.cashBalance ?? bal?.equity ?? dm.currentEquity;
+          const cash = bal?.totalCash ?? bal?.availableCash ?? bal?.cashBalance ?? bal?.equity ?? dm.currentEquity;
           if (Number.isFinite(Number(cash)) && Number(cash) > 0) {
             liveBalanceText = `${Math.round(Number(cash)).toLocaleString('vi-VN')}đ`;
           }
-          const dealsRes = await dm.client.getDealsResult().catch(() => ({ ok: false, deals: [] }));
-          if (dealsRes?.ok) {
-            const openDeals = (dealsRes.deals || []).filter((d) => {
+          const dealsRes = await dm.client.getDealsResult().catch(() => ({ success: false, data: [] }));
+          const dealsOk = Boolean(dealsRes?.success ?? dealsRes?.ok);
+          const dealsList = Array.isArray(dealsRes?.data)
+            ? dealsRes.data
+            : (Array.isArray(dealsRes?.deals) ? dealsRes.deals : []);
+          if (dealsOk) {
+            const openDeals = dealsList.filter((d) => {
               const status = String(d?.status || '').toUpperCase();
               const closed = ['CLOSED', 'DONE', 'COMPLETED', 'SETTLED', 'CANCELLED'].includes(status);
               const openQty = Math.max(0, Number(d?.openQuantity ?? (Number(d?.quantity || 0) - Number(d?.closedQuantity || 0))));
@@ -974,7 +978,7 @@ async function handleEntradeDemoCommand(msg, match) {
               }).join(' | ');
             }
           } else {
-            liveDealsText = `⚠️ Lỗi đọc deals (${dealsRes?.error || 'UNKNOWN'})`;
+            liveDealsText = `⚠️ Lỗi đọc deals (${dealsRes?.code || dealsRes?.error || 'UNKNOWN'})`;
           }
         } else {
           liveDealsText = `⚠️ Chưa đăng nhập Entrade (${dm.lastMorningError || 'LOGIN_FAILED'})`;

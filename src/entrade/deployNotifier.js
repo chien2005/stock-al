@@ -51,7 +51,7 @@ async function inspectEntradeDemoReadOnly(dayManager) {
   }
 
   try {
-    const loginRes = client.isLoggedIn ? { success: true } : await client.login();
+    const loginRes = (client.token || client.isLoggedIn) ? { success: true } : await client.login();
     if (!loginRes?.success) {
       const code = loginRes?.code || 'LOGIN_FAILED';
       const detail = String(loginRes?.error || 'Unknown').slice(0, 120);
@@ -63,17 +63,21 @@ async function inspectEntradeDemoReadOnly(dayManager) {
 
     const [bal, dealsRes] = await Promise.all([
       client.getAccountBalance().catch(() => null),
-      client.getDealsResult().catch(() => ({ ok: false, deals: [], error: 'FETCH_ERROR' })),
+      client.getDealsResult().catch(() => ({ success: false, data: [], error: 'FETCH_ERROR' })),
     ]);
 
-    const cash = bal?.cashBalance ?? bal?.equity ?? dayManager?.currentEquity ?? null;
+    const cash = bal?.totalCash ?? bal?.availableCash ?? bal?.cashBalance ?? bal?.equity ?? dayManager?.currentEquity ?? null;
     const cashText = Number.isFinite(Number(cash)) && Number(cash) > 0
       ? ` | Số dư: <b>${Math.round(Number(cash)).toLocaleString('vi-VN')} đ</b>`
       : '';
 
-    const dealsLine = dealsRes?.ok
-      ? formatOpenDealsSummary(dealsRes.deals)
-      : `⚠️ Lỗi đọc vị thế (${dealsRes?.error || 'UNKNOWN'})`;
+    const dealsOk = Boolean(dealsRes?.success ?? dealsRes?.ok);
+    const dealsList = Array.isArray(dealsRes?.data)
+      ? dealsRes.data
+      : (Array.isArray(dealsRes?.deals) ? dealsRes.deals : []);
+    const dealsLine = dealsOk
+      ? formatOpenDealsSummary(dealsList)
+      : `⚠️ Lỗi đọc vị thế (${dealsRes?.code || dealsRes?.error || 'UNKNOWN'})`;
 
     return {
       statusLine: `✅ <b>Kết nối OK</b>${cashText}`,
@@ -117,12 +121,6 @@ async function sendRenderDeploySuccessNotification({
       ? `🟢 <b>ACTIVE hôm nay</b> (<code>ACTIVE_DAYS=${activeDaysRaw}</code>)`
       : `⚠️ <b>STANDBY — ĐANG TẠM NGHỈ HÔM NAY!</b> (<code>ACTIVE_DAYS=${activeDaysRaw}</code> — đổi thành <code>all</code> trên Render nếu muốn bot chạy mọi ngày)`;
 
-    const keepAliveLine = pingUrl
-      ? (hasExplicitPingUrl
-        ? `🏓 <b>Keep-Alive:</b> <code>${pingUrl}</code>`
-        : `⚠️ <b>Keep-Alive fallback:</b> <code>${pingUrl}</code> (nên thêm <code>PING_URL</code> = URL Render thật!)`)
-      : `⚠️ <b>Keep-Alive:</b> chưa kích hoạt`;
-
     const lines = [
       `🚀 <b>[BUILD &amp; DEPLOY RENDER THÀNH CÔNG]</b>`,
       `━━━━━━━━━━━━━━━━━━━━━━`,
@@ -133,7 +131,6 @@ async function sendRenderDeploySuccessNotification({
       `⚙️ <b>Cấu hình:</b> Mode <b>${config.executionMode}</b> | <b>${defaultContracts} HĐ/lệnh</b> | TP1 +3.0đ / TP2 +6.5đ / TP3 Runner`,
       `🏦 <b>Entrade Demo:</b> ${entradeStatus.statusLine}`,
       `📌 <b>Vị thế trên sàn:</b> ${entradeStatus.dealsLine}`,
-      keepAliveLine,
       `✅ Hệ thống đã lên production &amp; sẵn sàng đối soát 08:59! Gõ <code>/demo</code> hoặc <code>/demo sync</code> để kiểm tra bất cứ lúc nào.`,
     ];
 

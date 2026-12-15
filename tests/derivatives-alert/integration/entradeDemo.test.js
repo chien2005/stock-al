@@ -1014,12 +1014,12 @@ test('Render deployNotifier skips locally, fires on Render to AI Trading Demo wi
   const mockDayManager = {
     defaultContracts: 5,
     client: {
-      isLoggedIn: false,
+      token: null,
       login: async () => ({ success: true }),
-      getAccountBalance: async () => ({ cashBalance: 939197802 }),
+      getAccountBalance: async () => ({ success: true, totalCash: 939197802, availableCash: 900000000 }),
       getDealsResult: async () => ({
-        ok: true,
-        deals: [{ symbol: '41I1GC000', side: 'NS', openQuantity: 2, costPrice: 1774.6, status: 'OPEN' }],
+        success: true,
+        data: [{ symbol: '41I1GC000', side: 'NS', openQuantity: 2, costPrice: 1774.6, status: 'OPEN' }],
       }),
     },
   };
@@ -1033,7 +1033,7 @@ test('Render deployNotifier skips locally, fires on Render to AI Trading Demo wi
   assert.equal(localRes.skipped, true);
   assert.equal(sent.length, 0);
 
-  // Fires on Render environment with complete summary
+  // Fires on Render environment with complete summary (and WITHOUT Keep-Alive URL line)
   const renderRes = await sendRenderDeploySuccessNotification({
     dayManager: mockDayManager,
     pingUrl: 'https://my-bot.onrender.com/health',
@@ -1049,4 +1049,5 @@ test('Render deployNotifier skips locally, fires on Render to AI Trading Demo wi
   assert.match(sent[0], /ACTIVE hôm nay/);
   assert.match(sent[0], /SHORT 2 HĐ.*1774\.6/);
   assert.match(sent[0], /939\.197\.802/);
+  assert.doesNotMatch(sent[0], /Keep-Alive/i);
 });
