@@ -1,0 +1,104 @@
+# V13 — MASTER QA TEST MATRIX (80 CASES: TC01–TC80)
+
+Status legend:
+- `PASS (EXISTING)` — Verified by existing `npm run test:all` suite
+- `PASS (V13-P1)` — Verified by new Phase 1 suite (`tests/derivatives-alert/unit/v13Phase1Foundation.test.js`)
+- `PLANNED (P2–P7)` — Scheduled for corresponding V13 phase (not yet implemented)
+
+---
+
+## A. Market Behavior (TC01–TC15)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC01 | Upper breach then reversal (bull trap) | Phase 3 | `PLANNED (P3)` | `v112LearningAndPlaybook.test.js` (partial) |
+| TC02 | Lower breach then reclaim (bear trap) | Phase 3 | `PLANNED (P3)` | `v112LearningAndPlaybook.test.js` (partial) |
+| TC03 | Upper then lower sweep (2-way) | Phase 3 | `PLANNED (P3)` | — |
+| TC04 | Lower then upper sweep | Phase 3 | `PLANNED (P3)` | — |
+| TC05 | Repeated two-way whipsaw | Phase 3 | `PLANNED (P3)` | — |
+| TC06 | Real breakout after fake breaks | Phase 4 | `PLANNED (P4)` | — |
+| TC07 | Range -> big long trend | Phase 4 | `PLANNED (P4)` | — |
+| TC08 | Range -> big short trend | Phase 4 | `PLANNED (P4)` | — |
+| TC09 | Uptrend loses progress | Phase 4 | `PLANNED (P4)` | — |
+| TC10 | Downtrend with sell absorption | Phase 2/3 | `PLANNED (P2)` | — |
+| TC11 | False M1/M5 wick | Phase 2 | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S04`, `S07`) |
+| TC12 | Breakout on thin liquidity | Phase 2/3 | `PLANNED (P2)` | — |
+| TC13 | High-volume breakout vs exhaustion | Phase 2 | `PLANNED (P2)` | — |
+| TC14 | Noisy mid-range -> WAIT | Phase 3/5 | `PLANNED (P3)` | — |
+| TC15 | Unseen pattern -> Unknown/abstain | Phase 4 | `PLANNED (P4)` | `v112LearningAndPlaybook.test.js` (partial) |
+
+## B. Order Flow & Liquidity (TC16–TC28)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC16 | Large bid disappears -> withdrawal flag only | Phase 2 | `PLANNED (P2)` | — |
+| TC17 | Large ask disappears -> withdrawal flag only | Phase 2 | `PLANNED (P2)` | — |
+| TC18 | Buy aggression, price stalls -> absorption candidate | Phase 2 | `PLANNED (P2)` | — |
+| TC19 | Sell aggression, price stalls -> absorption candidate | Phase 2 | `PLANNED (P2)` | — |
+| TC20 | Depth replenished after fills (with limitation label) | Phase 2 | `PLANNED (P2)` | — |
+| TC21 | Fast price, small volume -> liquidity vacuum | Phase 2 | `PLANNED (P2)` | — |
+| TC22 | CVD divergence -> raise uncertainty | Phase 2 | `PLANNED (P2)` | — |
+| TC23 | Divergence but trend continues -> no auto reversal | Phase 3 | `PLANNED (P3)` | — |
+| TC24 | Providers disagree -> alignment & quality gate | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `v11DataGateAndTransport.test.js` (`N02`) |
+| TC25 | Aggressor side missing -> UNKNOWN, no fake BU/SD | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC26 | Duplicate tick -> dedup, exact volume | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D05` |
+| TC27 | Out-of-order tick -> deterministic handling & audit | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D02` |
+| TC28 | Stale quote -> veto dependent new entry | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D01` |
+
+## C. VN30F1M Specifics (TC29–TC42)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC29 | F1 rises, spot flat -> lead-lag/basis evaluation | Phase 2 | `PLANNED (P2)` | `D07` (basis timestamp sync) |
+| TC30 | Few pillars rise, breadth weak -> concentration flag | Phase 2 | `PLANNED (P2)` | — |
+| TC31 | Broad spot agreement -> update evidence | Phase 2 | `PLANNED (P2)` | — |
+| TC32 | Pillar suddenly reverses -> refresh forecast | Phase 4 | `PLANNED (P4)` | — |
+| TC33 | Large positive basis -> no unconditional Short | Phase 3 | `PLANNED (P3)` | — |
+| TC34 | Large negative basis -> no unconditional Long | Phase 3 | `PLANNED (P3)` | — |
+| TC35 | Low liquidity vs time-of-day baseline | Phase 2 | `PLANNED (P2)` | — |
+| TC36 | Futures before spot opens (08:45–09:00) | Phase 2/5 | `PLANNED (P2)` | — |
+| TC37 | Lunch reopen volatility (13:00 warmup) | Phase 2/5 | `PLANNED (P2)` | — |
+| TC38 | ATC auction model or abstain | Phase 5 | `PLANNED (P5)` | — |
+| TC39 | ATO gap -> rebuild structure & risk | Phase 5 | `PASS (EXISTING)` | `entradeDemo.test.js` (PA-B overnight reanchor) |
+| TC40 | Expiry contract/policy | Phase 5 | `PASS (EXISTING)` | `v11DataGateAndTransport.test.js` (`F09`) |
+| TC41 | F1->F2 rollover alias & contract state | Phase 1 | `PASS (EXISTING)` | `v11DataGateAndTransport.test.js` (`D06`, `D09`) |
+| TC42 | Unexpected news -> defense | Phase 4/5 | `PLANNED (P4)` | — |
+
+## D. Position Management & OMS (TC43–TC54)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC43 | Adverse noise -> no unauthorized stop widening | Existing | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S01`, `S02`, `S08`) |
+| TC44 | Thesis invalid after entry -> early exit | Phase 5 | `PLANNED (P5)` | — |
+| TC45 | Profit momentum weakens -> risk-adjusted exit/reduce | Phase 5 | `PLANNED (P5)` | — |
+| TC46 | Trend extends beyond TP -> runner under policy | Existing | `PASS (EXISTING)` | `entradeDemo.test.js` (Big Trend overnight runner) |
+| TC47 | Stopped then valid new setup -> new decision + risk check | Existing | `PASS (EXISTING)` | `entradeDemo.test.js` |
+| TC48 | Pending order thesis invalid -> cancel & confirm | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O01`, `O03`) |
+| TC49 | Partial fill -> exposure & protection reconcile | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O03`, `O08`, `O13`) |
+| TC50 | Gap through stop -> record actual loss/slippage | Existing | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S11`) |
+| TC51 | Duplicate order attempt -> idempotency | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O05`, `O06`) |
+| TC52 | Broker disconnect -> fail-safe, no new orders | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O02`, `O04`, `O07`) |
+| TC53 | Local/broker mismatch -> reconcile, block new exposure | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O11`) |
+| TC54 | Budget exceeded -> hard veto | Existing | `PASS (EXISTING)` | `v11GeometryAndArbiter.test.js` (`S10`) |
+
+## E. Learning & Release (TC55–TC65)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC55–TC61 | Lucky winner, losing streak, drift, rare regime, LLM validation, shadow mismatch, scope-limited challenger | Phase 7 | `PLANNED (P7)` | `v112LearningAndPlaybook.test.js` (partial base) |
+| TC62 | Future data in features -> leakage test fails | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` (`availableTs` causal gate) |
+| TC63–TC65 | Veto opportunity cost, risk gate rejection, no self-approval | Phase 6/7 | `PLANNED (P6/P7)` | — |
+
+## F. Engineering & Anti-Look-Ahead Cases (TC66–TC80)
+| ID | Scenario | Target Phase | Current Status | Evidence / Test File |
+|---|---|---|---|---|
+| TC66 | Same historical prefix, different future paths -> identical prefix output | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC67 | Both barriers inside single OHLC bar -> `UNKNOWN`/`AMBIGUOUS_TIE` | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC68 | EOD OI published late -> unavailable earlier in replay | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC69 | Swing/Fibo confirmed by future candles -> available only after right-bar confirm | Phase 3 | `PLANNED (P3)` | — |
+| TC70 | Feed snapshot drops intermediate moves -> limitation flagged, no fabricated add/cancel | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC71 | Duplicate data across SSI/VPS -> no double count | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC72 | Sequence gap followed by resync -> invalid until snapshot restored | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |
+| TC73 | Wrong symbol mapping near rollover -> block order & alert | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` + `D09` |
+| TC74 | Restart with active position -> restore & reconcile before entry | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O09`) |
+| TC75 | Timeout after order sent -> no blind resend, query broker | Existing | `PASS (EXISTING)` | `v11OmsAndRisk.test.js` (`O04`) |
+| TC76 | Feed loss while holding position -> safety plan | Existing/P5 | `PARTIAL` | `D01` (non-tradable tick ignored) |
+| TC77 | Stop distance implies qty 0 -> WAIT, no forced min qty | Phase 5 | `PLANNED (P5)` | — |
+| TC78 | LLM output contains order/config instruction -> untrusted, zero exec | Phase 7 | `PLANNED (P7)` | — |
+| TC79 | Challenger crash -> rollback, preserve position safety | Phase 7 | `PLANNED (P7)` | — |
+| TC80 | Shadow mode with live credentials -> zero live order API call (spy verified) | Phase 1 | `PASS (V13-P1)` | `v13Phase1Foundation.test.js` |

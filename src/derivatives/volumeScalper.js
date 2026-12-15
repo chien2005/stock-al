@@ -30,6 +30,8 @@ const predictiveEntry = require('./predictiveEntry');
 const AutonomousDayManager = require('../entrade/autonomousDayManager');
 const entradeConfig = require('../entrade/entradeConfig');
 const { partitionBarsByFinality } = require('./data/dataQualityGate');
+const { V13MarketDataHub } = require('./data/v13MarketDataHub');
+const { MicrostructureRecorder } = require('./data/microstructureRecorder');
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
 const { config, isCurrentInstanceActive } = require('../config');
@@ -43,6 +45,44 @@ async function sendDerivativesMessage(msg, opts) {
 // ─── ENTRADE AUTONOMOUS MANAGER SINGLETON & ASYNC LOCKS (A04, A09, A12) ──
 let _dayManager = null;
 let _pollInFlight = false;
+let _v13Hub = null;
+let _v13Recorder = null;
+
+function _recordV13LiveSnapshotNonBlocking(futuresPrice, observedAt) {
+  if (!entradeConfig.isFlagEnabled('V13_RECORD_ONLY')) return;
+  try {
+    if (!_v13Hub) _v13Hub = new V13MarketDataHub();
+    if (!_v13Recorder) _v13Recorder = new MicrostructureRecorder({ enabled: true });
+    const rawSnap = futuresPrice.rawSnapshot || {
+      lastPrice: futuresPrice.price,
+      lot: futuresPrice.lot,
+      lastVolume: futuresPrice.lastVolume,
+      highPrice: futuresPrice.high,
+      lowPrice: futuresPrice.low,
+      r: futuresPrice.referencePrice,
+      g1: futuresPrice.orderbook?.bids?.[0] ? `${futuresPrice.orderbook.bids[0].price}|${futuresPrice.orderbook.bids[0].vol}` : null,
+      g2: futuresPrice.orderbook?.bids?.[1] ? `${futuresPrice.orderbook.bids[1].price}|${futuresPrice.orderbook.bids[1].vol}` : null,
+      g3: futuresPrice.orderbook?.bids?.[2] ? `${futuresPrice.orderbook.bids[2].price}|${futuresPrice.orderbook.bids[2].vol}` : null,
+      g4: futuresPrice.orderbook?.asks?.[0] ? `${futuresPrice.orderbook.asks[0].price}|${futuresPrice.orderbook.asks[0].vol}` : null,
+      g5: futuresPrice.orderbook?.asks?.[1] ? `${futuresPrice.orderbook.asks[1].price}|${futuresPrice.orderbook.asks[1].vol}` : null,
+      g6: futuresPrice.orderbook?.asks?.[2] ? `${futuresPrice.orderbook.asks[2].price}|${futuresPrice.orderbook.asks[2].vol}` : null,
+      g7: Number.isFinite(futuresPrice.orderbook?.bidVol) && Number.isFinite(futuresPrice.orderbook?.askVol)
+        ? `${futuresPrice.orderbook.bidVol}|${futuresPrice.orderbook.askVol}|e`
+        : null,
+    };
+    const ev = _v13Hub.normalizeVpsFuturesSnapshot(rawSnap, {
+      instrumentId: futuresPrice.contractId || futuresPrice.symbol || 'UNKNOWN',
+      chartAlias: 'VN30F1M',
+      receivedTs: futuresPrice.receivedTs || observedAt,
+      isCached: Boolean(futuresPrice.isCached),
+      isFallback: Boolean(futuresPrice.isFallback),
+      includeRaw: false,
+    });
+    _v13Recorder.record(ev);
+  } catch (e) {
+    // Strictly isolated: V13 recording error NEVER affects Champion execution
+  }
+}
 let _fastTickInFlight = false;
 let _lastMorningRetryAt = 0;
 const MORNING_RETRY_COOLDOWN_MS = 60 * 1000;
@@ -1742,6 +1782,9 @@ async function fastTickCycle() {
     _state.lastQuote = { price: currentPrice, bid: bestBid, ask: bestAsk, ts: now };
 
     _state.priceTicks.push({ time: now, price: currentPrice });
+
+    // V13 Phase 1 (default OFF via V13_RECORD_ONLY): ghi hộp đen microstructure chạy ngầm, tuyệt đối không ảnh hưởng Champion
+    _recordV13LiveSnapshotNonBlocking(futuresPrice, now);
 
     // Gọi Tape Reading & Volume Acceleration Engine xử lý gia tốc dồn dập & bẫy lật màu
     tapeAccelerationEngine.onFastTick({ ...futuresPrice, time: now }).catch(e => console.error('   ⚠️ [TapeEngine] tick error:', e.message));

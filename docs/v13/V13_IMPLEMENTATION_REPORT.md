@@ -1,0 +1,57 @@
+# V13 — IMPLEMENTATION REPORT (PHASE 0 & PHASE 1)
+
+- **Date:** 2026-12-15 (Asia/Ho_Chi_Minh)
+- **Baseline Commit:** `13734cc` (`main`)
+- **Status:**
+  - **Phase 0 (Repo/Data Audit & Contracts):** `DONE`
+  - **Phase 1 (Data Hub, Quality Engine, Event Recorder & Replay Skeleton):** `DONE`
+  - **Phase 2–9 (Sensors, Liquidity Radar, Regime/Price Path, Council, Backtest Lab, Learning, Pilot):** `NOT STARTED` (prerequisites Phase 0–1 now satisfied)
+  - **Licensed L2/L3 Tick & Historical Orderbook Feeds (HNX MDDS / SSI FastConnect / FiinGroup):** `BLOCKED` (no licensed credentials; prospective authorized VPS/SSI recording enabled via `V13_RECORD_ONLY=true`)
+
+---
+
+## 1. Files Created / Modified
+
+### Documentation Deliverables (`docs/v13/`)
+- `docs/v13/V13_GAP_ANALYSIS.md` — Full repository, data source capability, and V13 gap matrix.
+- `docs/v13/V13_IMPLEMENTATION_PLAN.md` — Feature flag registry and phased acceptance roadmap.
+- `docs/v13/V13_DATA_CONTRACT.md` — Canonical `v13.0` `MarketEvent` schema, `availableTs` causality, source field mappings, and storage caps.
+- `docs/v13/V13_TEST_MATRIX.md` — Full 80-test-ID (`TC01–TC80`) traceability matrix.
+- `docs/v13/V13_IMPLEMENTATION_REPORT.md` — This report.
+- `docs/v13/V13_OPERATIONS_RUNBOOK.md` — Monitoring, incident handling, reconciliation, and rollback runbook.
+
+### Phase 1 Code Modules
+- `src/entrade/entradeConfig.js` — Added V13 feature flags (`V13_RECORD_ONLY`, `V13_RADAR_SHADOW`, `V13_REGIME_SHADOW`, `V13_PRICE_PATH_SHADOW`, `V13_LEARNING_OFFLINE`, `V13_EXECUTION_ENABLED`), **all default `false`**.
+- `src/derivatives/data/v13MarketDataHub.js` — Canonical `v13.0` `MarketEvent` normalizer, source capability registry, per-feed dedup (`TC26`), out-of-order rejection (`TC27`), stale quote check (`TC28`), crossed-book validation, sequence gap + snapshot resync tracking (`TC72`), cross-provider non-double-count comparison (`TC24`, `TC71`), contract symbol verification (`TC73`), and honest aggressor/sampling flags (`TC25`, `TC70`).
+- `src/derivatives/data/microstructureRecorder.js` — Append-only daily NDJSON event recorder (`data/v13_events/YYYY-MM-DD.jsonl`) with secret redaction, checkpoint snapshots, 25 MB/day cap, and 60-day retention pruning.
+- `src/derivatives/backtest/v13ReplayEngine.js` — Causal `availableTs`-ordered event replay engine with prefix determinism (`TC66`), OHLC dual-barrier tie ambiguity (`TC67`), delayed EOD OI lag enforcement (`TC68`), and shadow-mode zero-live-broker guard (`TC80`).
+- `src/derivatives/volumeScalper.js` — Added isolated, error-wrapped, default-OFF `V13_RECORD_ONLY` snapshot observer hook in `fastTickCycle()`.
+
+### Automated Tests
+- `tests/derivatives-alert/unit/v13Phase1Foundation.test.js` — 6 test groups covering V13 flags, `TC24`, `TC25`, `TC26`, `TC27`, `TC28`, `TC62`, `TC66`, `TC67`, `TC68`, `TC70`, `TC71`, `TC72`, `TC73`, `TC80`, and `MicrostructureRecorder` round-trip/redaction/pruning.
+
+---
+
+## 2. Test Commands & Verified Output
+
+- Command: `npm run build && npm run test:all`
+- Result: **EXIT CODE 0 (100% PASS)**
+  - `scripts/test_stock_hunter.js`: PASS
+  - `scripts/verify_production.js`: PASS
+  - `npm run test:v10`: **107/107 PASS, 0 FAIL** (`duration_ms: 3807ms`)
+  - Including all 6 new Phase 1 V13 test suites (`v13Phase1Foundation.test.js`).
+
+---
+
+## 3. Known Limitations & Blockers
+
+1. **No Licensed L2/L3 Tick Stream:** Current production feeds (VPS polling snapshot every 4–5s, SSI aggregate flow cached 8s) lack millisecond `exchangeTs`, sequence numbers, and order-level add/cancel IDs. All polling events are explicitly labeled `ESTIMATED_EXCHANGE_TS` + `SAMPLED_SNAPSHOT_LIMITATION`.
+2. **Render Ephemeral Disk:** On Render Free Tier, `data/v13_events/*.jsonl` is stored on container disk (reset on redeploy unless backed up or attached to persistent storage). Prospective capture is ready immediately when `V13_RECORD_ONLY=true` is enabled, and can be paired with periodic S3/Drive/Git export in a subsequent step if long-term multi-week storage on Render Free is needed.
+3. **Zero Profitability / Backtest Claims:** No V13 predictive model or strategy is released yet; Phase 1 fixtures are explicitly labeled `SYNTHETIC_FIXTURE`.
+
+---
+
+## 4. Rollback Procedure
+
+- **Immediate Runtime Rollback (0 code change):** Ensure `V13_RECORD_ONLY` (and all `V13_*` env vars) are unset or `false`. Champion V11.2 runs identically to commit `13734cc`.
+- **Git Rollback:** `git revert <phase1-commit-sha>` cleanly reverts all Phase 1 additions with zero impact on Champion OMS/Risk/Entrade code.

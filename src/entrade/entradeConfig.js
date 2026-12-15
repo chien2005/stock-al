@@ -90,6 +90,13 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V112_LEARNING_OVERLAY: parseBoolFlag(env?.V112_LEARNING_OVERLAY, false),
     V112_TRAINER: parseBoolFlag(env?.V112_TRAINER, false),
     V112_PS_LEARNING_REPORT: parseBoolFlag(env?.V112_PS_LEARNING_REPORT, false),
+    // V13 Adaptive Market Intelligence & Liquidity Warfare (ALL default OFF — zero Champion impact)
+    V13_RECORD_ONLY: parseBoolFlag(env?.V13_RECORD_ONLY, false),
+    V13_RADAR_SHADOW: parseBoolFlag(env?.V13_RADAR_SHADOW, false),
+    V13_REGIME_SHADOW: parseBoolFlag(env?.V13_REGIME_SHADOW, false),
+    V13_PRICE_PATH_SHADOW: parseBoolFlag(env?.V13_PRICE_PATH_SHADOW, false),
+    V13_LEARNING_OFFLINE: parseBoolFlag(env?.V13_LEARNING_OFFLINE, false),
+    V13_EXECUTION_ENABLED: parseBoolFlag(env?.V13_EXECUTION_ENABLED, false),
   };
 }
 
