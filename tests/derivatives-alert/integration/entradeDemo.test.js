@@ -717,7 +717,7 @@ test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry 
   assert.ok(pos);
   assert.equal(placedOrders[0].orderType, 'MTL');
   assert.equal(placedOrders[1].orderType, 'LO');
-  assert.equal(placedOrders[1].price, 1773.7, 'Entry SHORT auto-LO should be refPrice - 0.3đ');
+  assert.equal(placedOrders[1].price, 1773.4, 'Entry SHORT auto-LO should be refPrice - 0.6đ');
   // TP1/TP2 must re-anchor to actual fillPrice 1774.6 (1771.6 and 1768.1), NOT signal 1774.0!
   assert.equal(pos.avgEntryPrice, 1774.6);
   assert.equal(pos.tp1, 1771.6, 'TP1 must re-anchor to actual fillPrice - 3.0đ');
@@ -728,7 +728,7 @@ test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry 
   await manager.onPriceTick(1771.6, { observedAt: nowTs });
   assert.equal(placedOrders[2].orderType, 'MTL');
   assert.equal(placedOrders[3].orderType, 'LO');
-  assert.equal(placedOrders[3].price, 1771.9, 'TP1 close SHORT auto-LO should be triggerPrice + 0.3đ');
+  assert.equal(placedOrders[3].price, 1772.2, 'TP1 close SHORT auto-LO should be triggerPrice + 0.6đ');
   assert.equal(manager.activePosition.confirmedQty, 2);
   assert.equal(manager.activePosition.hardStop, 1774.6);
 
@@ -737,7 +737,7 @@ test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry 
   await manager.onPriceTick(1774.6, { observedAt: nowTs });
   assert.equal(placedOrders[4].orderType, 'MTL');
   assert.equal(placedOrders[5].orderType, 'LO');
-  assert.equal(placedOrders[5].price, 1775.4, 'SL close SHORT auto-LO should be triggerPrice + 0.8đ');
+  assert.equal(placedOrders[5].price, 1776.1, 'SL close SHORT auto-LO should be triggerPrice + 1.5đ');
   assert.equal(manager.activePosition, null);
   assert.equal(manager.omsState, 'FLAT');
 });
@@ -1720,4 +1720,127 @@ test('CRITICAL REGRESSION (16/12 incident): 5 HĐ SHORT @ 1758 SL 1762.5 -> 50% 
   assert.equal(mgr.isHalted, false, 'Must NOT be halted; ready for next trade!');
   assert.ok(sentNotis.some(m => /HẠ 60% VỊ THẾ TẠI 50% SL/.test(m)), 'Must notify reconciled 3 HĐ 50% SL partial cut');
   assert.ok(sentNotis.some(m => /CẮT LỖ SL/.test(m)), 'Must notify final 2 HĐ SL close');
+});
+
+test('Execution Optimization: Milestone tolerance (±0.2đ) for TP1/TP2/TP3 + MOK->MTL->Auto-LO (1.5đ SL cushion) + EntradeClient supports MOK/MAK/cancelOrder', async (t) => {
+  const ProfitLockGuard = require('../../../src/entrade/profitLockGuard');
+  const EntradeClient = require('../../../src/entrade/entradeClient');
+  const { normalizeBrokerOrder } = require('../../../src/entrade/oms/executionAdapter');
+
+  // 1. normalizeBrokerOrder treats rawStatus='MATCHED' with price fallback as FILLED (no false PENDING!)
+  const norm = normalizeBrokerOrder({ id: 'O-M1', symbol: '41I1GC000', side: 'NB', quantity: 3, matchedQuantity: 3, price: 1760.3, orderStatus: 'MATCHED' });
+  assert.equal(norm.status, 'FILLED');
+  assert.equal(norm.matchedPrice, 1760.3);
+
+  // 2. ProfitLockGuard milestone zone tolerance (±0.2đ):
+  const pos = {
+    positionId: 'POS-TOL',
+    epoch: 1,
+    contractId: '41I1GC000',
+    side: 'SHORT',
+    initialQty: 5,
+    confirmedQty: 5,
+    avgEntryPrice: 1774.0,
+    hardStop: 1779.0,
+    softStop: 1779.0,
+    tp1: 1771.0,
+    tp2: 1767.5,
+    tp3: 1764.0,
+    tp1Hit: false,
+    tp2Hit: false,
+    halfSlCutDone: false,
+    isLocked: false,
+    firstFillTs: 1000,
+  };
+  const guard = new ProfitLockGuard(pos);
+
+  // TP1 (+3.0đ = 1771.0) triggers at 1771.2 (+2.8đ, within 0.2đ tolerance)
+  const tp1Prop = guard.proposePriceTick(1771.2, 2000, pos);
+  assert.equal(tp1Prop.action, 'REDUCE');
+  assert.equal(tp1Prop.tpMilestone, 'TP1');
+  assert.equal(tp1Prop.closeQty, 3);
+  assert.equal(tp1Prop.newHardStop, 1774.0);
+
+  // TP2 (+6.5đ = 1767.5) triggers at 1767.7 (+6.3đ, within 0.2đ tolerance)
+  const posAfterTp1 = { ...pos, confirmedQty: 2, tp1Hit: true, hardStop: 1774.0 };
+  const tp2Prop = guard.proposePriceTick(1767.7, 3000, posAfterTp1);
+  assert.equal(tp2Prop.action, 'REDUCE');
+  assert.equal(tp2Prop.tpMilestone, 'TP2');
+  assert.equal(tp2Prop.closeQty, 1);
+  assert.equal(tp2Prop.newHardStop, 1770.0);
+
+  // TP3 (1764.0) triggers at 1764.2 (within 0.2đ tolerance)
+  const posAfterTp2 = { ...posAfterTp1, confirmedQty: 1, tp2Hit: true, hardStop: 1770.0 };
+  const tp3Prop = guard.proposePriceTick(1764.2, 4000, posAfterTp2);
+  assert.equal(tp3Prop.action, 'CLOSE');
+  assert.equal(tp3Prop.reasonCode, 'TP3_TARGET_HIT');
+
+  // 3. EntradeClient accepts MOK/MAK & implements cancelOrder()
+  const mockHttp = async (req) => ({ data: { id: 'O-CANCEL', method: req.method, orderType: req.data?.orderType } });
+  const cli = new EntradeClient({ env: 'DEMO', http: mockHttp });
+  cli._http = mockHttp;
+  cli.token = 'eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjQ5OTk5OTk5OTl9.sig';
+  cli.tokenExpiresAt = Date.now() + 3600000;
+  cli.investorId = 1000123456;
+
+  const mokRes = await cli.placeOrder({ symbol: '41I1GC000', side: 'SHORT', quantity: 5, orderType: 'MOK' });
+  assert.equal(mokRes.success, true);
+  assert.equal(mokRes.order.orderType, 'MOK');
+
+  const cancelRes = await cli.cancelOrder('O-CANCEL');
+  assert.equal(cancelRes.success, true);
+  assert.equal(cancelRes.data.method, 'delete');
+
+  // 4. OrderCoordinator MOK -> MTL -> Auto-LO (1.5đ SL cushion) fallback on urgent SL close
+  const submittedTypes = [];
+  let brokerQty = 2;
+  const fallbackClient = {
+    env: 'DEMO',
+    isLoggedIn: true,
+    investorId: 1000123456,
+    login: async () => ({ success: true, investorId: 1000123456 }),
+    getAccountBalance: async () => ({ success: true, totalCash: 500000000, availableCash: 500000000 }),
+    getOrdersResult: async () => ({ success: true, data: [] }),
+    getDealsResult: async () => ({
+      success: true,
+      data: brokerQty > 0 ? [{ id: 'D-FB', symbol: '41I1GC000', side: 'NS', openQuantity: brokerQty, costPrice: 1758.0, status: 'OPEN' }] : [],
+    }),
+    placeOrder: async (order) => {
+      submittedTypes.push({ orderType: order.orderType, price: order.price ?? null });
+      if (order.orderType === 'MOK' || order.orderType === 'MTL') {
+        return { success: false, outcome: 'REJECTED', code: 'ORDER_TYPE_REJECTED', error: `${order.orderType} rejected` };
+      }
+      brokerQty = 0;
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: 'ORD-AUTO-LO', symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: order.price, status: 'FILLED' },
+      };
+    },
+  };
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: fallbackClient,
+    defaultContracts: 2,
+    initialEquity: 500000000,
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+  });
+  mgr.oms.reconciler.verifyPollIntervalMs = 0;
+  mgr.oms.reconciler.verifyPollAttempts = 2;
+  t.mock.method(mgr, 'sendNoti', async () => true);
+
+  // Seed open SHORT 2 HĐ @ 1758.0, SL 1762.5
+  await mgr.startMorningRoutine({ force: true });
+  assert.equal(mgr.activePosition.confirmedQty, 2);
+
+  // Close with MOK -> rejects -> falls back to MTL -> rejects -> falls back to Auto-LO @ 1762.6 + 1.5 = 1764.1 -> FILLED!
+  const closed = await mgr.closePosition(1762.6, 'Hard SL test', { orderType: 'MOK', reasonCode: 'HARD_STOP_VIOLATED' });
+  assert.ok(closed);
+  assert.equal(mgr.omsState, 'FLAT');
+  assert.deepEqual(submittedTypes, [
+    { orderType: 'MOK', price: null },
+    { orderType: 'MTL', price: null },
+    { orderType: 'LO', price: 1764.1 },
+  ]);
 });

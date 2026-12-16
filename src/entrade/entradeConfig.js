@@ -179,13 +179,17 @@ const riskRules = {
   trailingTriggerPoint: 13.0,
   trailingDistance: 2.8,
 
-  // Order execution settings (MTL ưu tiên khớp nhanh + Auto-Price LO fallback chống kéo giật/trôi giá)
+  // Order execution settings: MTL ưu tiên khớp nhanh + tự động fallback MOK/MTL -> Auto-Price LO chủ động quanh vùng giá
+  // Cho phép sai số nhỏ quanh các mốc TP/50% SL (±0.2đ) & đệm trượt giá LO chủ động để KHÔNG lỡ điểm hay treo lệnh!
   defaultEntryOrderType: cleanEnvString(process.env.V11_ENTRY_ORDER_TYPE).toUpperCase() || 'MTL',
   defaultExitOrderType: cleanEnvString(process.env.V11_EXIT_ORDER_TYPE).toUpperCase() || 'MTL',
   enableAutoPriceLoFallback: parseBoolFlag(process.env.V11_AUTO_PRICE_LO_FALLBACK, true),
-  entryAutoLoSlippagePts: 0.3,  // Đệm giá LO tự động khi mở lệnh (0.3đ sát giá thị trường)
-  tpAutoLoSlippagePts: 0.3,     // Đệm giá LO tự động khi chốt TP1/TP2/TP3 (sát đúng mốc TP)
-  slAutoLoSlippagePts: 0.8,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (thoát chắc chắn, chống trôi giá sâu)
+  milestoneTolerancePts: cleanEnvString(process.env.V11_MILESTONE_TOLERANCE_PTS)
+    ? Math.max(0, Math.min(0.5, Number(process.env.V11_MILESTONE_TOLERANCE_PTS)))
+    : 0.2,                      // Sai số quanh mốc TP1/TP2/TP3 & 50% SL (mặc định ±0.2đ tránh hụt kèo 1-2 tick)
+  entryAutoLoSlippagePts: 0.6,  // Đệm giá LO tự động khi mở lệnh (0.6đ quanh vùng vào để khớp dứt khoát)
+  tpAutoLoSlippagePts: 0.6,     // Đệm giá LO tự động khi chốt TP1/TP2/TP3 & hạ 50% SL (khớp nhanh quanh mốc)
+  slAutoLoSlippagePts: 1.5,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (thoát chắc chắn 100%, chống kéo giật treo lệnh)
 
   minInitialSL: 3.5,
   maxInitialSL: 5.8,

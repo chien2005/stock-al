@@ -478,11 +478,11 @@ class EntradeClient {
       };
     }
 
-    const orderType = order.orderType ?? 'LO';
+    const orderType = String(order.orderType ?? 'LO').trim().toUpperCase();
     const quantity = order.quantity ?? 1;
     const direction = typeof order.side === 'string' ? order.side.toUpperCase() : null;
     if (
-      !['LO', 'MTL'].includes(orderType) ||
+      !['LO', 'MTL', 'MOK', 'MAK'].includes(orderType) ||
       !['LONG', 'SHORT'].includes(direction) ||
       !Number.isInteger(quantity) ||
       quantity <= 0 ||
@@ -559,6 +559,37 @@ class EntradeClient {
         statusCode: error.response?.status ?? null,
         error: errData?.message || error.message,
         detail: errData ? { message: errData.message, code: errData.code } : null,
+      };
+    }
+  }
+
+  /**
+   * Hủy lệnh đang treo trên Entrade DEMO (hỗ trợ tự dọn lệnh pending/partial không khớp hết).
+   */
+  async cancelOrder(orderId) {
+    if (!orderId) {
+      return { success: false, code: 'MISSING_ORDER_ID', error: 'Missing orderId' };
+    }
+    try {
+      this._assertSafetyGuards();
+      const url = `${this.config.ordersUrl}/${encodeURIComponent(String(orderId))}`;
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'delete',
+        url,
+        timeout: 10000,
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'User-Agent': 'Mozilla/5.0',
+        },
+      }), { allowRetry: true });
+      return { success: true, orderId: String(orderId), data: res.data };
+    } catch (error) {
+      return {
+        success: false,
+        orderId: String(orderId),
+        code: error.code || 'CANCEL_ORDER_FAILED',
+        statusCode: error.response?.status ?? null,
+        error: error.response?.data?.message || error.message,
       };
     }
   }

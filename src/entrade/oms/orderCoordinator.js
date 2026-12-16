@@ -292,7 +292,8 @@ class OrderCoordinator {
 
       let submitRes = await this.adapter.submitOrder(intent);
 
-      // Auto-Price Marketable LO Fallback for entry if MTL is rejected (non-TLS, non-unknown, finite ref price)
+      // Auto-Price Marketable Fallback for entry: hỗ trợ MTL / MOK / MAK -> nếu sàn từ chối lệnh thị trường (non-TLS, non-fatal),
+      // tự chuyển qua MTL (nếu lệnh gốc là MOK/MAK) rồi sang LO giá chủ động (+0.6đ) để khớp dứt khoát quanh vùng vào!
       const allowAutoFallback = entradeConfig.riskRules.enableAutoPriceLoFallback !== false;
       const nonRetryableRejectCodes = new Set([
         'TLS_CERT_VERIFICATION_FAILED',
@@ -302,33 +303,52 @@ class OrderCoordinator {
         'INVALID_ORDER_PARAMS',
         'MISSING_CREDENTIALS',
       ]);
+      const isMarketEntryType = ['MTL', 'MOK', 'MAK'].includes(String(intent.orderType || '').toUpperCase());
+      const isSessionPausedEntry = /SESSION_PAUSED|EXCHANGE SESSION PAUSED|OUT_OF_SESSION/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`);
       if (
         allowAutoFallback &&
         submitRes.outcome === 'REJECTED' &&
         !submitRes.isTlsError &&
+        !isSessionPausedEntry &&
         !nonRetryableRejectCodes.has(submitRes.code) &&
-        intent.orderType === 'MTL' &&
-        /MTL|ORDER_TYPE|MATCH|PRICE|LIMIT/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`)
+        isMarketEntryType &&
+        /MTL|MOK|MAK|ORDER_TYPE|MATCH|PRICE|LIMIT|FILL/i.test(`${submitRes.code || ''} ${submitRes.error || ''}`)
       ) {
-        const refPx = Number.isFinite(intent.worstExecutableEntry) ? intent.worstExecutableEntry : intent.entryPrice;
-        const autoLoPrice = computeMarketableLoPrice({
-          side,
-          referencePrice: refPx,
-          slippagePts: entradeConfig.riskRules.entryAutoLoSlippagePts ?? 0.3,
-          tickSize: entradeConfig.riskRules.tickSize || 0.1,
-        });
-        if (Number.isFinite(autoLoPrice)) {
-          this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+        if (String(intent.orderType || '').toUpperCase() !== 'MTL') {
+          this.journal?.logEvent('AUTO_ORDER_TYPE_FALLBACK', {
             leg: 'ENTRY',
             orderIntentId,
+            fromType: intent.orderType,
+            toType: 'MTL',
             priorError: submitRes.error,
-            autoLoPrice,
           }, this.clock.now());
           submitRes = await this.adapter.submitOrder({
             ...intent,
-            orderType: 'LO',
-            limitPrice: autoLoPrice,
+            orderType: 'MTL',
+            limitPrice: null,
           });
+        }
+        if (submitRes.outcome === 'REJECTED' && !submitRes.isTlsError) {
+          const refPx = Number.isFinite(intent.worstExecutableEntry) ? intent.worstExecutableEntry : intent.entryPrice;
+          const autoLoPrice = computeMarketableLoPrice({
+            side,
+            referencePrice: refPx,
+            slippagePts: entradeConfig.riskRules.entryAutoLoSlippagePts ?? 0.6,
+            tickSize: entradeConfig.riskRules.tickSize || 0.1,
+          });
+          if (Number.isFinite(autoLoPrice)) {
+            this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+              leg: 'ENTRY',
+              orderIntentId,
+              priorError: submitRes.error,
+              autoLoPrice,
+            }, this.clock.now());
+            submitRes = await this.adapter.submitOrder({
+              ...intent,
+              orderType: 'LO',
+              limitPrice: autoLoPrice,
+            });
+          }
         }
       }
 
@@ -750,46 +770,66 @@ class OrderCoordinator {
 
     let submitRes = await this.adapter.submitOrder(closeIntent);
 
-    // Auto-Price Marketable LO Fallback for exit (SL/TP/EOD) if MTL is rejected (non-TLS, non-paused), avoiding stuck positions on fast markets!
+    // Auto-Price Marketable Fallback for exit (SL/TP/50% SL/EOD):
+    // Hỗ trợ đầy đủ MTL / MOK / MAK -> nếu bị từ chối (non-TLS, non-paused), tự fallback qua MTL (nếu gốc là MOK/MAK) rồi sang LO chủ động
+    // với đệm giá rộng (TP/50% SL: 0.6đ | SL/EOD khẩn cấp: 1.5đ) để đảm bảo thoát dứt khoát quanh vùng đề ra!
     const allowCloseAutoFallback = entradeConfig.riskRules.enableAutoPriceLoFallback !== false;
-    const isHardStopOrUrgent = /STOP|FLASH|EOD|DRIFT|SHOCK/i.test(String(reasonCode || ''));
+    const isHardStopOrUrgent = /STOP|FLASH|EOD|DRIFT|SHOCK/i.test(String(reasonCode || '')) && !/HALF_SL/i.test(String(reasonCode || ''));
     const closeRefPrice = Number.isFinite(triggerPrice) && triggerPrice > 0
       ? triggerPrice
       : (pos.lastPrice || pos.avgEntryPrice);
     const nonRetryableCloseError = /TLS|LIVE_MODE|MISSING_CREDENTIAL|SESSION_PAUSED|EXCHANGE SESSION PAUSED/i.test(
       `${submitRes.code || ''} ${submitRes.error || ''}`
     );
+    const isMarketExitType = ['MTL', 'MOK', 'MAK'].includes(String(closeIntent.orderType || '').toUpperCase());
     if (
       allowCloseAutoFallback &&
       submitRes.outcome === 'REJECTED' &&
       !submitRes.isTlsError &&
       !nonRetryableCloseError &&
-      closeIntent.orderType === 'MTL' &&
+      isMarketExitType &&
       Number.isFinite(closeRefPrice)
     ) {
-      const slipPts = isHardStopOrUrgent
-        ? (entradeConfig.riskRules.slAutoLoSlippagePts ?? 0.8)
-        : (entradeConfig.riskRules.tpAutoLoSlippagePts ?? 0.3);
-      const autoLoPrice = computeMarketableLoPrice({
-        side: closeSide,
-        referencePrice: closeRefPrice,
-        slippagePts: slipPts,
-        tickSize: entradeConfig.riskRules.tickSize || 0.1,
-      });
-      if (Number.isFinite(autoLoPrice)) {
-        this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+      if (String(closeIntent.orderType || '').toUpperCase() !== 'MTL') {
+        this.journal?.logEvent('AUTO_ORDER_TYPE_FALLBACK', {
           leg: 'EXIT',
           orderIntentId,
           reasonCode,
+          fromType: closeIntent.orderType,
+          toType: 'MTL',
           priorError: submitRes.error,
-          autoLoPrice,
-          slipPts,
         }, this.clock.now());
         submitRes = await this.adapter.submitOrder({
           ...closeIntent,
-          orderType: 'LO',
-          limitPrice: autoLoPrice,
+          orderType: 'MTL',
+          limitPrice: null,
         });
+      }
+      if (submitRes.outcome === 'REJECTED' && !submitRes.isTlsError) {
+        const slipPts = isHardStopOrUrgent
+          ? (entradeConfig.riskRules.slAutoLoSlippagePts ?? 1.5)
+          : (entradeConfig.riskRules.tpAutoLoSlippagePts ?? 0.6);
+        const autoLoPrice = computeMarketableLoPrice({
+          side: closeSide,
+          referencePrice: closeRefPrice,
+          slippagePts: slipPts,
+          tickSize: entradeConfig.riskRules.tickSize || 0.1,
+        });
+        if (Number.isFinite(autoLoPrice)) {
+          this.journal?.logEvent('AUTO_PRICE_LO_FALLBACK', {
+            leg: 'EXIT',
+            orderIntentId,
+            reasonCode,
+            priorError: submitRes.error,
+            autoLoPrice,
+            slipPts,
+          }, this.clock.now());
+          submitRes = await this.adapter.submitOrder({
+            ...closeIntent,
+            orderType: 'LO',
+            limitPrice: autoLoPrice,
+          });
+        }
       }
     }
 

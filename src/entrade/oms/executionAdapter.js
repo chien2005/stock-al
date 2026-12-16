@@ -23,13 +23,19 @@ function normalizeBrokerOrder(raw = {}) {
   const matchedPrice = Number(
     raw.matchedPrice ?? raw.avgMatchedPrice ?? raw.averagePrice ?? raw.avgPrice ?? raw.fillPrice ?? 0
   ) || 0;
+  const fallbackOrderPrice = Number(raw.price ?? raw.orderPrice ?? 0) || 0;
   const rawStatus = String(raw.status ?? raw.orderStatus ?? '').trim().toUpperCase();
+  const isRawFilled = ['FILLED', 'MATCHED', 'ALL_MATCHED', 'DONE', 'COMPLETED'].includes(rawStatus);
+  const isRawPartial = ['PARTIAL', 'PARTIALLY_FILLED', 'PARTIAL_MATCHED'].includes(rawStatus);
 
   let status = 'PENDING';
-  if (quantity > 0 && matchedQty >= quantity && matchedPrice > 0) {
+  let resolvedPrice = matchedPrice;
+  if ((quantity > 0 && matchedQty >= quantity && matchedPrice > 0) || isRawFilled) {
     status = 'FILLED';
-  } else if (matchedQty > 0 && matchedPrice > 0) {
+    if (resolvedPrice <= 0 && fallbackOrderPrice > 0) resolvedPrice = fallbackOrderPrice;
+  } else if ((matchedQty > 0 && matchedPrice > 0) || (isRawPartial && matchedQty > 0)) {
     status = 'PARTIAL';
+    if (resolvedPrice <= 0 && fallbackOrderPrice > 0) resolvedPrice = fallbackOrderPrice;
   } else if (['REJECTED', 'ERROR', 'FAILED', 'INVALID'].includes(rawStatus)) {
     status = 'REJECTED';
   } else if (['CANCELLED', 'CANCELED', 'EXPIRED', 'DONE_FOR_DAY'].includes(rawStatus)) {
@@ -41,14 +47,16 @@ function normalizeBrokerOrder(raw = {}) {
   const tsRaw = raw.matchedTime ?? raw.updatedDate ?? raw.modifiedDate ?? raw.createdDate;
   const parsedTs = typeof tsRaw === 'number' ? tsRaw : (tsRaw ? Date.parse(tsRaw) : NaN);
 
+  const effectiveMatchedQty = status === 'FILLED' && matchedQty <= 0 && quantity > 0 ? quantity : matchedQty;
+
   return {
     orderId,
     symbol,
     side,
     quantity,
-    matchedQty,
-    remainingQty: Math.max(0, quantity - matchedQty),
-    matchedPrice: matchedPrice > 0 ? matchedPrice : null,
+    matchedQty: effectiveMatchedQty,
+    remainingQty: Math.max(0, quantity - effectiveMatchedQty),
+    matchedPrice: resolvedPrice > 0 ? resolvedPrice : null,
     status,
     rawStatus: rawStatus || 'ACK_ONLY',
     actualFeeVnd: feeRaw !== undefined && feeRaw !== null && Number.isFinite(Number(feeRaw)) ? Number(feeRaw) : null,
