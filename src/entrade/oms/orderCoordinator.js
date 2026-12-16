@@ -609,6 +609,9 @@ class OrderCoordinator {
     reasonCode = 'EXIT_ARBITER_CLOSE',
     reason = '',
     sourceRule = 'EXIT_ARBITER',
+    tpMilestone = null,
+    newHardStop = null,
+    newSoftStop = null,
   } = {}) {
     const arrivalTs = this.clock.now();
     const currentPos = this.positionStore.position;
@@ -662,6 +665,9 @@ class OrderCoordinator {
         reasonCode,
         reason,
         sourceRule,
+        tpMilestone,
+        newHardStop,
+        newSoftStop,
       });
     } finally {
       this._activeCloseEpoch = null;
@@ -677,6 +683,9 @@ class OrderCoordinator {
     reasonCode = 'EXIT_ARBITER_CLOSE',
     reason = '',
     sourceRule = 'EXIT_ARBITER',
+    tpMilestone = null,
+    newHardStop = null,
+    newSoftStop = null,
   }) {
     const submitTs = this.clock.now();
     if (this.positionStore.state !== OMS_STATES.OPEN || !this.positionStore.position) {
@@ -729,6 +738,9 @@ class OrderCoordinator {
       reasonCode,
       reason,
       sourceRule,
+      tpMilestone,
+      newHardStop,
+      newSoftStop,
       orderSubmitTs: submitTs,
     };
 
@@ -1068,6 +1080,11 @@ class OrderCoordinator {
    * Never reports "flat 100%" unless broker deals confirm zero open exposure!
    */
   async flattenEndOfDay({ referencePrice = null, maxAttempts = 2 } = {}) {
+    // CRITICAL FIX: Nếu trước 14:28 OMS bị treo EXIT_PENDING / RECONCILING, phải tự giải cứu đối soát sàn TRƯỚC khi đóng EOD!
+    if ([OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.positionStore.state)) {
+      await this.reconcilePendingIfNeeded();
+    }
+
     let closeResult = null;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (this.positionStore.state === OMS_STATES.OPEN && this.positionStore.position) {
@@ -1078,6 +1095,9 @@ class OrderCoordinator {
           sourceRule: 'SESSION_EOD_CUTOFF',
         });
         if (closeResult.closed) break;
+        if ([OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.positionStore.state)) {
+          await this.reconcilePendingIfNeeded();
+        }
       } else {
         break;
       }

@@ -478,17 +478,36 @@ ${resultIcon}${suffix}
     if (recon.ok && recon.state === OMS_STATES.OPEN && this.activePosition) {
       this.profitGuard = new ProfitLockGuard(this.activePosition);
       this.exitArbiter.resetEpochTracking();
+      this.lastCloseError = null;
       if (recon.reconciledPendingEntry) {
         this._dispatchNotiNonBlocking(
           this._formatEntryFillMessage(this.activePosition, { isReconciled: true })
         );
+      } else if (recon.reconciledPartialClose) {
+        const pc = recon.reconciledPartialClose;
+        const summary = this.oms.fillLedger.getSummary();
+        if (Number.isFinite(this.initialEquity)) {
+          this.currentEquity = this.initialEquity + summary.dailyRealizedNetVnd;
+        }
+        if (pc.trade) {
+          this._dispatchNotiNonBlocking(
+            this._formatPartialCloseMessage(
+              pc.trade,
+              { closedQty: pc.closedQty, residualQty: pc.residualQty, fillPrice: pc.fillPrice },
+              { tpMilestone: pc.tpMilestone, reasonCode: pc.reasonCode },
+              this.activePosition,
+              summary
+            )
+          );
+        }
       }
-      return { synced: true, state: OMS_STATES.OPEN, position: this.activePosition };
+      return { synced: true, state: OMS_STATES.OPEN, position: this.activePosition, reconciledPartialClose: recon.reconciledPartialClose || null };
     }
 
     if (recon.ok && recon.state === OMS_STATES.FLAT) {
       this.profitGuard = null;
       this.exitArbiter.resetEpochTracking();
+      this.lastCloseError = null;
       if (recon.reconciledCloseTrade) {
         const summary = this.oms.fillLedger.getSummary();
         this._dispatchNotiNonBlocking(
@@ -730,12 +749,20 @@ ${resultIcon}${suffix}
    * Dời SL khóa lãi & theo dõi vị thế chạy ngầm 100%, KHÔNG bắn Telegram gây spam!
    */
   async onPriceTick(currentPrice, tickMeta = {}) {
-    if (!this.activePosition) {
-      if ([OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.omsState)) {
-        await this.syncPendingStateWithBroker();
-      }
-      if (!this.activePosition) return { action: 'NO_POSITION' };
+    // CRITICAL FIX (EXIT_PENDING Deadlock): Phải LUÔN tự đối soát khi OMS đang ở ENTRY_PENDING / EXIT_PENDING / RECONCILING
+    // NGAY CẢ KHI this.activePosition != null (trong EXIT_PENDING, activePosition vẫn còn giữ giá trị!).
+    // Nếu giá đang vi phạm HardStop trong lúc bị EXIT_PENDING -> ép force=true đối soát tức thì để cắt lỗ phần còn lại ngay!
+    if ([OMS_STATES.ENTRY_PENDING, OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.omsState)) {
+      const posCheck = this.activePosition;
+      const urgentHardStopBreach = Boolean(
+        posCheck &&
+        Number.isFinite(currentPrice) &&
+        Number.isFinite(posCheck.hardStop) &&
+        (posCheck.side === 'LONG' ? currentPrice <= posCheck.hardStop : currentPrice >= posCheck.hardStop)
+      );
+      await this.syncPendingStateWithBroker({ force: urgentHardStopBreach });
     }
+    if (!this.activePosition) return { action: 'NO_POSITION' };
 
     if (tickMeta.isTradable === false || tickMeta.isFallback === true || tickMeta.isCached === true) {
       this.oms.journal.logEvent('DATA_GAP', {
@@ -909,14 +936,40 @@ ${resultIcon}${suffix}
   async closePosition(exitTriggerPrice, reason = '', closeMeta = {}) {
     if (!this.activePosition && this.omsState !== OMS_STATES.EXIT_PENDING) return null;
 
+    // CRITICAL FIX: Nếu OMS đang kẹt ở EXIT_PENDING / RECONCILING (không phải mutex đang bận chạy song song),
+    // tự động đối soát tức thì với sàn trước khi submitClose để KHÔNG BAO GIỜ dính lỗi CANNOT_CLOSE_IN_STATE_EXIT_PENDING!
+    if (
+      [OMS_STATES.EXIT_PENDING, OMS_STATES.RECONCILING].includes(this.omsState) &&
+      !this.oms.coordinator._mutex.isLocked()
+    ) {
+      await this.syncPendingStateWithBroker({ force: true });
+      if (!this.activePosition || this.omsState === OMS_STATES.FLAT) {
+        return null;
+      }
+    }
+
+    // Sau khi tự giải cứu EXIT_PENDING (VD 5 HĐ -> còn 2 HĐ), nếu closeMeta.quantity vượt quá số HĐ còn lại -> tự điều chỉnh đúng số HĐ còn lại!
+    let effectiveQty = closeMeta.quantity ?? null;
+    if (
+      effectiveQty !== null &&
+      this.activePosition &&
+      Number.isInteger(this.activePosition.confirmedQty) &&
+      effectiveQty > this.activePosition.confirmedQty
+    ) {
+      effectiveQty = this.activePosition.confirmedQty;
+    }
+
     const res = await this.oms.coordinator.submitClose({
       triggerPrice: Number(exitTriggerPrice),
-      quantity: closeMeta.quantity ?? null,
+      quantity: effectiveQty,
       orderType: closeMeta.orderType || entradeConfig.riskRules.defaultExitOrderType || 'MTL',
       limitPrice: closeMeta.limitPrice ?? null,
       reasonCode: closeMeta.reasonCode || 'CLOSE_POSITION',
       reason,
       sourceRule: closeMeta.sourceRule || 'EXIT_ARBITER',
+      tpMilestone: closeMeta.tpMilestone || null,
+      newHardStop: closeMeta.newHardStop ?? null,
+      newSoftStop: closeMeta.newSoftStop ?? null,
     });
 
     if (res.coalesced) {

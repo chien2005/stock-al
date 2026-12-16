@@ -1593,3 +1593,131 @@ test('V11.2.2 Anti-Pullback-Fade: rejects blind SHORT on normal 3.2pt uptrend pu
   });
   assert.equal(bounceDecision.shouldTrade, false, 'Blind LONG on normal downtrend bounce must be blocked');
 });
+
+test('CRITICAL REGRESSION (16/12 incident): 5 HĐ SHORT @ 1758 SL 1762.5 -> 50% SL cut 3 HĐ @ 1760.3 with lagging /orders PENDING -> MUST recover OPEN 2 HĐ and close remaining 2 HĐ at SL 1762.6 -> FLAT', async (t) => {
+  // Reproduces BOTH failure modes of today's incident:
+  // Mode 1: /orders lags as PENDING while /deals already reduced 5 -> 2 HĐ (VerifyOrderOutcome deals cross-check)
+  // Mode 2: BOTH /orders AND /deals lag during 50% SL cut -> OMS genuinely enters EXIT_PENDING with activePosition!=null ->
+  //         next tick at 1762.6 (Hard SL) MUST self-heal EXIT_PENDING -> OPEN 2 HĐ AND immediately close remaining 2 HĐ -> FLAT!
+  let nowMs = Date.parse('2026-12-16T02:30:00.000Z'); // 09:30 VN
+  let brokerOpenQty = 5;
+  let dealLagActive = false; // simulates broker /deals lagging during 50% SL cut so OMS enters EXIT_PENDING
+  const placedOrders = [];
+
+  const mockClient = {
+    env: 'DEMO',
+    isLoggedIn: true,
+    investorId: 1000123456,
+    login: async () => true,
+    getAccountBalance: async () => ({ success: true, totalCash: 900000000, availableCash: 900000000 }),
+    getOrdersResult: async () => ({
+      success: true,
+      data: placedOrders.map((o, idx) => ({
+        id: `ORD-${idx + 1}`,
+        symbol: o.symbol,
+        side: o.side === 'LONG' ? 'NB' : 'NS',
+        quantity: o.quantity,
+        // Simulate Entrade Papertrade /orders lagging as PENDING on partial close #2!
+        matchedQuantity: idx === 1 ? 0 : o.quantity,
+        averagePrice: idx === 1 ? 0 : (o.side === 'LONG' ? 1762.6 : 1758.0),
+        orderStatus: idx === 1 ? 'PENDING' : 'FILLED',
+      })),
+    }),
+    getDealsResult: async () => {
+      const reportedQty = dealLagActive ? 5 : brokerOpenQty;
+      return {
+        success: true,
+        data: reportedQty > 0
+          ? [{ id: 'D-INCIDENT', symbol: '41I1GC000', side: 'NS', openQuantity: reportedQty, costPrice: 1758.0, status: 'OPEN' }]
+          : [],
+      };
+    },
+    placeOrder: async (order) => {
+      placedOrders.push(order);
+      const idx = placedOrders.length;
+      if (idx === 1) {
+        // Entry: SHORT 5 HĐ @ 1758.0
+        brokerOpenQty = 5;
+        return {
+          success: true,
+          outcome: 'ACK',
+          order: { orderId: 'ORD-1', symbol: order.symbol, side: 'NS', quantity: 5, matchedQuantity: 5, matchedPrice: 1758.0, status: 'FILLED' },
+        };
+      }
+      if (idx === 2) {
+        // 50% SL cut: BUY 3 HĐ @ 1760.3 -> broker fills it (5 -> 2), BUT /orders returns PENDING & /deals lags during verify!
+        brokerOpenQty = 2;
+        dealLagActive = true;
+        return {
+          success: true,
+          outcome: 'ACK',
+          order: { orderId: 'ORD-2', symbol: order.symbol, side: 'NB', quantity: 3, matchedQuantity: 0, matchedPrice: 0, status: 'PENDING' },
+        };
+      }
+      // Final SL close: BUY 2 HĐ @ 1762.6 -> broker fills to 0 (FLAT)
+      brokerOpenQty = Math.max(0, brokerOpenQty - order.quantity);
+      return {
+        success: true,
+        outcome: 'ACK',
+        order: { orderId: `ORD-${idx}`, symbol: order.symbol, side: 'NB', quantity: order.quantity, matchedQuantity: order.quantity, matchedPrice: 1762.6, status: 'FILLED' },
+      };
+    },
+    cancelOrder: async () => ({ success: true }),
+  };
+
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    client: mockClient,
+    defaultContracts: 5,
+    initialEquity: 900000000,
+    clock: { now: () => nowMs },
+    pendingSyncIntervalMs: 10000,
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+  });
+  mgr.oms.reconciler.verifyPollIntervalMs = 0;
+  mgr.oms.reconciler.verifyPollAttempts = 2;
+  mgr._resolveOrderSymbol = async () => '41I1GC000';
+  const sentNotis = [];
+  t.mock.method(mgr, 'sendNoti', async (m) => { sentNotis.push(m); return true; });
+
+  // 1. Open SHORT 5 HĐ @ 1758.0, HardStop 1762.5 (50% SL trigger = 1760.25)
+  const pos = await mgr.openPosition({
+    contractId: '41I1GC000',
+    side: 'SHORT',
+    quantity: 5,
+    entryPrice: 1758.0,
+    slPrice: 1762.5,
+    hardStop: 1762.5,
+    softStop: 1762.5,
+    reason: 'Test 16/12 incident',
+  });
+  assert.ok(pos);
+  assert.equal(pos.confirmedQty, 5);
+  assert.equal(mgr.omsState, 'OPEN');
+
+  // 2. Price hits 1760.3 (50% SL) -> submits REDUCE 3 HĐ, enters EXIT_PENDING due to both /orders & /deals lag!
+  nowMs += 5000;
+  await mgr.onPriceTick(1760.3, { observedAt: nowMs, contractId: '41I1GC000', isTradable: true });
+  assert.equal(placedOrders.length, 2);
+  assert.equal(placedOrders[1].quantity, 3);
+  assert.equal(mgr.omsState, 'EXIT_PENDING', 'Simulated Entrade lag puts OMS in EXIT_PENDING with activePosition still non-null');
+  assert.ok(mgr.activePosition, 'activePosition is still non-null during EXIT_PENDING');
+
+  // 3. Broker /deals now reflects 2 HĐ open, and ONLY 2 seconds later (inside throttle window!) price spikes past Hard SL 1762.5 -> 1762.6!
+  dealLagActive = false;
+  nowMs += 2000;
+  await mgr.onPriceTick(1762.6, { observedAt: nowMs, contractId: '41I1GC000', isTradable: true });
+
+  // MUST NOT freeze with CANNOT_CLOSE_IN_STATE_EXIT_PENDING!
+  // MUST have reconciled 5 -> 2 HĐ (booking 3 HĐ partial close) AND immediately closed remaining 2 HĐ at SL 1762.6 -> FLAT!
+  assert.equal(mgr.lastCloseError, null, 'Must NOT fail with CANNOT_CLOSE_IN_STATE_EXIT_PENDING');
+  assert.equal(mgr.omsState, 'FLAT', 'OMS must confirm FLAT after closing remaining 2 HĐ at Hard SL');
+  assert.equal(mgr.activePosition, null);
+  assert.equal(brokerOpenQty, 0);
+  assert.equal(placedOrders.length, 3, 'Must place 3rd order to close remaining 2 HĐ');
+  assert.equal(placedOrders[2].quantity, 2, 'SL close order must close exact remaining 2 HĐ (not 5 HĐ!)');
+  assert.equal(mgr.isHalted, false, 'Must NOT be halted; ready for next trade!');
+  assert.ok(sentNotis.some(m => /HẠ 60% VỊ THẾ TẠI 50% SL/.test(m)), 'Must notify reconciled 3 HĐ 50% SL partial cut');
+  assert.ok(sentNotis.some(m => /CẮT LỖ SL/.test(m)), 'Must notify final 2 HĐ SL close');
+});

@@ -1798,7 +1798,7 @@ async function fastTickCycle() {
     try {
       const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
       if (dayMgr) {
-        if (!dayMgr.activePosition && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
+        if (['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) {
           await dayMgr.syncPendingStateWithBroker();
           _syncStateFromOms();
         } else if (!dayMgr.activePosition && dayMgr.omsState === 'FLAT') {
