@@ -50,6 +50,23 @@ let _v13Hub = null;
 let _v13Recorder = null;
 let _v14ShadowRunner = null;
 
+const V14_SHADOW_JOURNAL_PATH = path.join(__dirname, '../../data/v14_shadow_journal.jsonl');
+
+function getV14ShadowSummary() {
+  if (!_v14ShadowRunner) {
+    return {
+      enabled: entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') || entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY'),
+      initialized: false,
+      liveBrokerCalls: 0,
+    };
+  }
+  return {
+    enabled: true,
+    initialized: true,
+    ..._v14ShadowRunner.getSummary(),
+  };
+}
+
 function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr) {
   const shadowOn = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED');
   const journalOnly = entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY');
@@ -62,6 +79,7 @@ function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMg
         enableLiquidityMap: shadowOn ? (flags.V14_LIQUIDITY_MAP_ENABLED !== false) : true,
         enableBehaviorRadar: shadowOn ? (flags.V14_BEHAVIOR_RADAR_ENABLED !== false) : true,
         enableAdaptiveEntry: shadowOn ? (flags.V14_ADAPTIVE_ENTRY_ENABLED !== false) : true,
+        journalConfig: { filePath: V14_SHADOW_JOURNAL_PATH },
       });
     }
     const quote = _state.lastQuote || {};
@@ -70,15 +88,15 @@ function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMg
     const depthStale = !hasOrderBook || depthAgeMs > 15000;
     const contractId = quote.contractId || quote.symbol || entradeConfig.getActiveContractSymbol() || null;
     const higherTfBias = pillarAnalysis?.bias === 'BULLISH'
-      ? 'LONG'
-      : (pillarAnalysis?.bias === 'BEARISH' ? 'SHORT' : null);
+      ? 'UP'
+      : (pillarAnalysis?.bias === 'BEARISH' ? 'DOWN' : null);
 
     return _v14ShadowRunner.evaluateBar({
       ts: Date.now(),
       contract: contractId,
       currentPrice: target1m?.close || quote.price || null,
       bars: Array.isArray(closed1m) ? closed1m.slice(-60) : [],
-      orderbook: hasOrderBook ? quote.orderbook : null,
+      orderbook: hasOrderBook ? { ...quote.orderbook, observedAtMs: quote.receivedTs, fresh: !depthStale } : null,
       dataQuality: {
         healthy: Boolean(target1m && Number.isFinite(target1m.close)),
         hasOrderBook,
@@ -86,6 +104,7 @@ function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMg
         depthStale,
       },
       higherTfBias,
+      enforceSessionCalendar: true,
       brokerState: {
         omsState: dayMgr?.omsState || 'FLAT',
         positionUnknown: dayMgr?.omsState === 'UNKNOWN' || dayMgr?.omsState === 'RECONCILING',
@@ -2768,6 +2787,7 @@ module.exports = {
   reset,
   getState,
   getDayManager,
+  getV14ShadowSummary,
   syncStateFromOms: _syncStateFromOms,
   pollCycle,
   fastTickCycle,

@@ -43,12 +43,14 @@
 | `src/derivatives/v14/regimeEntryLocationEngine.js` | Phase 2 & 4 (Module C): Behavioral Regime Classifier + Entry Location Scorer |
 | `src/derivatives/v14/adaptiveStopEngine.js` | Phase 4: Adaptive Structural SL + Noise-Zone Guard + Risk-Budget Sizing |
 | `src/derivatives/v14/decisionStateMachine.js` | Phase 4: 9-State Decision Machine + Entry Contract + Safety Hard Vetos |
-| `src/derivatives/v14/v14ShadowRunner.js` | Phase 5: Shadow Orchestrator (cam kết `liveBrokerCalls === 0`) |
-| `src/derivatives/v14/v14Evaluator.js` | Deterministic Replay & 5-Way Ablation Harness |
+| `src/derivatives/v14/v14DataQualityGate.js` | Mục 9.2: Data Quality Gate + VN30F Session Calendar (`Asia/Ho_Chi_Minh`: ATO, Pre-Lunch, Lunch, Pre-ATC, ATC, out-of-order/duplicate timestamps, clock drift) |
+| `src/derivatives/v14/v14ShadowRunner.js` | Phase 5: Shadow Orchestrator tích hợp Data Quality Gate (cam kết `liveBrokerCalls === 0`) |
+| `src/derivatives/v14/v14Evaluator.js` | Deterministic Replay (đủ 8 kịch bản Mục 11.1) + 5-Way Ablation + Metrics Mục 11.3 + Walk-Forward & Sensitivity Mục 11.4 |
 | `src/derivatives/v14/index.js` | Public barrel export của V14 |
-| `src/derivatives/volumeScalper.js` | Gắn hook non-blocking `_evaluateV14ShadowNonBlocking()` chạy song song chỉ khi bật `V14_SHADOW_ENABLED` hoặc `V14_JOURNAL_ONLY` |
-| `tests/derivatives-alert/unit/v14CoreModules.test.js` | 21 unit tests phủ toàn bộ `V14-000`, `V14-CAUSAL` và `V14-001` → `V14-020` |
-| `tests/derivatives-alert/integration/v14ReplayAndShadow.test.js` | 4 integration tests: Determinism, Case A/B + Holdout, 5-Way Ablation, Shadow `liveBrokerCalls === 0` |
+| `src/derivatives/volumeScalper.js` | Gắn hook non-blocking `_evaluateV14ShadowNonBlocking()` ghi bền vững vào `data/v14_shadow_journal.jsonl` + `getV14ShadowSummary()` |
+| `scripts/backtest_v14.js` & `package.json` | Lệnh CLI `npm run backtest:v14` chạy toàn bộ Replay 8 kịch bản + Ablation + Walk-Forward + Sensitivity |
+| `tests/derivatives-alert/unit/v14CoreModules.test.js` | 23 unit tests phủ toàn bộ `V14-000`, `V14-CAUSAL`, `V14-001` → `V14-020` và `V14-DQ-01/02` |
+| `tests/derivatives-alert/integration/v14ReplayAndShadow.test.js` | 5 integration tests: Determinism, Case A/B + Holdout, 5-Way Ablation, Shadow `liveBrokerCalls === 0`, Walk-Forward & Sensitivity |
 
 ---
 

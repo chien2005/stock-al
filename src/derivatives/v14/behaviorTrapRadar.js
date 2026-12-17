@@ -213,7 +213,7 @@ class BehaviorTrapRadar {
     }
 
     // ── 4. FAILED BREAKDOWN / FAILED BREAKOUT / TWO-SIDED SWEEP / DIRECTIONAL ACCEPTANCE
-    const priorWindow = recent.slice(0, -2);
+    const priorWindow = recent.length >= 6 ? recent.slice(0, -3) : recent.slice(0, -2);
     const priorHighOnly = priorWindow.length >= 3 ? Math.max(...priorWindow.map(b => b.high ?? b.close)) : maxPriorHigh;
     const priorLowOnly = priorWindow.length >= 3 ? Math.min(...priorWindow.map(b => b.low ?? b.close)) : minPriorLow;
     const refHigh = Number.isFinite(range?.range_high)
@@ -231,12 +231,18 @@ class BehaviorTrapRadar {
     const hasLowerRejection = latest.close > refLow + 0.1 || latestLowerWick >= 0.6 || latest.close >= (latest.open ?? latest.close);
     const hasUpperRejection = latest.close < refHigh - 0.1 || latestUpperWick >= 0.6 || latest.close <= (latest.open ?? latest.close);
 
+    // Do NOT misclassify a light low-volume pullback with positive delta as a FAILED_BREAKOUT (or vice versa)
+    const isLightBullPullback = aggressorKnown && delta > 0 && volRatio < 0.90;
+    const isLightBearPullback = aggressorKnown && delta < 0 && volRatio < 0.90;
+
     const piercedBelowThenReclaimed = recent3.some(b => (b.low ?? b.close) < refLow - tol) &&
       latest.close >= refLow &&
-      hasLowerRejection;
+      hasLowerRejection &&
+      !isLightBearPullback;
     const piercedAboveThenReclaimed = recent3.some(b => (b.high ?? b.close) > refHigh + tol) &&
       latest.close <= refHigh &&
-      hasUpperRejection;
+      hasUpperRejection &&
+      !isLightBullPullback;
 
     // Two-sided sweep over the rolling window (V14-014)
     const anyLowerSweepReclaim = recent.some((b, idx) =>

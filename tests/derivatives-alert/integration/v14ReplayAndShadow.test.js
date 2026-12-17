@@ -100,3 +100,25 @@ test('V14-INT-04: V14ShadowRunner records WAIT/NO_TRADE/ENTER cycles without tou
   assert.equal(summary.liveBrokerCalls, 0);
   assert.equal(summary.mode, 'SHADOW');
 });
+
+test('V14-INT-05: Full 8-scenario Walk-Forward (In-Sample vs Holdout) & ±10% Parameter Sensitivity remain positive and stable', () => {
+  const scenarios = v14Evaluator.buildStandardReplayScenarios();
+  assert.ok(scenarios.length >= 8, 'Expected all mandatory V14 Section 11.1 scenarios');
+
+  const wf = v14Evaluator.runWalkForwardReport(scenarios);
+  assert.ok(wf.inSample.V14_FULL.expectancyPts > wf.inSample.BASELINE_V11_NAIVE.expectancyPts);
+  assert.ok(wf.holdout.V14_FULL.expectancyPts > wf.holdout.BASELINE_V11_NAIVE.expectancyPts);
+  assert.equal(wf.inSample.V14_FULL.noiseStopOuts, 0);
+  assert.equal(wf.holdout.V14_FULL.noiseStopOuts, 0);
+  assert.equal(wf.holdout.V14_FULL.lateEntryCount, 0);
+
+  // Verify ATO/Lunch/ATC boundary scenario blocks all new entries
+  const ablation = v14Evaluator.runAblationSuite(scenarios);
+  assert.equal(ablation.V14_FULL.perScenario.SESSION_ATO_LUNCH_ATC_BOUNDARIES.trades, 0);
+  assert.equal(ablation.V14_FULL.perScenario.HIGH_VOL_LIQUIDITY_VACUUM.trades, 0);
+
+  // Sensitivity test: ±10% threshold perturbation does not collapse expectancy
+  const sens = v14Evaluator.runSensitivityAnalysis(scenarios);
+  assert.equal(sens.stable, true);
+  assert.equal(sens.results.length, 3);
+});

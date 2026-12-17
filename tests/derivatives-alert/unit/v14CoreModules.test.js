@@ -17,6 +17,9 @@ const {
   computeAdaptiveStopAndSize,
   DecisionStateMachine,
   V14_STATES,
+  VN30F_SESSIONS,
+  classifyVn30fSession,
+  evaluateV14DataQuality,
 } = require('../../../src/derivatives/v14');
 
 function mkBar(idx, open, high, low, close, volume = 1000, baseTsMs = Date.parse('2026-12-17T02:00:00.000Z')) {
@@ -567,4 +570,39 @@ test('V14-020: Broker unknown / EXIT_PENDING / adapter error enters DATA_HALT im
   });
   assert.equal(r2.state, V14_STATES.DATA_HALT);
   assert.equal(r2.halted, true);
+});
+
+test('V14-DQ-01: DataQualityGate enforces VN30F Asia/Ho_Chi_Minh session boundaries (ATO, Lunch, Pre-ATC, ATC)', () => {
+  // 2026-12-17 is Thursday (UTC = VN - 7h)
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T01:50:00.000Z')).session, VN30F_SESSIONS.ATO); // 08:50 VN
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T01:50:00.000Z')).canOpenNewEntry, false);
+
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T02:30:00.000Z')).session, VN30F_SESSIONS.MORNING_CONTINUOUS); // 09:30 VN
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T02:30:00.000Z')).canOpenNewEntry, true);
+
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T04:26:00.000Z')).canOpenNewEntry, false); // 11:26 VN pre-lunch
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T05:00:00.000Z')).session, VN30F_SESSIONS.LUNCH_BREAK); // 12:00 VN
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T06:30:00.000Z')).session, VN30F_SESSIONS.AFTERNOON_CONTINUOUS); // 13:30 VN
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T07:26:00.000Z')).canOpenNewEntry, false); // 14:26 VN pre-ATC
+  assert.equal(classifyVn30fSession(Date.parse('2026-12-17T07:35:00.000Z')).session, VN30F_SESSIONS.ATC); // 14:35 VN
+});
+
+test('V14-DQ-02: DataQualityGate catches out-of-order bars, duplicate timestamps, clock drift & feed disconnect', () => {
+  const b0 = mkBar(0, 1750, 1751, 1749, 1750.5);
+  const b1 = mkBar(1, 1750.5, 1752, 1750, 1751.2);
+
+  const dup = evaluateV14DataQuality({ ts: b1.closeTs, bars: [b0, b0], contract: '41I1GC000' });
+  assert.equal(dup.healthy, false);
+  assert.equal(dup.timestampConflict, true);
+
+  const ooo = evaluateV14DataQuality({ ts: b1.closeTs, bars: [b1, b0], contract: '41I1GC000' });
+  assert.equal(ooo.healthy, false);
+  assert.equal(ooo.timestampConflict, true);
+
+  const drift = evaluateV14DataQuality({ ts: b1.closeTs, serverTs: b1.closeTs + 25_000, bars: [b0, b1], contract: '41I1GC000' });
+  assert.equal(drift.healthy, false);
+
+  const disc = evaluateV14DataQuality({ ts: b1.closeTs, bars: [b0, b1], contract: '41I1GC000', feedDisconnected: true });
+  assert.equal(disc.healthy, false);
+  assert.equal(disc.feedStale, true);
 });

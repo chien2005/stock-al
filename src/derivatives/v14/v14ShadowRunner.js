@@ -11,6 +11,7 @@ const { BehaviorTrapRadar } = require('./behaviorTrapRadar');
 const { RegimeEntryLocationEngine } = require('./regimeEntryLocationEngine');
 const { DecisionStateMachine } = require('./decisionStateMachine');
 const { V14Journal } = require('./v14Journal');
+const { evaluateV14DataQuality } = require('./v14DataQualityGate');
 
 class V14ShadowRunner {
   constructor(options = {}) {
@@ -50,10 +51,38 @@ class V14ShadowRunner {
     activePosition = null,
     recentSweeps = [],
     baselineAction = null,
+    enforceSessionCalendar = false,
+    serverTs = null,
   } = {}) {
     const price = Number.isFinite(currentPrice) && currentPrice > 0
       ? Number(currentPrice)
       : (bars.length > 0 ? Number(bars[bars.length - 1].close) : null);
+
+    // 0. V14 Section 9.2 Data Quality & Session Gate (merges caller flags with structural bar/session checks)
+    const gate = evaluateV14DataQuality({
+      ts,
+      serverTs,
+      bars,
+      orderbook,
+      flow,
+      contract,
+      feedDisconnected: dataQuality?.feedDisconnected === true,
+      enforceSessionCalendar,
+    });
+    const mergedDataQuality = {
+      ...gate,
+      ...dataQuality,
+      healthy: gate.healthy && dataQuality?.healthy !== false,
+      feedStale: gate.feedStale || dataQuality?.feedStale === true,
+      timestampConflict: gate.timestampConflict || dataQuality?.timestampConflict === true,
+      depthStale: gate.depthStale || dataQuality?.depthStale === true,
+      hasOrderBook: dataQuality?.hasOrderBook !== undefined ? dataQuality.hasOrderBook : gate.hasOrderBook,
+      hasAggressor: dataQuality?.hasAggressor !== undefined ? dataQuality.hasAggressor : gate.hasAggressor,
+    };
+    const effectiveRiskContext = {
+      ...riskContext,
+      marketClosed: riskContext?.marketClosed === true || (enforceSessionCalendar && !gate.canOpenNewEntry),
+    };
 
     // 1. Module A — Liquidity Map (disabled during ablation if enableLiquidityMap === false)
     const liquidityMap = this.ablation.enableLiquidityMap
@@ -63,7 +92,7 @@ class V14ShadowRunner {
           asOfMs: ts,
           priorSession,
           orderbook,
-          dataQuality,
+          dataQuality: mergedDataQuality,
           recentSweeps,
         })
       : {
@@ -83,7 +112,7 @@ class V14ShadowRunner {
     const prelimRegime = this.regimeEntryEngine.classifyRegime({
       bars,
       baselineVolPerBar,
-      dataQuality,
+      dataQuality: mergedDataQuality,
       orderbook,
     });
 
@@ -95,7 +124,7 @@ class V14ShadowRunner {
           orderbook,
           range: { range_high: prelimRegime.range_high, range_low: prelimRegime.range_low },
           liquidityMap,
-          dataQuality,
+          dataQuality: mergedDataQuality,
         })
       : {
           states: [],
@@ -115,7 +144,7 @@ class V14ShadowRunner {
       bars,
       baselineVolPerBar,
       behaviorRadar: behavior,
-      dataQuality,
+      dataQuality: mergedDataQuality,
       orderbook,
     });
 
@@ -132,9 +161,9 @@ class V14ShadowRunner {
         regimeInfo,
         entryEngine: this.regimeEntryEngine,
         orderbook,
-        dataQuality,
+        dataQuality: mergedDataQuality,
         higherTfBias,
-        riskContext,
+        riskContext: effectiveRiskContext,
         brokerState,
         activePosition,
       });
@@ -167,7 +196,7 @@ class V14ShadowRunner {
       side: smResult.side,
       reasonCodes: smResult.reasonCodes,
       expectedWaitZone: smResult.expectedWaitZone,
-      dataQuality,
+      dataQuality: mergedDataQuality,
       extra: baselineAction ? { baseline_action: baselineAction } : null,
     });
 
