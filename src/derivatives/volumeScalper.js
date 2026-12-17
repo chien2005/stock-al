@@ -32,6 +32,7 @@ const entradeConfig = require('../entrade/entradeConfig');
 const { partitionBarsByFinality } = require('./data/dataQualityGate');
 const { V13MarketDataHub } = require('./data/v13MarketDataHub');
 const { MicrostructureRecorder } = require('./data/microstructureRecorder');
+const { V14ShadowRunner } = require('./v14');
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
 const { config, isCurrentInstanceActive } = require('../config');
@@ -47,6 +48,56 @@ let _dayManager = null;
 let _pollInFlight = false;
 let _v13Hub = null;
 let _v13Recorder = null;
+let _v14ShadowRunner = null;
+
+function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr) {
+  const shadowOn = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED');
+  const journalOnly = entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY');
+  if (!shadowOn && !journalOnly) return null;
+  try {
+    if (!_v14ShadowRunner) {
+      const flags = entradeConfig.resolveFeatureFlags();
+      _v14ShadowRunner = new V14ShadowRunner({
+        mode: shadowOn ? 'SHADOW' : 'JOURNAL_ONLY',
+        enableLiquidityMap: shadowOn ? (flags.V14_LIQUIDITY_MAP_ENABLED !== false) : true,
+        enableBehaviorRadar: shadowOn ? (flags.V14_BEHAVIOR_RADAR_ENABLED !== false) : true,
+        enableAdaptiveEntry: shadowOn ? (flags.V14_ADAPTIVE_ENTRY_ENABLED !== false) : true,
+      });
+    }
+    const quote = _state.lastQuote || {};
+    const depthAgeMs = quote.receivedTs ? Math.max(0, Date.now() - quote.receivedTs) : Infinity;
+    const hasOrderBook = Boolean(quote.orderbook && (quote.orderbook.bids?.length || quote.orderbook.asks?.length));
+    const depthStale = !hasOrderBook || depthAgeMs > 15000;
+    const contractId = quote.contractId || quote.symbol || entradeConfig.getActiveContractSymbol() || null;
+    const higherTfBias = pillarAnalysis?.bias === 'BULLISH'
+      ? 'LONG'
+      : (pillarAnalysis?.bias === 'BEARISH' ? 'SHORT' : null);
+
+    return _v14ShadowRunner.evaluateBar({
+      ts: Date.now(),
+      contract: contractId,
+      currentPrice: target1m?.close || quote.price || null,
+      bars: Array.isArray(closed1m) ? closed1m.slice(-60) : [],
+      orderbook: hasOrderBook ? quote.orderbook : null,
+      dataQuality: {
+        healthy: Boolean(target1m && Number.isFinite(target1m.close)),
+        hasOrderBook,
+        hasAggressor: false,
+        depthStale,
+      },
+      higherTfBias,
+      brokerState: {
+        omsState: dayMgr?.omsState || 'FLAT',
+        positionUnknown: dayMgr?.omsState === 'UNKNOWN' || dayMgr?.omsState === 'RECONCILING',
+        exitPending: dayMgr?.omsState === 'EXIT_PENDING',
+      },
+      activePosition: dayMgr?.activePosition || null,
+    });
+  } catch (e) {
+    // Strictly isolated: V14 shadow error NEVER affects Champion V11.2 execution
+    return null;
+  }
+}
 
 function _recordV13LiveSnapshotNonBlocking(futuresPrice, observedAt) {
   if (!entradeConfig.isFlagEnabled('V13_RECORD_ONLY')) return;
@@ -2550,6 +2601,7 @@ async function pollCycle() {
             } catch (e) { /* safe sync */ }
 
             await tapeAccelerationEngine.onCandleClosed(target1m, closed1m, oiData).catch(e => console.error('   ⚠️ [TapeEngine] candle error:', e.message));
+            _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr);
           }
         }
       }

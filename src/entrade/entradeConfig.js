@@ -97,6 +97,13 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V13_PRICE_PATH_SHADOW: parseBoolFlag(env?.V13_PRICE_PATH_SHADOW, false),
     V13_LEARNING_OFFLINE: parseBoolFlag(env?.V13_LEARNING_OFFLINE, false),
     V13_EXECUTION_ENABLED: parseBoolFlag(env?.V13_EXECUTION_ENABLED, false),
+    // V14 Adaptive Entry & Liquidity-Trap Engine (ALL default OFF — Audit/Replay/Shadow only until approved)
+    V14_JOURNAL_ONLY: parseBoolFlag(env?.V14_JOURNAL_ONLY, false),
+    V14_SHADOW_ENABLED: parseBoolFlag(env?.V14_SHADOW_ENABLED, false),
+    V14_LIQUIDITY_MAP_ENABLED: parseBoolFlag(env?.V14_LIQUIDITY_MAP_ENABLED, false),
+    V14_BEHAVIOR_RADAR_ENABLED: parseBoolFlag(env?.V14_BEHAVIOR_RADAR_ENABLED, false),
+    V14_ADAPTIVE_ENTRY_ENABLED: parseBoolFlag(env?.V14_ADAPTIVE_ENTRY_ENABLED, false),
+    V14_EXECUTION_ENABLED: parseBoolFlag(env?.V14_EXECUTION_ENABLED, false),
   };
 }
 
