@@ -93,7 +93,7 @@ function startBotHandler() {
     bot.onText(/^\/danhmuc/i, handlePortfolioCommand);
     bot.onText(/^\/nganh/i, handleSectorCommand);
     bot.onText(/^\/kietban/i, handleSpecialWatchCommand);
-    bot.onText(/^\/tin\b/i, handleNewsCatalystCommand);
+    bot.onText(/^\/(tin|tinnong|news|breaking)\b/i, handleNewsCatalystCommand);
     bot.onText(/^\/som\b/i, handleEarlyRadarCommand);
     bot.onText(/^\/shock\b/i, handleShockCommand);
     bot.onText(/^\/hoso\s+(.+)/i, handleStockDossierCommand);
@@ -549,28 +549,47 @@ async function handleAnalyzeSymbolCommand(msg, match) {
 async function handleNewsCatalystCommand(msg) {
   const chatId = msg.chat.id;
   try {
+    const rawText = String(msg.text || '').trim().toLowerCase();
+    const forceFresh = /fresh|new|now|update|quet/.test(rawText);
     let cache = vnNewsRadarService.loadNewsCatalystCache();
     let catalysts = cache.catalysts || [];
-    if (catalysts.length === 0) {
-      await bot.sendMessage(chatId, '⏳ Đang quét tin nóng nội địa (CafeF, VnExpress, VnEconomy, Vietstock)...');
+    const cacheAgeMs = cache.updatedAt ? (Date.now() - Date.parse(cache.updatedAt)) : Infinity;
+
+    if (forceFresh || catalysts.length === 0 || cacheAgeMs > 2 * 60 * 1000) {
+      await bot.sendMessage(chatId, '⚡ Đang quét trực tiếp tin nóng Thế Giới (FinancialJuice, CNBC, MarketWatch, BBC, OilPrice) & Việt Nam...');
       const res = await vnNewsRadarService.pollVietnamNewsCatalysts({ useAI: true });
       catalysts = res.activeCatalysts || [];
     }
     if (catalysts.length === 0) {
-      await bot.sendMessage(chatId, '📰 Hiện chưa có tin nóng nội địa nào đạt ngưỡng tác động (>= 6/10) trong 24h qua.');
+      await bot.sendMessage(chatId, '📰 Hiện chưa có tin nóng Thế Giới / Việt Nam nào đạt ngưỡng tác động (>= 6/10) trong 24h qua.');
       return;
     }
-    const lines = [`📰 <b>TIN NÓNG NỘI ĐỊA TÁC ĐỘNG TTCK (24H QUA)</b>`, ''];
-    for (const c of catalysts.slice(0, 8)) {
+    const nowMs = Date.now();
+    const esc = (s = '') => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const fmtAge = (c) => {
+      const t = Number.isFinite(c.publishedMs) ? c.publishedMs : (c.publishedAt ? Date.parse(c.publishedAt) : NaN);
+      if (!Number.isFinite(t)) return 'không rõ giờ';
+      const mins = Math.max(0, Math.round((nowMs - t) / 60000));
+      if (mins < 60) return `${mins}p trước`;
+      const hrs = Math.floor(mins / 60);
+      const rem = mins % 60;
+      return rem > 0 ? `${hrs}h${rem}p trước` : `${hrs}h trước`;
+    };
+
+    const lines = [`📰 <b>TIN NÓNG THẾ GIỚI &amp; VN TÁC ĐỘNG TTCK (MỚI NHẤT 24H)</b>`, ''];
+    for (const c of catalysts.slice(0, 10)) {
       const icon = c.sentiment === 'BULLISH' ? '🟢' : c.sentiment === 'BEARISH' ? '🔴' : '🟡';
+      const regionIcon = c.region === 'GLOBAL' ? '🌍' : '🇻🇳';
       const target = (c.affectedSymbols || []).length > 0
-        ? `Mã: ${c.affectedSymbols.slice(0, 5).join(', ')}`
+        ? `Mã: ${esc(c.affectedSymbols.slice(0, 5).join(', '))}`
         : (c.affectedSectors || []).length > 0
-          ? `Ngành: ${c.affectedSectors.join(', ')}`
+          ? `Ngành: ${esc(c.affectedSectors.slice(0, 3).join(', '))}`
           : 'Toàn sàn';
+      const linkPart = c.link && /^https?:\/\//i.test(c.link) ? ` | <a href="${esc(c.link)}">Nguồn</a>` : '';
       lines.push(
-        `${icon} <b>[${c.impactScope} ${c.impactStrength}/10]</b> ${c.title}\n` +
-        `  ↳ ${target}${c.sellTheNewsRisk ? ' | ⚠️ Rủi ro bán theo tin' : ''}`
+        `${icon}${regionIcon} <b>[${esc(c.impactScope)} ${c.impactStrength}/10]</b> ${esc(c.titleVi || c.title)}\n` +
+        `  ↳ ${esc(c.oneLineTakeaway || target)}\n` +
+        `  ↳ ${target} | 🕐 ${fmtAge(c)} (<code>${esc(c.source || 'RSS')}</code>)${linkPart}${c.sellTheNewsRisk ? ' | ⚠️ Bán theo tin' : ''}`
       );
     }
     await sendSafeTelegramMessage(chatId, lines.join('\n'));

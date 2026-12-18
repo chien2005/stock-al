@@ -25,6 +25,14 @@ services:
         value: "5 8 * * 1-5"
       - key: GEMINI_MORNING_PLAN_MODEL
         value: "gemini-2.5-pro"
+      - key: NEWS_POLL_INTERVAL_SECONDS
+        value: "90"
+      - key: NEWS_MAX_PUSH_AGE_GLOBAL_MIN
+        value: "45"
+      - key: NEWS_MAX_PUSH_AGE_VN_MIN
+        value: "75"
+      - key: NEWS_ALERT_MIN_STRENGTH
+        value: "8"
       - key: CRON_TOP_BOUGHT_SCHEDULE
         value: "30 21 * * 1-5"
       - key: CRON_WEEKLY_SCHEDULE

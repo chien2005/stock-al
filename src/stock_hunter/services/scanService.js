@@ -20,7 +20,11 @@ const {
 } = require('../data/marketDataProvider');
 const { loadSmartMoneyCache, refreshSmartMoneyCache } = require('../data/smartMoneyProvider');
 const { loadEventsCache, refreshEventsCache, buildEventFlagsBySymbol } = require('../data/eventCalendarService');
-const { loadNewsCatalystCache, pollVietnamNewsCatalysts } = require('../data/vnNewsRadarService');
+const {
+  loadNewsCatalystCache,
+  pollVietnamNewsCatalysts,
+  recordPushedBreakingNews,
+} = require('../data/vnNewsRadarService');
 const { loadTodayMacroContext, getDerivativesCrossContext } = require('./contextBridge');
 const { buildActiveUniverse } = require('../engines/universe');
 const { IntradayShockDetector } = require('../engines/intradayShockDetector');
@@ -36,6 +40,7 @@ const {
   formatMainScanReport,
   formatCompactBuyAlert,
   formatShockAlert,
+  formatBreakingNewsAlert,
   formatEarlyRadarAlert,
   formatUrgentExitAlert,
 } = require('./notifierService');
@@ -47,6 +52,7 @@ let _shadowTracker = null;
 let _shockDetector = null;
 let _agentBridge = null;
 let _lastScanResult = null;
+let _newsPollInFlight = false;
 
 function getLedgerService() {
   if (!_ledgerService) _ledgerService = new LedgerService();
@@ -439,43 +445,39 @@ async function runIntradayShockCheck({ sendTelegram = true, bypassSessionGuard =
 }
 
 /**
- * V4.0: Luồng quét Tin Nóng Nội Địa & AI Catalyst Classifier (5 phút/lần)
- * Chỉ bắn Telegram khi có tin mới impactStrength >= newsAlertMinStrength (mặc định 8/10)
+ * V5.2: Luồng quét Tin Nóng Thế Giới & Nội Địa 24/24 (90s/lần)
+ * - Nguồn trực tiếp Tier-1 Quốc tế (FinancialJuice, CNBC, SeekingAlpha, MarketWatch, BBC, OilPrice, GNews 1h) + VN
+ * - Chỉ bắn Telegram khi tin ĐỦ TƯƠI (<=45p Global / <=75p VN, cold-boot <=20p/30p) + impactStrength >= 8 + KHÔNG TRÙNG SỰ KIỆN 12H!
  */
 async function runNewsCatalystPoll({ sendTelegram = true } = {}) {
-  const res = await pollVietnamNewsCatalysts({ useAI: true });
-  const minStrength = STOCK_HUNTER_CONFIG.notifications.newsAlertMinStrength || 8;
-  const newlyAdded = (res.newlyAdded || []).filter(c => c.impactStrength >= minStrength);
+  if (_newsPollInFlight) {
+    return { skipped: true, reason: 'IN_FLIGHT', breakingToPush: [], activeCatalysts: loadNewsCatalystCache().catalysts || [] };
+  }
+  _newsPollInFlight = true;
+  try {
+    const res = await pollVietnamNewsCatalysts({ useAI: true });
+    const breaking = Array.isArray(res.breakingToPush) ? res.breakingToPush : [];
 
-  if (sendTelegram && newlyAdded.length > 0) {
-    const stateStore = getStateStore();
-    const nowMs = Date.now();
-    const vn = toVnComponents(new Date());
-    const toNotify = newlyAdded.filter(c => stateStore.shouldSend(`NEWS_${c.newsId}`, 24 * 3600 * 1000, nowMs));
+    if (sendTelegram && breaking.length > 0) {
+      const stateStore = getStateStore();
+      const nowMs = Date.now();
+      const toNotify = breaking.filter(c => stateStore.shouldSend(`NEWS_${c.newsId}`, 24 * 3600 * 1000, nowMs));
 
-    if (toNotify.length > 0) {
-      const lines = [`📰 <b>[${vn.timeLabel} | TIN NÓNG TÁC ĐỘNG TTCK]</b>`, ''];
-      for (const c of toNotify.slice(0, 3)) {
-        const icon = c.sentiment === 'BULLISH' ? '🟢' : c.sentiment === 'BEARISH' ? '🔴' : '🟡';
-        const targetStr = (c.affectedSymbols || []).length > 0
-          ? `Mã: <b>${c.affectedSymbols.slice(0, 6).join(', ')}</b>`
-          : (c.affectedSectors || []).length > 0
-            ? `Ngành: <b>${c.affectedSectors.join(', ')}</b>`
-            : 'Toàn thị trường';
-        lines.push(
-          `${icon} <b>[${c.impactScope} ${c.impactStrength}/10 | ${c.sentiment}]</b> ${c.title}\n` +
-          `  ↳ ${c.oneLineTakeaway || ''}\n` +
-          `  ↳ ${targetStr}${c.sellTheNewsRisk ? ' | ⚠️ <i>Lưu ý rủi ro bán theo tin (Sell-the-news)</i>' : ''}`
-        );
-      }
-      await sendTelegramMessage(lines.join('\n'));
-      for (const c of toNotify) {
-        stateStore.markSent(`NEWS_${c.newsId}`, nowMs);
+      if (toNotify.length > 0) {
+        const msg = formatBreakingNewsAlert(toNotify.slice(0, 3), new Date(nowMs));
+        await sendTelegramMessage(msg);
+        recordPushedBreakingNews(toNotify.slice(0, 3), nowMs);
+        for (const c of toNotify) {
+          stateStore.markSent(`NEWS_${c.newsId}`, nowMs);
+        }
+        console.log(`🚨 [NewsRadar 24/7] Đã bắn ${Math.min(3, toNotify.length)} tin nóng tới group Cơ sở: ${toNotify.slice(0, 3).map(x => `[${x.region}/${x.ageMinutes}m] ${x.titleVi || x.title}`).join(' | ')}`);
       }
     }
-  }
 
-  return res;
+    return res;
+  } finally {
+    _newsPollInFlight = false;
+  }
 }
 
 module.exports = {

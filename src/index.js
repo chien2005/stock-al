@@ -27,6 +27,7 @@ const {
   refreshPreMarketCache,
   STOCK_HUNTER_CONFIG,
   SEED_INSTRUMENTS,
+  vnNewsRadarService,
 } = require('./stock_hunter');
 const {
   runAIDerivativesJob,
@@ -53,6 +54,7 @@ const DEDUP_WINDOW = 2 * 60 * 1000;
 const jobLastSuccess = {};
 const jobLastError = {};
 let guardianTimer = null;
+let newsRadarTimer = null;
 
 function isDuplicate(jobName) {
   const now = Date.now();
@@ -106,7 +108,7 @@ async function main() {
   ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.1 & VN30F      ║
   ╠═══════════════════════════════════════════════════════════╣
   ║   🧠 Cơ sở AI Agent: DNA | Multi-Day Memory | T+5 Learn   ║
-  ║   📊 Realtime: 3m Shock | 5m News | 15m Scan | 45s Guard  ║
+  ║   📊 Realtime: 3m Shock | 90s News 24/7 | 15m | 45s Guard║
   ║   📋 Báo cáo: 09:30 | 11:30 | 13:30 | 14:00 | 14:20 | 14:50║
   ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║
@@ -125,6 +127,7 @@ async function main() {
         `🕐 ${startupTime}\n` +
         `📊 Universe: ${SEED_INSTRUMENTS.length} mã | Chế độ: <b>${STOCK_HUNTER_CONFIG.mode.toUpperCase()}</b>\n` +
         `⏰ Báo cáo chính: ${STOCK_HUNTER_CONFIG.market.reports.join(' | ')}\n` +
+        `📰 Tin nóng Thế Giới & VN 24/24: mỗi ${STOCK_HUNTER_CONFIG.proactive.newsPollSeconds || 90}s (chỉ bắn tin tươi ≤45p)\n` +
         `🛡️ Fast Position Guardian: mỗi 45s trong phiên`
       );
       if (
@@ -210,7 +213,7 @@ async function main() {
     }, { scheduled: true, timezone: config.timezone });
   }
 
-  // ─── 2B. V4.0 INTRADAY SHOCK DETECTOR (3p/lần) & NEWS RADAR (5p/lần) ──
+  // ─── 2B. V5.2 INTRADAY SHOCK (3p) & 24/7 GLOBAL+VN BREAKING NEWS RADAR (90s) ──
   cron.schedule('*/3 9-14 * * 1-5', async () => {
     if (!isCurrentInstanceActive() || !isWeekday()) return;
     try {
@@ -221,15 +224,21 @@ async function main() {
     }
   }, { scheduled: true, timezone: config.timezone });
 
-  cron.schedule('*/5 7-15,19-21 * * 1-5', async () => {
-    if (!isCurrentInstanceActive() || !isWeekday()) return;
+  // Quét Tin Nóng Thế Giới (FinancialJuice, CNBC, SeekingAlpha, MarketWatch, BBC, OilPrice, GNews 1h) + VN 24/24 kể cả đêm & T7-CN!
+  const newsPollSeconds = Math.max(30, STOCK_HUNTER_CONFIG.proactive.newsPollSeconds || 90);
+  const runBreakingNews247 = async () => {
+    if (!isCurrentInstanceActive()) return;
     try {
       await runNewsCatalystPoll({ sendTelegram: true });
-      jobLastSuccess['shNews5m'] = Date.now();
+      jobLastSuccess['shNews247'] = Date.now();
     } catch (err) {
-      jobLastError['shNews5m'] = { time: Date.now(), message: err.message };
+      jobLastError['shNews247'] = { time: Date.now(), message: err.message };
+      console.error('⚠️ [NewsRadar 24/7]:', err.message);
     }
-  }, { scheduled: true, timezone: config.timezone });
+  };
+  setTimeout(runBreakingNews247, 12 * 1000);
+  newsRadarTimer = setInterval(runBreakingNews247, newsPollSeconds * 1000);
+  console.log(`📰 [NewsRadar 24/7] Active 24/24 (T2–CN): mỗi ${newsPollSeconds}s | Global ≤${STOCK_HUNTER_CONFIG.notifications.newsMaxPushAgeGlobalMinutes}p, VN ≤${STOCK_HUNTER_CONFIG.notifications.newsMaxPushAgeVnMinutes}p`);
 
   // ─── 3. FAST POSITION GUARDIAN (45s/lần trong phiên) ────────
   guardianTimer = setInterval(async () => {
@@ -424,6 +433,7 @@ async function main() {
         aiTradingNotifyFillCloseOnly: config.aiTradingNotifyFillCloseOnly,
         disablePsGroupNotifications: config.telegram.disablePsGroupNotifications,
         entradeDemo,
+        breakingNews247: vnNewsRadarService.getNewsRadarStats(),
         v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),
         uptimeSeconds: uptime,
@@ -479,6 +489,7 @@ process.on('uncaughtException', (err) => {
 
 function shutdown() {
   if (guardianTimer) clearInterval(guardianTimer);
+  if (newsRadarTimer) clearInterval(newsRadarTimer);
   stopBotHandler();
   stopVolumeScalper();
   stopDerivativeAlerts();

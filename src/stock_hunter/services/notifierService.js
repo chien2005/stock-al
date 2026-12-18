@@ -616,12 +616,75 @@ function formatLearningDashboard(summary) {
   return lines.join('\n');
 }
 
+function formatBreakingNewsAlert(items = [], asOf = new Date()) {
+  const vn = toVnComponents(asOf);
+  const list = Array.isArray(items) ? items.slice(0, 3) : [];
+  const hasGlobal = list.some(c => c.region === 'GLOBAL');
+  const hasVn = list.some(c => c.region !== 'GLOBAL');
+  const scopeTitle = hasGlobal && hasVn
+    ? '🌍🇻🇳 TIN NÓNG THẾ GIỚI & VN (24/7)'
+    : hasGlobal
+      ? '🌍 TIN NÓNG THẾ GIỚI (REALTIME 24/7)'
+      : '🇻🇳 TIN NÓNG TÁC ĐỘNG TTCK VN';
+
+  const topAge = list.length > 0 && Number.isFinite(list[0].ageMinutes)
+    ? ` — ${list[0].ageMinutes <= 1 ? 'VỪA ĐĂNG' : `${list[0].ageMinutes}p trước`}`
+    : '';
+  const leadIcon = list.some(c => c.sentiment === 'BEARISH' && c.impactStrength >= 9)
+    ? '🚨'
+    : '⚡';
+
+  const lines = [`${leadIcon} <b>[${vn.timeLabel} | ${scopeTitle}${topAge}]</b>`, ''];
+
+  for (const c of list) {
+    const icon = c.sentiment === 'BULLISH' ? '🟢' : c.sentiment === 'BEARISH' ? '🔴' : '🟡';
+    const regionTag = c.region === 'GLOBAL' ? '🌍' : '🇻🇳';
+    const displayTitle = escHtml(c.titleVi || c.title || '');
+    const origTitle = c.title && c.titleVi && c.title.trim() !== c.titleVi.trim()
+      ? `\n  ↳ <i>Gốc: ${escHtml(c.title.slice(0, 140))}</i>`
+      : '';
+    const takeaway = c.oneLineTakeaway
+      ? `\n  ↳ <b>Tác động VN:</b> ${escHtml(c.oneLineTakeaway)}`
+      : '';
+    const targetParts = [];
+    if ((c.affectedSectors || []).length > 0) targetParts.push(`Ngành: <b>${escHtml(c.affectedSectors.slice(0, 3).join(', '))}</b>`);
+    if ((c.affectedSymbols || []).length > 0) targetParts.push(`Mã: <b>${escHtml(c.affectedSymbols.slice(0, 6).join(', '))}</b>`);
+    const targetStr = targetParts.length > 0 ? targetParts.join(' | ') : 'Toàn thị trường';
+
+    let pubMeta = '';
+    const pubMs = Number.isFinite(c.publishedMs) ? c.publishedMs : (c.publishedAt ? Date.parse(c.publishedAt) : NaN);
+    if (Number.isFinite(pubMs)) {
+      const pubVn = toVnComponents(new Date(pubMs));
+      const ageMin = Number.isFinite(c.ageMinutes) ? c.ageMinutes : Math.max(0, Math.round((asOf.getTime() - pubMs) / 60000));
+      const ageLabel = ageMin <= 1 ? 'vừa xong' : `${ageMin}p trước`;
+      pubMeta = `🕐 Đăng ${pubVn.timeLabel} (${ageLabel})`;
+    }
+    const sourceLabel = escHtml(c.source || 'RSS');
+    const safeLink = c.link && /^https?:\/\//i.test(c.link)
+      ? ` | <a href="${escHtml(c.link)}">Xem nguồn</a>`
+      : '';
+    const stnWarn = c.sellTheNewsRisk ? ' | ⚠️ <i>Chú ý bán theo tin</i>' : '';
+
+    lines.push(
+      `${icon}${regionTag} <b>[${escHtml(c.impactScope || 'MACRO')} ${c.impactStrength}/10 | ${escHtml(c.sentiment || 'NEUTRAL')}]</b> ${displayTitle}` +
+      `${origTitle}` +
+      `${takeaway}\n` +
+      `  ↳ ${targetStr}${stnWarn}\n` +
+      `  ↳ ${pubMeta ? `${pubMeta} | ` : ''}Nguồn: <code>${sourceLabel}</code>${safeLink}`
+    );
+    lines.push('');
+  }
+
+  return lines.join('\n').trim();
+}
+
 module.exports = {
   formatMainScanReport,
   formatTop10TPlusReport,
   formatTop10TPlusLine,
   formatCompactBuyAlert,
   formatShockAlert,
+  formatBreakingNewsAlert,
   formatEarlyRadarAlert,
   formatUrgentExitAlert,
   formatStockDossier,
