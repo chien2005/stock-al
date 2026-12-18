@@ -104,7 +104,36 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V14_BEHAVIOR_RADAR_ENABLED: parseBoolFlag(env?.V14_BEHAVIOR_RADAR_ENABLED, false),
     V14_ADAPTIVE_ENTRY_ENABLED: parseBoolFlag(env?.V14_ADAPTIVE_ENTRY_ENABLED, false),
     V14_EXECUTION_ENABLED: parseBoolFlag(env?.V14_EXECUTION_ENABLED, false),
+    V14_SCALE_IN_ENABLED: parseBoolFlag(env?.V14_SCALE_IN_ENABLED, false),
   };
+}
+
+function getV14ExecutionMode(env = process.env) {
+  const raw = cleanEnvString(env?.V14_EXECUTION_MODE).toUpperCase();
+  if (raw === 'PRIMARY') return 'PRIMARY';
+  return 'VETO_GATE';
+}
+
+/**
+ * Resolves the currently verified active HNX futures contract symbol (e.g. 41I1GC000).
+ * Never returns chart aliases like VN30F1M. Returns null if unresolved.
+ */
+function getActiveContractSymbol(env = process.env) {
+  const envSym = cleanEnvString(env?.ENTRADE_ACTIVE_CONTRACT).toUpperCase();
+  if (isBrokerVerifiedContractSymbol(envSym)) {
+    return envSym;
+  }
+  try {
+    const { getResolvedContracts } = require('../derivatives/data/contractResolver');
+    const resolved = getResolvedContracts?.();
+    const f1Sym = resolved?.f1m?.symbol;
+    if (isBrokerVerifiedContractSymbol(f1Sym)) {
+      return f1Sym.trim().toUpperCase();
+    }
+  } catch (_) {
+    // Contract resolver optional in isolated config contexts
+  }
+  return null;
 }
 
 function isFlagEnabled(flagName, env = process.env, explicitMode = null) {
@@ -135,29 +164,40 @@ const riskRules = {
   taxFeePerContract: 0.6,       // Thuế phí 2 chiều ước tính ~0.6đ/HĐ
   expectedAdverseSlippagePts: 0.3,
 
-  // V11 P0 Risk Caps (5 HĐ mặc định, không giới hạn cứng số lệnh/ngày theo kỷ luật thực chiến)
+  // V14.1 / V15 (FR-04): Daily Circuit Breaker mặc định ON để bảo toàn NAV
   defaultContracts: parseOptionalInt(process.env.V11_DEFAULT_CONTRACTS) || 5,
   maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 5,
   maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.02,
   maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 5000000,
-  maxDailyLossPct: cleanEnvString(process.env.V11_MAX_DAILY_LOSS_PCT)
-    ? Number(process.env.V11_MAX_DAILY_LOSS_PCT)
-    : null,
-  maxDailyLossVnd: parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND),
-  maxConsecutiveLosses: parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES),
+  maxDailyLossPct: (() => {
+    const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_PCT).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return raw ? Number(raw) : 0.02;
+  })(),
+  maxDailyLossVnd: (() => {
+    const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_VND).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND) ?? 5000000;
+  })(),
+  maxConsecutiveLosses: (() => {
+    const raw = cleanEnvString(process.env.V11_MAX_CONSECUTIVE_LOSSES).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES) ?? 2;
+  })(),
   minReentryCooldownMs: parseOptionalInt(process.env.V11_MIN_REENTRY_COOLDOWN_MS) ?? (3 * 60 * 1000),
   maxOrdersPerMinute: parseOptionalInt(process.env.V11_MAX_ORDERS_PER_MINUTE) || 6,
 
-  // 3-Tier Take Profit & Profit Lock / Trailing steps (5 HĐ: 60% TP1 -> BE, 20% TP2 -> BE+4đ, 20% TP3/Reversal)
-  tp1Points: 3.0,
-  tp1ScaleOutRatio: 0.6,
-  tp1LockOffset: 0.0,           // Dời SL về giá vốn sau TP1
-  tp2Points: 6.5,
+  // V14.1 / V15 (FR-04): TP1 thích ứng (>= +4.5đ, chốt 40%, dời SL lên entry - 0.3R thay vì kéo sát BE 0.0đ quá sớm)
+  tp1Points: cleanEnvString(process.env.V11_TP1_POINTS) ? Number(process.env.V11_TP1_POINTS) : 4.5,
+  tp1ScaleOutRatio: cleanEnvString(process.env.V11_TP1_SCALE_OUT_RATIO) ? Number(process.env.V11_TP1_SCALE_OUT_RATIO) : 0.4,
+  tp1LockOffset: cleanEnvString(process.env.V11_TP1_LOCK_OFFSET) ? Number(process.env.V11_TP1_LOCK_OFFSET) : null,
+  tp1LockRiskFraction: 0.3,     // Khi tp1LockOffset=null -> dời SL lên entry - 0.3R (LONG) / entry + 0.3R (SHORT)
+  tp2Points: cleanEnvString(process.env.V11_TP2_POINTS) ? Number(process.env.V11_TP2_POINTS) : 6.5,
   tp2ScaleOutRatio: 0.2,
-  tp2LockOffset: 4.0,           // Dời SL về giá vốn + 4.0đ sau TP2 (gần sát TP1)
+  tp2LockOffset: 4.0,           // Dời SL về giá vốn + 4.0đ sau TP2
 
-  // Bảo vệ rủi ro 50% SL: Giá đi ngược 50% khoảng cách SL gốc -> tự động hạ 60% vị thế đang có (VD: 5 HĐ -> hạ 3 HĐ, giữ 2 HĐ tới SL gốc)
-  halfSlCutEnabled: parseBoolFlag(process.env.V11_HALF_SL_CUT_ENABLED, true),
+  // V14.1 / V15 (FR-04): Tắt mặc định halfSlCutEnabled (không cắt non 60% ở -2đ/-2.5đ)
+  halfSlCutEnabled: parseBoolFlag(process.env.V11_HALF_SL_CUT_ENABLED, false),
   halfSlThresholdRatio: 0.5,
   halfSlCutRatio: 0.6,
 
@@ -168,15 +208,15 @@ const riskRules = {
   overnightHoldMaxPullbackPts: 2.5,
   overnightHoldMaxContracts: 2,
 
-  // DEMO-ONLY Data Enrichment: Đảm bảo mỗi phiên DEMO đi ít nhất 1 lệnh (nếu tới 13:45 vẫn 0 lệnh) để có data thống kê/backtest liên tục
-  demoMinDailyTradesEnabled: parseBoolFlag(process.env.V11_DEMO_MIN_DAILY_TRADES_ENABLED, true),
+  // V14.1 / V15 (FR-04): Tắt mặc định demoMinDailyTradesEnabled (chấm dứt ép mở lệnh 13:45-14:15)
+  demoMinDailyTradesEnabled: parseBoolFlag(process.env.V11_DEMO_MIN_DAILY_TRADES_ENABLED, false),
   demoMinDailyTradeWindowStart: cleanEnvString(process.env.V11_DEMO_MIN_TRADE_START) || '13:45',
   demoMinDailyTradeWindowEnd: cleanEnvString(process.env.V11_DEMO_MIN_TRADE_END) || '14:15',
   demoMinDailyTradeContracts: parseOptionalInt(process.env.V11_DEMO_MIN_TRADE_CONTRACTS) || 5,
   demoMinDailyTradeSlPts: 4.5,
 
-  lockTriggerPoint: 3.0,
-  lockGuaranteedProfit: 0.0,
+  lockTriggerPoint: 4.5,
+  lockGuaranteedProfit: null,
   step1_profit: 6.5,
   step1_lock: 4.0,
   step2_profit: 9.5,
@@ -260,6 +300,8 @@ const entradeConfig = {
 
   validateExecutionMode,
   getExecutionMode,
+  getV14ExecutionMode,
+  getActiveContractSymbol,
   resolveFeatureFlags,
   isFlagEnabled,
   isBrokerVerifiedContractSymbol,

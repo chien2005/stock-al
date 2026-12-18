@@ -106,6 +106,9 @@ const config = {
   // Cron: Báo cáo TTCK quốc tế + giá vàng (đọc trực tiếp từ userConfig.js)
   cronGlobalSchedule: userConfig.cronGlobalSchedule,
 
+  // Cron: VN30F Morning Analyst V2.0 (08:05 sáng T2-T6, Gemini mới nhất + Tin thế giới + GAP ATO/ATC)
+  cronMorningPlanSchedule: process.env.CRON_MORNING_PLAN_SCHEDULE || '5 8 * * 1-5',
+
   // Cron: Phân tích đầu tuần (đọc trực tiếp từ userConfig.js)
   cronWeeklySchedule: userConfig.cronWeeklySchedule,
 

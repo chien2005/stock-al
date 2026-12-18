@@ -11,6 +11,7 @@
     "test:all": "node scripts/test_stock_hunter.js && node scripts/verify_production.js && npm run test:v10",
     "backtest": "node scripts/backtest_vn30f.js",
     "backtest:v14": "node scripts/backtest_v14.js",
+    "backtest:v14:real": "node scripts/backtest_v14_real.js",
     "backtest:stock": "node scripts/backtest_stock_hunter.js",
     "seed:stock-agent": "node scripts/backtest_stock_hunter.js --seed",
     "test:stock": "node scripts/test_stock_hunter.js",

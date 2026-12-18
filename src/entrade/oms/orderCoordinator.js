@@ -498,14 +498,16 @@ class OrderCoordinator {
 
       // Re-anchor TP1/TP2 to ACTUAL confirmed fillPrice so ProfitLockGuard and Telegram stay 100% aligned after slippage
       const isLongEntry = side === 'LONG';
-      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
-      const fillAlignedTp1 = roundToTick(isLongEntry ? fillPrice + tp1Pts : fillPrice - tp1Pts, entradeConfig.riskRules.tickSize || 0.1);
-      const fillAlignedTp2 = roundToTick(isLongEntry ? fillPrice + tp2Pts : fillPrice - tp2Pts, entradeConfig.riskRules.tickSize || 0.1);
+      const rules = this.riskGate?.rules || entradeConfig.riskRules;
+      const tp1Pts = rules.tp1Points ?? 4.5;
+      const tp2Pts = rules.tp2Points ?? 6.5;
+      const tp1PctLabel = Math.round((rules.tp1ScaleOutRatio ?? 0.4) * 100);
+      const fillAlignedTp1 = roundToTick(isLongEntry ? fillPrice + tp1Pts : fillPrice - tp1Pts, rules.tickSize || 0.1);
+      const fillAlignedTp2 = roundToTick(isLongEntry ? fillPrice + tp2Pts : fillPrice - tp2Pts, rules.tickSize || 0.1);
       const fillAlignedTp3 = Number.isFinite(intent.tp3) && (isLongEntry ? intent.tp3 > fillAlignedTp2 : intent.tp3 < fillAlignedTp2)
         ? intent.tp3
         : null;
-      const fillAlignedTpTarget = `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đảo chiều'} (20%)`;
+      const fillAlignedTpTarget = `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, ${tp1PctLabel}%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đảo chiều'} (20%)`;
 
       this.positionStore.confirmOpenPosition({
         contractId,

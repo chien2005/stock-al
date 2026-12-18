@@ -46,6 +46,31 @@ class ProfitLockGuard {
     return Math.min(confirmedQty - 1, Math.max(1, rawQty));
   }
 
+  _resolveTp1LockPrice(positionView, entryPrice, currentStop) {
+    const isLong = positionView.side === 'LONG';
+    const explicitOffset = Number.isFinite(this.rules.tp1LockOffset)
+      ? this.rules.tp1LockOffset
+      : (Number.isFinite(this.rules.lockGuaranteedProfit) ? this.rules.lockGuaranteedProfit : null);
+
+    if (explicitOffset !== null) {
+      return {
+        lockPrice: Number((isLong ? entryPrice + explicitOffset : entryPrice - explicitOffset).toFixed(1)),
+        offsetPts: explicitOffset,
+      };
+    }
+
+    // FR-04: Move SL to entry - 0.3R (LONG) / entry + 0.3R (SHORT) instead of tight BE 0.0đ
+    const initialStop = Number(positionView.initialHardStop ?? positionView.initialSL ?? currentStop);
+    const initialRisk = Number.isFinite(initialStop) ? Math.abs(entryPrice - initialStop) : 4.0;
+    const riskFraction = Number.isFinite(this.rules.tp1LockRiskFraction) ? this.rules.tp1LockRiskFraction : 0.3;
+    const bufferR = Number((Math.max(0.5, initialRisk) * riskFraction).toFixed(1));
+    const lockPrice = Number((isLong ? entryPrice - bufferR : entryPrice + bufferR).toFixed(1));
+    return {
+      lockPrice,
+      offsetPts: -bufferR,
+    };
+  }
+
   _computeCandidateLock(currentPrice, positionView) {
     const isLong = positionView.side === 'LONG';
     const entryPrice = Number(positionView.avgEntryPrice ?? positionView.entryPrice);
@@ -53,8 +78,7 @@ class ProfitLockGuard {
     const rawPoints = isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice);
     const peakProfit = Math.max(Number(positionView.mfe ?? positionView.maxProfitReached ?? 0), rawPoints);
     const trailingStart = this.rules.trailingTriggerPoint || 13.0;
-    const tp1Trigger = this.rules.tp1Points ?? this.rules.lockTriggerPoint ?? 3.0;
-    const tp1Lock = this.rules.tp1LockOffset ?? this.rules.lockGuaranteedProfit ?? 0.0;
+    const tp1Trigger = this.rules.tp1Points ?? this.rules.lockTriggerPoint ?? 4.5;
     const tp2Trigger = this.rules.tp2Points ?? this.rules.step1_profit ?? 6.5;
     const tp2Lock = this.rules.tp2LockOffset ?? this.rules.step1_lock ?? 4.0;
 
@@ -62,14 +86,14 @@ class ProfitLockGuard {
     let lockReason = '';
 
     if (peakProfit >= tp1Trigger && peakProfit < tp2Trigger) {
-      const lockPrice = Number((isLong
-        ? entryPrice + tp1Lock
-        : entryPrice - tp1Lock).toFixed(1));
+      const { lockPrice, offsetPts } = this._resolveTp1LockPrice(positionView, entryPrice, currentStop);
       if (isLong ? lockPrice > candidateSL : lockPrice < candidateSL) {
         candidateSL = lockPrice;
-        lockReason = tp1Lock === 0
+        lockReason = offsetPts === 0
           ? `Lãi +${peakProfit.toFixed(1)}đ (TP1) -> Dời SL về giá vốn ${lockPrice.toFixed(1)}`
-          : `Lãi +${peakProfit.toFixed(1)}đ -> Dời SL khóa +${tp1Lock}đ`;
+          : (offsetPts < 0
+            ? `Lãi +${peakProfit.toFixed(1)}đ (TP1) -> Dời SL giảm rủi ro về ${lockPrice.toFixed(1)} (${offsetPts.toFixed(1)}đ / -0.3R)`
+            : `Lãi +${peakProfit.toFixed(1)}đ -> Dời SL khóa +${offsetPts}đ`);
       }
     } else if (peakProfit >= tp2Trigger && peakProfit < this.rules.step2_profit) {
       const lockPrice = Number((isLong
@@ -133,17 +157,16 @@ class ProfitLockGuard {
     const entryPrice = Number(pos.avgEntryPrice ?? pos.entryPrice);
     const hardStop = Number(pos.hardStop ?? pos.currentSL);
     const rawPoints = Number((isLong ? (currentPrice - entryPrice) : (entryPrice - currentPrice)).toFixed(4));
-    const tp1Pts = this.rules.tp1Points ?? 3.0;
-    const tp1Lock = this.rules.tp1LockOffset ?? 0.0;
+    const tp1Pts = this.rules.tp1Points ?? 4.5;
     const tp2Pts = this.rules.tp2Points ?? 6.5;
     const tp2Lock = this.rules.tp2LockOffset ?? 4.0;
     const zoneTol = Number.isFinite(this.rules.milestoneTolerancePts) ? Math.max(0, this.rules.milestoneTolerancePts) : 0.2;
 
-    // 0. Quản trị rủi ro 50% SL: Giá đi ngược quanh vùng 50% khoảng cách SL gốc (cho phép sai số ±0.2đ, chưa chạm hardStop) -> hạ 60% vị thế đang có (VD: 5 HĐ -> hạ 3 HĐ, giữ 2 HĐ)
+    // 0. Quản trị rủi ro 50% SL (mặc định OFF theo FR-04; chỉ chạy khi halfSlCutEnabled === true)
     const confirmedQty = Number(pos.confirmedQty ?? pos.quantity ?? 1);
     const isLosingStop = Number.isFinite(hardStop) && (isLong ? hardStop < entryPrice : hardStop > entryPrice);
     if (
-      this.rules.halfSlCutEnabled !== false &&
+      this.rules.halfSlCutEnabled === true &&
       !pos.halfSlCutDone &&
       !pos.tp1Hit &&
       !pos.isLocked &&
@@ -152,9 +175,10 @@ class ProfitLockGuard {
       confirmedQty >= 2
     ) {
       const slDistance = Number((isLong ? (entryPrice - hardStop) : (hardStop - entryPrice)).toFixed(4));
+      const minSlForHalfCut = Number.isFinite(this.rules.halfSlMinSlPts) ? this.rules.halfSlMinSlPts : 1.5;
       const adversePts = Number((-rawPoints).toFixed(4));
       const halfThreshold = Number(Math.max(1.0, (slDistance * (this.rules.halfSlThresholdRatio ?? 0.5)) - zoneTol).toFixed(4));
-      if (slDistance >= 1.5 && adversePts >= halfThreshold && adversePts < slDistance) {
+      if (slDistance >= minSlForHalfCut && adversePts >= halfThreshold && adversePts < slDistance) {
         const cutQty = this.computeScaleOutQty(pos, 'HALF_SL');
         if (cutQty > 0) {
           return {
@@ -174,10 +198,12 @@ class ProfitLockGuard {
       }
     }
 
-    // 1. TP1 (+3.0đ, vùng kích hoạt >= +2.8đ theo sai số ±0.2đ): Chốt 60% (3/5 HĐ) và dời SL về giá vốn
+    // 1. TP1 (mặc định +4.5đ, chốt 40% & dời SL lên entry - 0.3R; hoặc theo custom rules)
     if (!pos.tp1Hit && rawPoints >= (tp1Pts - zoneTol)) {
       const tp1Qty = this.computeScaleOutQty(pos, 'TP1');
-      const beStop = Number((isLong ? entryPrice + tp1Lock : entryPrice - tp1Lock).toFixed(1));
+      const { lockPrice: tp1StopPrice, offsetPts } = this._resolveTp1LockPrice(pos, entryPrice, hardStop);
+      const safeTp1Stop = (isLong ? tp1StopPrice > hardStop : tp1StopPrice < hardStop) ? tp1StopPrice : hardStop;
+      const pctLabel = Math.round((this.rules.tp1ScaleOutRatio ?? 0.4) * 100);
       if (tp1Qty > 0) {
         return {
           positionId: pos.positionId || pos.id,
@@ -187,12 +213,14 @@ class ProfitLockGuard {
           priority: EXIT_PRIORITY.P3_PROFIT_MGMT,
           action: 'REDUCE',
           closeQty: tp1Qty,
-          newHardStop: beStop,
-          newSoftStop: beStop,
+          newHardStop: safeTp1Stop,
+          newSoftStop: safeTp1Stop,
           tpMilestone: 'TP1',
           triggerPrice: currentPrice,
           reasonCode: 'TP1_PARTIAL_TAKE_PROFIT',
-          reasonText: `Đạt TP1 (+${rawPoints.toFixed(1)}đ >= +${tp1Pts}đ) -> Chốt 60% (${tp1Qty} HĐ) & dời SL về giá vốn ${beStop.toFixed(1)}`,
+          reasonText: offsetPts === 0
+            ? `Đạt TP1 (+${rawPoints.toFixed(1)}đ >= +${tp1Pts}đ) -> Chốt ${pctLabel}% (${tp1Qty} HĐ) & dời SL về giá vốn ${safeTp1Stop.toFixed(1)}`
+            : `Đạt TP1 (+${rawPoints.toFixed(1)}đ >= +${tp1Pts}đ) -> Chốt ${pctLabel}% (${tp1Qty} HĐ) & dời SL về ${safeTp1Stop.toFixed(1)}`,
         };
       }
       // 1 HĐ duy nhất: không chia lẻ, dời SL theo mức tối ưu (tối thiểu giá vốn; nếu nhảy thẳng xa hơn thì lấy lock cao hơn)

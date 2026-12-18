@@ -115,6 +115,9 @@ function startBotHandler() {
     bot.onText(/^\/(f1ssi|psflow|ke|f1ke)\b/i, handleF1SsiVpsCommand);
     bot.onText(/^\/(psnoti|radar)\b/i, handlePsNotiCommand);
     bot.onText(/^\/(demo|psdemo|entrade)(?:\s+(sync|reconcile))?\b/i, handleEntradeDemoCommand);
+    bot.onText(/^\/v14status\b/i, handleV14StatusCommand);
+    bot.onText(/^\/v14report\b/i, handleV14ReportCommand);
+    bot.onText(/^\/(morningplan|planf1|analystv2)\b/i, handleMorningPlanV2Command);
 
     bot.on('polling_error', (error) => {
       if (error.code !== 'ETELEGRAM') {
@@ -156,6 +159,8 @@ async function handleHelpCommand(msg) {
     `<code>/danhmuc</code> | <code>/thongke</code> | <code>/resetkill</code>\n\n` +
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
     `<code>/demo</code> (hoặc <code>/demo sync</code>) - Kiểm tra &amp; đối soát nhanh Entrade Demo OMS\n` +
+    `<code>/v14status</code> | <code>/v14report</code> - Bảng điều hành V14/V15 (Regime, FSM, watchedSetup, Good Skip, Noise SL)\n` +
+    `<code>/morningplan</code> (hoặc <code>/planf1</code>) - Chạy ngay Trading Analyst V2.0 (15 phần + Tin Mỹ/Thế giới + GAP ATO/ATC)\n` +
     `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) &amp; đang kê (VPS) + Δ\n` +
     `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
     `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
@@ -1044,4 +1049,126 @@ async function handleEntradeDemoCommand(msg, match) {
   }
 }
 
-module.exports = { startBotHandler, stopBotHandler };
+function formatV14StatusMessage(summary, state) {
+  const last = summary?.lastDecision || null;
+  const dec = last?.decision || null;
+  const reg = last?.regimeInfo || null;
+  const sdm = last?.supplyDemandMomentum || null;
+  const ws = summary?.watchedSetup || dec?.watchedSetup || null;
+  const bridge = summary?.executionBridge || {};
+  const quote = state?.lastQuote || null;
+  const vpsAgeSec = quote?.receivedTs ? Math.round((Date.now() - quote.receivedTs) / 1000) : null;
+  const vpsFresh = vpsAgeSec !== null && vpsAgeSec <= 15 && Boolean(quote?.orderbook);
+  const ssiFresh = Boolean(last?.behaviorRadar?.aggressorUsed);
+
+  const lines = [
+    `🛰️ <b>V14 / V15 EXECUTIVE STATUS</b>`,
+    `• <b>Chế độ:</b> <code>${summary?.mode || (summary?.enabled ? 'SHADOW' : 'OFF')}</code> | ExecutionBridge: <code>${bridge.enabled ? bridge.mode : 'OFF (Shadow Only)'}</code>`,
+    `• <b>Hợp đồng:</b> <code>${last?.contract || quote?.contractId || 'Chưa đồng bộ'}</code> | Giá: <b>${last?.price ?? quote?.price ?? 'N/A'}</b>`,
+    `• <b>Regime:</b> <code>${reg?.regime || 'CHƯA CÓ DỮ LIỆU'}</code> (Conf: ${reg?.confidence ?? 0} | Vol/Base: ${reg?.vol_vs_baseline ?? 'N/A'}x)` +
+      (reg?.macro_box ? ` | MacroBox: <code>${reg.macro_box.low}-${reg.macro_box.high} (${reg.macro_box.width_pts}đ)</code>` : ''),
+    `• <b>Trạng thái FSM:</b> <code>${summary?.currentState || dec?.state || 'FLAT'}</code> | Action: <code>${dec?.action || 'N/A'}</code>`,
+  ];
+
+  if (sdm) {
+    lines.push(
+      `• <b>Cung-Cầu &amp; Động lượng:</b> <b>${sdm.dominantSide}</b> (<code>${sdm.dominanceScore >= 0 ? '+' : ''}${sdm.dominanceScore}</code>) | RSI: <b>${sdm.rsi}</b> | MACD Hist: <b>${sdm.macd?.histogram ?? 0}</b>` +
+      (sdm.divergence?.type && sdm.divergence.type !== 'NONE' ? ` | ⚡ Div: <code>${sdm.divergence.type}</code>` : '') +
+      ` | Book: <code>${sdm.orderbookSummary?.available ? sdm.orderbookSummary.imbalance : 'N/A'}</code> | Flow: <code>${sdm.aggressorSummary?.available ? sdm.aggressorSummary.imbalance : 'N/A'}</code>`
+    );
+  }
+
+  if (ws) {
+    const ttlMin = Number.isFinite(ws.expiresAtTs) ? Math.max(0, Math.round((ws.expiresAtTs - Date.now()) / 60000)) : 'N/A';
+    lines.push(
+      `• <b>Vùng chờ (watchedSetup):</b> <b>${ws.side}</b> @ <code>${ws.zonePrice}</code> | Stage: <code>${ws.stage}</code>` +
+      (ws.sweepExtremePrice ? ` | Sweep: <code>${ws.sweepExtremePrice}</code> (${ws.sweepDepthPts}đ)` : '') +
+      ` | TTL còn: ${ttlMin}p`
+    );
+  } else {
+    lines.push(`• <b>Vùng chờ (watchedSetup):</b> Trống (chưa khóa vùng quét)`);
+  }
+
+  lines.push(
+    `• <b>Dữ liệu live:</b> VPS Orderbook ${vpsFresh ? `✅ Tươi (${vpsAgeSec}s)` : '⚠️ Stale/Chưa có'} | SSI Flow ${ssiFresh ? '✅ Aggressor Live' : '⚠️ Fallback/OHLCV'}`,
+    `• <b>An toàn:</b> LiveBrokerCalls = <b>${summary?.liveBrokerCalls ?? 0}</b> | Đã chặn (Veto): <b>${bridge.vetoCount ?? 0}</b>`
+  );
+  return lines.join('\n');
+}
+
+function formatV14ReportMessage(summary) {
+  const j = summary?.journal || {};
+  const byAction = j.byAction || {};
+  const bridge = summary?.executionBridge || {};
+  const goodSkips = Number(summary?.goodSkips || 0);
+  const missed = Number(j.missedOpportunitiesCount || 0);
+  const noiseSl = Number(j.noiseStopOutsCount || 0);
+  const recordedTrades = Number(j.recordedTradesCount || 0);
+  const noiseRatio = recordedTrades > 0 ? `${((noiseSl / recordedTrades) * 100).toFixed(1)}%` : '0.0%';
+  const topReasons = (j.topReasons || []).slice(0, 4).map(r => `${r.code} (${r.count})`).join(', ') || 'Chưa có';
+
+  const lines = [
+    `📊 <b>V14 / V15 SHADOW &amp; EXECUTION REPORT</b>`,
+    `• <b>Chế độ:</b> <code>${summary?.mode || (summary?.enabled ? 'SHADOW' : 'OFF')}</code> | Execution: <code>${bridge.enabled ? bridge.mode : 'OFF'}</code>`,
+    `• <b>Tổng chu kỳ phân tích:</b> <b>${j.totalCycles || 0}</b> (ENTER: ${byAction.ENTER || 0} | WAIT: ${byAction.WAIT || 0} | NO_TRADE: ${byAction.NO_TRADE || 0})`,
+    `• <b>Số lệnh bị V14 chặn (Veto):</b> <b>${bridge.vetoCount || 0}</b> (Cho qua: ${bridge.allowedCount || 0})`,
+    `• <b>Good Skip vs Missed Opportunity:</b> <b>${goodSkips}</b> Good Skip / <b>${missed}</b> Missed`,
+    `• <b>Noise Stop-Out Ratio:</b> <b>${noiseRatio}</b> (${noiseSl} lệnh)`,
+    `• <b>PnL Shadow vs Baseline:</b> <b>${(summary?.shadowNetPts || 0) >= 0 ? '+' : ''}${summary?.shadowNetPts || 0}đ</b> vs <b>${(summary?.baselineNetPts || 0) >= 0 ? '+' : ''}${summary?.baselineNetPts || 0}đ</b>`,
+    `• <b>Top lý do:</b> <code>${topReasons}</code>`,
+    `• <i>Dùng <code>/v14status</code> để xem trạng thái FSM realtime</i>`,
+  ];
+  return lines.join('\n');
+}
+
+async function handleV14StatusCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const volumeScalper = require('./derivatives/volumeScalper');
+    const summary = volumeScalper.getV14ShadowSummary();
+    const state = volumeScalper.getState();
+    await bot.sendMessage(chatId, formatV14StatusMessage(summary, state), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc /v14status: ${e.message}`);
+  }
+}
+
+async function handleV14ReportCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const volumeScalper = require('./derivatives/volumeScalper');
+    const summary = volumeScalper.getV14ShadowSummary();
+    await bot.sendMessage(chatId, formatV14ReportMessage(summary), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc /v14report: ${e.message}`);
+  }
+}
+
+async function handleMorningPlanV2Command(msg) {
+  const chatId = msg.chat.id;
+  try {
+    await bot.sendMessage(
+      chatId,
+      '🌅 Đang thu thập dữ liệu VN30F1M + Chứng khoán Mỹ/Châu Á/Tin tức thế giới & chạy <b>Trading Analyst V2.0 (Gemini)</b>... (30–60 giây)',
+      { parse_mode: 'HTML' }
+    );
+    const { runMorningAnalystV2Job } = require('./derivatives/morningAnalystV2Service');
+    const res = await runMorningAnalystV2Job({
+      sendTelegram: true,
+      chatId,
+      force: true,
+    });
+    if (!res?.delivered) {
+      await bot.sendMessage(chatId, '⚠️ Đã tạo xong báo cáo nhưng một số trang gửi Telegram chưa thành công.');
+    }
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi chạy /morningplan: ${e.message}`);
+  }
+}
+
+module.exports = {
+  startBotHandler,
+  stopBotHandler,
+  formatV14StatusMessage,
+  formatV14ReportMessage,
+};

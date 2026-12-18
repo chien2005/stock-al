@@ -114,10 +114,10 @@ test('AutonomousDayManager sends Telegram ONLY on confirmed FILL and confirmed C
   await manager.onPriceTick(1782.0, { observedAt: nowTs });
   assert.equal(sentMessages.length, 1, 'No 5-min/periodic tracking message allowed');
 
-  // Trigger TP1 breakeven lock at +3.0đ (1783.0) -> hardStop moves to entry (1780.0) silently in background, ZERO Telegram spam!
+  // Trigger TP1 risk-reduction lock at +4.5đ (1784.5) -> hardStop moves to entry - 0.3R (1778.8) silently in background, ZERO Telegram spam!
   nowTs += 5000;
-  await manager.onPriceTick(1783.0, { observedAt: nowTs });
-  assert.equal(manager.activePosition.hardStop, 1780.0, 'HardStop moved to breakeven silently in background at TP1 (+3.0đ)');
+  await manager.onPriceTick(1784.5, { observedAt: nowTs });
+  assert.equal(manager.activePosition.hardStop, 1778.8, 'HardStop moved to entry - 0.3R silently in background at TP1 (+4.5đ)');
   assert.equal(sentMessages.length, 1, 'SL tighten must run silently in background without spamming Telegram');
 
   // Close position -> counter MTL SHORT order & Message #2: Confirmed Close Fill
@@ -287,10 +287,11 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
   });
   assert.equal(guard.evaluatePriceTick(planShort.sl).action, 'HOLD');
   assert.equal(guard.evaluateCandleCloseSL(planShort.sl + 0.1).action, 'STOP_OUT');
-  assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ < +3.0đ -> HOLD
-  const lockBE = guard.evaluatePriceTick(1773.5); // +3.0đ (TP1) -> move SL to breakeven (1776.5)
+  assert.equal(guard.evaluatePriceTick(1774.0).action, 'HOLD'); // +2.5đ < +4.5đ -> HOLD
+  const expectedTp1Sl = Number((1776.5 + Math.max(0.5, planShort.slDistance) * 0.3).toFixed(1));
+  const lockBE = guard.evaluatePriceTick(1772.0); // +4.5đ (TP1) -> move SL to entry + 0.3R
   assert.equal(lockBE.action, 'UPDATE_SL');
-  assert.equal(lockBE.newSL, 1776.5);
+  assert.equal(lockBE.newSL, expectedTp1Sl);
   const lockTP2 = guard.evaluatePriceTick(1770.0); // +6.5đ (TP2) -> move SL to entry + 4.0đ profit (1772.5)
   assert.equal(lockTP2.action, 'UPDATE_SL');
   assert.equal(lockTP2.newSL, 1772.5);
@@ -343,6 +344,7 @@ test('5 HĐ 3-Tier TP1 (+3đ 60% -> BE) / TP2 (+6.5đ 20% -> BE+4đ) / TP3 (20% 
     adapter: paperAdapter,
     clock,
     initialEquity: 900000000,
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
   const sentMessages = [];
@@ -437,6 +439,7 @@ test('Unlimited trades (win or loss) with anti-churn 3-minute cooldown disciplin
     adapter: paperAdapter,
     clock,
     initialEquity: 900000000,
+    riskRules: { maxConsecutiveLosses: null, maxDailyLossPct: null, maxDailyLossVnd: null },
   });
   t.mock.method(manager, '_resolveOrderSymbol', async () => '41I1GC000');
   t.mock.method(manager, 'sendNoti', async () => true);
@@ -541,6 +544,7 @@ test('08:59 morning check restores overnight Entrade deal as first trade, manage
     client,
     clock,
     initialOmsState: 'RECONCILING',
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   manager._resolveOrderSymbol = async () => '41I1GC000';
   const ovnMsgs = [];
@@ -702,6 +706,7 @@ test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry 
     client,
     clock,
     initialEquity: 900000000,
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   manager._resolveOrderSymbol = async () => '41I1GC000';
   t.mock.method(manager, 'sendNoti', async () => true);
@@ -781,6 +786,7 @@ test('Exit order confirms fill via deals delta fallback when Papertrade clears a
     client,
     clock,
     initialEquity: 900000000,
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   manager._resolveOrderSymbol = async () => '41I1GC000';
   t.mock.method(manager, 'sendNoti', async () => true);
@@ -877,6 +883,7 @@ test('Mandatory post-order broker verification refuses false FLAT or false TP co
     client,
     clock,
     initialEquity: 900000000,
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   manager._resolveOrderSymbol = async () => '41I1GC000';
   const sent = [];
@@ -969,6 +976,7 @@ test('Overnight dual-plan PA-B: Entrade resets cost price at 09:00 open (1774.6 
     client,
     clock,
     initialOmsState: 'RECONCILING',
+    riskRules: { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   manager._resolveOrderSymbol = async () => '41I1GC000';
   const sent = [];
@@ -1148,7 +1156,7 @@ test('50% SL Risk Cut: SHORT 5 HĐ @ 1775, SL 1781 -> at 1778 (+50% SL) cuts 60%
     defaultContracts: 5,
     initialEquity: 500000000,
     clock: { now: () => nowTs },
-    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05, halfSlCutEnabled: true },
   });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   const sent = [];
@@ -1219,7 +1227,7 @@ test('External human / margin-call partial reduce (5->3 HĐ) keeps managing 3 H�
     initialEquity: 500000000,
     liveBrokerSyncIntervalMs: 15000,
     clock: { now: () => nowTs },
-    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05, tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 },
   });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   const sent = [];
@@ -1331,7 +1339,7 @@ test('DEMO Daily Minimum 1-Trade Probe: waits until 13:45-14:15 if 0 trades toda
     defaultContracts: 5,
     initialEquity: 500000000,
     clock: { now: () => t1350 },
-    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05, demoMinDailyTradesEnabled: true, tp1Points: 3.0 },
   });
   mgr._resolveOrderSymbol = async () => '41I1GC000';
   const sent = [];
@@ -1673,7 +1681,7 @@ test('CRITICAL REGRESSION (16/12 incident): 5 HĐ SHORT @ 1758 SL 1762.5 -> 50% 
     initialEquity: 900000000,
     clock: { now: () => nowMs },
     pendingSyncIntervalMs: 10000,
-    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05, halfSlCutEnabled: true, maxConsecutiveLosses: null },
   });
   mgr.oms.reconciler.verifyPollIntervalMs = 0;
   mgr.oms.reconciler.verifyPollAttempts = 2;
@@ -1752,7 +1760,7 @@ test('Execution Optimization: Milestone tolerance (±0.2đ) for TP1/TP2/TP3 + MO
     isLocked: false,
     firstFillTs: 1000,
   };
-  const guard = new ProfitLockGuard(pos);
+  const guard = new ProfitLockGuard(pos, { tp1Points: 3.0, tp1ScaleOutRatio: 0.6, tp1LockOffset: 0.0 });
 
   // TP1 (+3.0đ = 1771.0) triggers at 1771.2 (+2.8đ, within 0.2đ tolerance)
   const tp1Prop = guard.proposePriceTick(1771.2, 2000, pos);
@@ -1824,7 +1832,7 @@ test('Execution Optimization: Milestone tolerance (±0.2đ) for TP1/TP2/TP3 + MO
     client: fallbackClient,
     defaultContracts: 2,
     initialEquity: 500000000,
-    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05 },
+    riskRules: { maxContracts: 5, maxRiskPerTradeVnd: 10000000, maxRiskPerTradePct: 0.05, halfSlCutEnabled: true, maxConsecutiveLosses: null },
   });
   mgr.oms.reconciler.verifyPollIntervalMs = 0;
   mgr.oms.reconciler.verifyPollAttempts = 2;

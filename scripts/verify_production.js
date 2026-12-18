@@ -55,22 +55,22 @@ async function runProductionTests() {
     console.log('ℹ️ [SKIP LIVE LOGIN] Bỏ qua kết nối mạng Entrade do không có ENTRADE_USERNAME/PASSWORD trong môi trường test cục bộ');
   }
 
-  // 3. Kiểm tra ProfitLockGuard (TP1 +3.0đ -> dời SL giá vốn; TP2 +6.5đ -> dời SL giá vốn +4.0đ)
+  // 3. Kiểm tra ProfitLockGuard (V14.1 FR-04: TP1 +4.5đ -> dời SL lên entry - 0.3R; TP2 +6.5đ -> dời SL giá vốn +4.0đ)
   console.log('\n--- 3. PROFIT LOCK GUARD ---');
   const mockPosition = {
     id: 'TEST-001',
     side: 'LONG',
     entryPrice: 1780.0,
-    initialSL: 1776.0, // SL theo vùng 4.0đ
+    initialSL: 1776.0, // SL theo vùng 4.0đ (R = 4.0đ)
     currentSL: 1776.0,
     maxProfitReached: 0,
     openTime: new Date()
   };
   const guard = new ProfitLockGuard(mockPosition);
 
-  // Giá lên +2.0đ (1782.0) -> Phải HOLD giữ lệnh cho sóng chạy, chưa tới TP1 (+3.0đ)
-  const holdMid = guard.evaluatePriceTick(1782.0);
-  assert(holdMid.action === 'HOLD', 'Không chốt/khóa non ở mức +2.0đ (chờ TP1 +3.0đ)');
+  // Giá lên +3.0đ (1783.0) -> Phải HOLD giữ lệnh cho sóng chạy, chưa tới TP1 (+4.5đ)
+  const holdMid = guard.evaluatePriceTick(1783.0);
+  assert(holdMid.action === 'HOLD', 'Không chốt/khóa non ở mức +3.0đ (chờ TP1 +4.5đ theo FR-04)');
 
   // Test râu quét chạm nhẹ SL ban đầu (1776.0) khi chưa khóa lãi -> KHÔNG cắt non theo râu (chỉ cắt khi đóng nến hoặc chạm HardStop)
   const wickShield = guard.evaluatePriceTick(1776.0);
@@ -80,19 +80,21 @@ async function runProductionTests() {
   const closeBreak = guard.evaluateCandleCloseSL(1775.8);
   assert(closeBreak.action === 'STOP_OUT', 'Xác nhận đóng nến 1M phá SL 1776.0 -> STOP_OUT');
 
-  // Test giá lên +3.0đ (1783.0) -> TP1 dời SL về giá vốn (1780.0)
-  const lock1 = guard.evaluatePriceTick(1783.0);
-  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1780.0, 'TP1 (+3.0đ) -> Dời SL về giá vốn 1780.0');
+  // Test giá lên +4.5đ (1784.5) -> TP1 dời SL về entry - 0.3R (1780.0 - 1.2 = 1778.8)
+  const lock1 = guard.evaluatePriceTick(1784.5);
+  assert(lock1.action === 'UPDATE_SL' && lock1.newSL === 1778.8, `TP1 (+4.5đ) -> Dời SL lên entry - 0.3R (1778.8), got ${lock1.newSL}`);
 
   // Test giá lên +6.5đ (1786.5) -> TP2 nâng SL về giá vốn +4.0đ (1784.0)
   const lock2 = guard.evaluatePriceTick(1786.5);
   assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1784.0, 'TP2 (+6.5đ) -> Dời SL về giá vốn +4.0đ (1784.0)');
 
-  // 4. Kiểm tra AutonomousDayManager V11 OMS & RiskGate (5 HĐ mặc định, không giới hạn cứng số lệnh)
+  // 4. Kiểm tra AutonomousDayManager V11 OMS & V14.1 FR-04 Circuit Breaker
   console.log('\n--- 4. AUTONOMOUS DAY MANAGER V11 OMS & SILENT TRACKING ---');
   const dayMgr = new AutonomousDayManager({ client });
   assert(dayMgr.defaultContracts === 5 && entradeConfig.riskRules.maxContracts >= 5, 'Mặc định mở 5 HĐ/lệnh (defaultContracts = 5, maxContracts >= 5)');
-  assert(dayMgr.maxConsecutiveLosses === null, 'Không giới hạn số lệnh dù lãi hay lỗ (maxConsecutiveLosses = null, chống quay lệnh bằng cooldown)');
+  assert(dayMgr.maxConsecutiveLosses === 2, 'Daily Circuit Breaker mặc định ON (maxConsecutiveLosses = 2 theo FR-04)');
+  assert(entradeConfig.riskRules.halfSlCutEnabled === false, 'Tắt mặc định halfSlCutEnabled (không cắt non ở -2đ theo FR-04)');
+  assert(entradeConfig.riskRules.demoMinDailyTradesEnabled === false, 'Tắt mặc định demoMinDailyTradesEnabled (chấm dứt ép lệnh 13:45-14:15 theo FR-04)');
   assert(dayMgr.notifyFillAndCloseOnly === true, 'DayManager chạy ngầm theo dõi/dời SL, chỉ bắn noti khi Khớp & Đóng lệnh');
 
   const invalidGeom = tradeDecision.generateTradePlan(1770, 'LONG', '1M', {

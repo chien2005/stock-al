@@ -255,7 +255,7 @@ class AutonomousDayManager {
     }
 
     if (recon.state === OMS_STATES.OPEN && this.activePosition) {
-      this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.profitGuard = new ProfitLockGuard(this.activePosition, this.oms.riskGate.rules);
       this.exitArbiter.resetEpochTracking();
     } else {
       this.profitGuard = null;
@@ -283,8 +283,9 @@ class AutonomousDayManager {
   _computeTpPreviewQuantities(pos) {
     const qty = Number(pos?.confirmedQty || 0);
     const initialQty = Number(pos?.initialQty || qty || 1);
-    const tp1Ratio = entradeConfig.riskRules.tp1ScaleOutRatio ?? 0.6;
-    const tp2Ratio = entradeConfig.riskRules.tp2ScaleOutRatio ?? 0.2;
+    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const tp1Ratio = rules.tp1ScaleOutRatio ?? 0.4;
+    const tp2Ratio = rules.tp2ScaleOutRatio ?? 0.2;
     const tp1Qty = qty >= 2 ? Math.min(qty - 1, Math.max(1, Math.round(initialQty * tp1Ratio))) : 0;
     const remAfterTp1 = Math.max(0, qty - tp1Qty);
     const tp2Qty = remAfterTp1 >= 2 ? Math.min(remAfterTp1 - 1, Math.max(1, Math.round(initialQty * tp2Ratio))) : 0;
@@ -303,9 +304,10 @@ class AutonomousDayManager {
       const sideBadge = isLong ? '🟢 LONG' : '🔴 SHORT';
       const entry = pos.avgEntryPrice;
       const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
-      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
-      const tp2Lock = entradeConfig.riskRules.tp2LockOffset ?? 4.0;
+      const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+      const tp1Pts = rules.tp1Points ?? 4.5;
+      const tp2Pts = rules.tp2Points ?? 6.5;
+      const tp2Lock = rules.tp2LockOffset ?? 4.0;
       const tp1Px = Number.isFinite(pos.tp1) ? pos.tp1 : Number((isLong ? entry + tp1Pts : entry - tp1Pts).toFixed(1));
       const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
       const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
@@ -346,9 +348,10 @@ class AutonomousDayManager {
     const isLong = pos.side === 'LONG';
     const entry = pos.avgEntryPrice;
     const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
-    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
-    const tp2Lock = entradeConfig.riskRules.tp2LockOffset ?? 4.0;
+    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const tp1Pts = rules.tp1Points ?? 4.5;
+    const tp2Pts = rules.tp2Points ?? 6.5;
+    const tp2Lock = rules.tp2LockOffset ?? 4.0;
     const tp1Px = Number.isFinite(pos.tp1) ? pos.tp1 : Number((isLong ? entry + tp1Pts : entry - tp1Pts).toFixed(1));
     const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
     const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
@@ -476,7 +479,7 @@ ${resultIcon}${suffix}
     if (recon.skipped) return { synced: false, state: this.omsState };
 
     if (recon.ok && recon.state === OMS_STATES.OPEN && this.activePosition) {
-      this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.profitGuard = new ProfitLockGuard(this.activePosition, this.oms.riskGate.rules);
       this.exitArbiter.resetEpochTracking();
       this.lastCloseError = null;
       if (recon.reconciledPendingEntry) {
@@ -553,8 +556,10 @@ ${resultIcon}${suffix}
     const softStop = Number.isFinite(orderPlan.softStop) ? Number(orderPlan.softStop) : hardStop;
     const entryNum = Number(orderPlan.entryPrice);
     const isLongSide = String(orderPlan.side || '').toUpperCase() === 'LONG';
-    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const tp1Pts = rules.tp1Points ?? 4.5;
+    const tp2Pts = rules.tp2Points ?? 6.5;
+    const tp1PctLabel = Math.round((rules.tp1ScaleOutRatio ?? 0.4) * 100);
     const tp1Val = Number.isFinite(orderPlan.tp1)
       ? Number(orderPlan.tp1)
       : (Number.isFinite(entryNum) ? Number((isLongSide ? entryNum + tp1Pts : entryNum - tp1Pts).toFixed(1)) : null);
@@ -567,7 +572,7 @@ ${resultIcon}${suffix}
       : rawTp3;
     const qtyToOpen = orderPlan.quantity ?? this.defaultContracts;
     const defaultTpTargetStr = Number.isFinite(tp1Val) && Number.isFinite(tp2Val)
-      ? `TP1 ${tp1Val.toFixed(1)} (+${tp1Pts}đ, 60%) | TP2 ${tp2Val.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(tp3Val) ? tp3Val.toFixed(1) : 'Đảo chiều'} (20%)`
+      ? `TP1 ${tp1Val.toFixed(1)} (+${tp1Pts}đ, ${tp1PctLabel}%) | TP2 ${tp2Val.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(tp3Val) ? tp3Val.toFixed(1) : 'Đảo chiều'} (20%)`
       : null;
     const dataQuality = execContext.dataQuality || {
       state: 'FRESH_ESTIMATED',
@@ -636,7 +641,7 @@ ${resultIcon}${suffix}
     // 4. Confirmed fill -> OPEN! (BẮN NOTI KHỚP LỆNH MỞ ĐẦY ĐỦ SL / TP1 / TP2 / TP3)
     const pos = this.activePosition;
     this.dailyOpenedCount += 1;
-    this.profitGuard = new ProfitLockGuard(pos);
+    this.profitGuard = new ProfitLockGuard(pos, this.oms.riskGate.rules);
     this._lastStatusReportAt = this.clock.now();
 
     this._dispatchNotiNonBlocking(
@@ -704,9 +709,10 @@ ${resultIcon}${suffix}
 
       // PA-B: Sàn reset giá vốn sang giá đóng cửa/mở cửa mới (vd 1774.6 -> 1768.8)
       const isLong = pos.side === 'LONG';
-      const slDist = entradeConfig.riskRules.maxInitialSL || 5.8;
-      const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-      const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+      const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+      const slDist = rules.maxInitialSL || 5.8;
+      const tp1Pts = rules.tp1Points ?? 4.5;
+      const tp2Pts = rules.tp2Points ?? 6.5;
       const newHardStop = Number((isLong ? brokerEntry - slDist : brokerEntry + slDist).toFixed(1));
       const newTp1 = Number((isLong ? brokerEntry + tp1Pts : brokerEntry - tp1Pts).toFixed(1));
       const newTp2 = Number((isLong ? brokerEntry + tp2Pts : brokerEntry - tp2Pts).toFixed(1));
@@ -724,7 +730,7 @@ ${resultIcon}${suffix}
         observedAt,
       });
       this.oms.fillLedger.reanchorOpenLotPrice(pos.contractId, brokerEntry);
-      this.profitGuard = new ProfitLockGuard(this.activePosition);
+      this.profitGuard = new ProfitLockGuard(this.activePosition, this.oms.riskGate.rules);
       this.exitArbiter.resetEpochTracking();
 
       this._dispatchNotiNonBlocking(`
@@ -1067,7 +1073,8 @@ ${resultIcon}${suffix}
     contractId = null,
   } = {}) {
     if (this.executionMode !== 'DEMO') return null;
-    if (entradeConfig.riskRules.demoMinDailyTradesEnabled === false) return null;
+    const activeRules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    if (activeRules.demoMinDailyTradesEnabled !== true) return null;
     if (this.omsState !== OMS_STATES.FLAT || this.activePosition || this.isHalted) return null;
     if (this.hasTradedToday()) return null;
     if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null;
@@ -1134,10 +1141,10 @@ ${resultIcon}${suffix}
 
     const side = biasScore >= 0 ? 'LONG' : 'SHORT';
     const isLong = side === 'LONG';
-    const slPts = entradeConfig.riskRules.demoMinDailyTradeSlPts || 4.5;
+    const slPts = activeRules.demoMinDailyTradeSlPts || 4.5;
     const hardStop = Number((isLong ? currentPrice - slPts : currentPrice + slPts).toFixed(1));
-    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const tp1Pts = activeRules.tp1Points ?? 4.5;
+    const tp2Pts = activeRules.tp2Points ?? 6.5;
     const tp1 = Number((isLong ? currentPrice + tp1Pts : currentPrice - tp1Pts).toFixed(1));
     const tp2 = Number((isLong ? currentPrice + tp2Pts : currentPrice - tp2Pts).toFixed(1));
     const qty = entradeConfig.riskRules.demoMinDailyTradeContracts || this.defaultContracts || 5;
@@ -1261,7 +1268,7 @@ ${resultIcon}${suffix}
           fillTs: pos.firstFillTs,
           dealId: matchingDeal.dealId,
         });
-        this.profitGuard = new ProfitLockGuard(this.activePosition);
+        this.profitGuard = new ProfitLockGuard(this.activePosition, this.oms.riskGate.rules);
 
         const changeVerb = nextQty < prevQty ? 'giảm' : 'tăng';
         this._dispatchNotiNonBlocking(`

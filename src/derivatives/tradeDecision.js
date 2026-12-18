@@ -958,14 +958,22 @@ function calculateConfidence(params) {
     }
   }
 
-  // HARD BLOCK 1A: CHẶN ĐUỔI LỆNH LƯNG CHỪNG SÓNG (LATE MID-WAVE CHASE GUARD — V11.2.1)
-  // Chặn kịch bản giá đã rơi 6-8đ từ đỉnh 15p (VD 1781 -> 1774.6) rồi mới Short giữa lưng chừng dễ bị quét hồi!
+  // HARD BLOCK 1A: CHẶN ĐUỔI LỆNH LƯNG CHỪNG SÓNG (LATE MID-WAVE CHASE GUARD — V11.2.1 + V14.1 Marubozu Fix)
+  // Chặn kịch bản giá đã rơi 6-8đ từ đỉnh 15p (VD 1781 -> 1774.6 hoặc 1756 -> 1747 -> 1750) rồi mới Short giữa lưng chừng!
   if (!hardBlockReason && !isEarlyDominance && !isPredictiveReversal && setupInfo?.type !== 'TREND_PULLBACK' && Array.isArray(allCandles) && allCandles.length >= 6) {
     const recent15 = allCandles.slice(-15);
     const swingHigh15 = Math.max(...recent15.map(c => Number.isFinite(c.high) ? c.high : c.close));
     const swingLow15 = Math.min(...recent15.map(c => Number.isFinite(c.low) ? c.low : c.close));
     const ema9Px = indicators?.ema9 ?? indicators?.ma9 ?? null;
-    const pulledBackNearEma9 = ema9Px !== null && Math.abs(price - ema9Px) <= 1.5;
+    // Fix BUG-05(c): Không cho phép EMA9 kéo tụt sau nến Marubozu dài vô hiệu hóa LATE_MIDWAVE_CHASE_GUARD!
+    const recent3 = recent15.slice(-3);
+    const hadRecentMarubozu = recent3.some(c => {
+      const openPx = Number.isFinite(c.open) ? c.open : c.close;
+      const body = Math.abs(c.close - openPx);
+      const sameDir = isLong ? (c.close > openPx) : (c.close < openPx);
+      return sameDir && body >= 3.0;
+    });
+    const pulledBackNearEma9 = !hadRecentMarubozu && ema9Px !== null && Math.abs(price - ema9Px) <= 1.5;
 
     if (!isLong && (swingHigh15 - price) >= 5.5 && !pulledBackNearEma9) {
       hardBlockReason = `🚫 CHẶN ĐUỔI SHORT LƯNG CHỪNG: Giá ${price.toFixed(1)} đã rơi ${(swingHigh15 - price).toFixed(1)}đ từ đỉnh 15p (${swingHigh15.toFixed(1)}) — Chờ hồi về EMA9/VWAP hoặc pha mới!`;

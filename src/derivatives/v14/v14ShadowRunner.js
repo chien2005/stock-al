@@ -9,6 +9,7 @@
 const { LiquidityMapEngine } = require('./liquidityMapEngine');
 const { BehaviorTrapRadar } = require('./behaviorTrapRadar');
 const { RegimeEntryLocationEngine } = require('./regimeEntryLocationEngine');
+const { SupplyDemandMomentumEngine } = require('./supplyDemandMomentumEngine');
 const { DecisionStateMachine } = require('./decisionStateMachine');
 const { V14Journal } = require('./v14Journal');
 const { evaluateV14DataQuality } = require('./v14DataQualityGate');
@@ -24,6 +25,7 @@ class V14ShadowRunner {
     this.liquidityEngine = new LiquidityMapEngine(options.liquidityConfig || {});
     this.behaviorRadar = new BehaviorTrapRadar(options.behaviorConfig || {});
     this.regimeEntryEngine = new RegimeEntryLocationEngine(options.regimeEntryConfig || {});
+    this.supplyDemandEngine = new SupplyDemandMomentumEngine(options.supplyDemandConfig || {});
     this.stateMachine = new DecisionStateMachine(options.stateMachineConfig || {});
     this.journal = options.journal || new V14Journal(options.journalConfig || {});
     this.shadowOnly = true;
@@ -148,6 +150,15 @@ class V14ShadowRunner {
       orderbook,
     });
 
+    // 4b. Module D — Supply/Demand, Resting Book, Active Flow & RSI/MACD Fusion (V15.1)
+    const supplyDemandMomentum = this.supplyDemandEngine.analyze({
+      bars,
+      flow,
+      orderbook,
+      behaviorRadar: behavior,
+      dataQuality: mergedDataQuality,
+    });
+
     // 5. Decision State Machine (when enableAdaptiveEntry === false, record observational shadow state only)
     let smResult;
     if (this.ablation.enableAdaptiveEntry) {
@@ -159,6 +170,7 @@ class V14ShadowRunner {
         liquidityMap,
         behaviorRadar: behavior,
         regimeInfo,
+        supplyDemandMomentum,
         entryEngine: this.regimeEntryEngine,
         orderbook,
         dataQuality: mergedDataQuality,
@@ -197,7 +209,18 @@ class V14ShadowRunner {
       reasonCodes: smResult.reasonCodes,
       expectedWaitZone: smResult.expectedWaitZone,
       dataQuality: mergedDataQuality,
-      extra: baselineAction ? { baseline_action: baselineAction } : null,
+      extra: {
+        ...(baselineAction ? { baseline_action: baselineAction } : {}),
+        supply_demand_momentum: {
+          dominant_side: supplyDemandMomentum.dominantSide,
+          dominance_score: supplyDemandMomentum.dominanceScore,
+          momentum_state: supplyDemandMomentum.momentumState,
+          rsi: supplyDemandMomentum.rsi,
+          macd_hist: supplyDemandMomentum.macd.histogram,
+          divergence: supplyDemandMomentum.divergence.type,
+          data_coverage: supplyDemandMomentum.dataCoverage,
+        },
+      },
     });
 
     this.lastDecision = {
@@ -207,6 +230,7 @@ class V14ShadowRunner {
       liquidityMap,
       behaviorRadar: behavior,
       regimeInfo,
+      supplyDemandMomentum,
       decision: smResult,
       journalEntry,
     };

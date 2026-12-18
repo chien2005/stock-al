@@ -220,8 +220,9 @@ class BrokerReconciler {
     const defaultStop = Number((isLongDeal
       ? deal.avgEntryPrice - this.emergencyDefaultStopPts
       : deal.avgEntryPrice + this.emergencyDefaultStopPts).toFixed(1));
-    const tp1Pts = entradeConfig.riskRules.tp1Points ?? 3.0;
-    const tp2Pts = entradeConfig.riskRules.tp2Points ?? 6.5;
+    const rules = this.riskGate?.rules || entradeConfig.riskRules;
+    const tp1Pts = rules.tp1Points ?? 4.5;
+    const tp2Pts = rules.tp2Points ?? 6.5;
     const defaultTp1 = Number((isLongDeal ? deal.avgEntryPrice + tp1Pts : deal.avgEntryPrice - tp1Pts).toFixed(1));
     const defaultTp2 = Number((isLongDeal ? deal.avgEntryPrice + tp2Pts : deal.avgEntryPrice - tp2Pts).toFixed(1));
 

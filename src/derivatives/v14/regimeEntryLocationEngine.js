@@ -18,6 +18,7 @@ const V14_REGIMES = Object.freeze({
   RANGE_LOW_LIQUIDITY: 'RANGE_LOW_LIQUIDITY',
   RANGE_NORMAL: 'RANGE_NORMAL',
   VOLATILE_TWO_SIDED: 'VOLATILE_TWO_SIDED',
+  WIDE_RANGE_TWO_SIDED: 'WIDE_RANGE_TWO_SIDED',
   TRANSITION: 'TRANSITION',
   UNKNOWN_DATA_QUALITY: 'UNKNOWN_DATA_QUALITY',
 });
@@ -157,17 +158,81 @@ class RegimeEntryLocationEngine {
     const recent3Move = Math.abs(latest.close - win[Math.max(0, win.length - 4)].close);
     const justBrokeCore = latest.close > rangeHigh + 0.3 || latest.close < rangeLow - 0.3;
 
+    // V15.1 Macro Session Box (30..120 closed bars): detects 14-32pt wide two-sided ranges
+    // so a 10pt leg inside a 20pt range is NOT misclassified as an unbounded Trend!
+    let macroBox = null;
+    if (bars.length >= 30) {
+      const macroWin = bars.slice(-120);
+      const mHigh = Math.max(...macroWin.map(b => b.high ?? b.close));
+      const mLow = Math.min(...macroWin.map(b => b.low ?? b.close));
+      const mWidth = round1(Math.max(0.1, mHigh - mLow));
+      const mNet = macroWin[macroWin.length - 1].close - macroWin[0].close;
+      let mTotalPath = 0;
+      for (let i = 1; i < macroWin.length; i++) {
+        mTotalPath += Math.abs(macroWin[i].close - macroWin[i - 1].close);
+      }
+      // Kaufman Path Efficiency: phase-invariant! Distinguishes 20pt oscillating wide ranges from 1-way trends
+      const mEff = mTotalPath > 0 ? (Math.abs(mNet) / mTotalPath) : 0;
+      const mMid = (mHigh + mLow) / 2;
+      let upperZoneVisits = 0;
+      let lowerZoneVisits = 0;
+      let lastZone = null;
+      let zoneAlternations = 0;
+      for (const b of macroWin) {
+        const hi = b.high ?? b.close;
+        const lo = b.low ?? b.close;
+        const inUpper = hi >= mLow + mWidth * 0.72;
+        const inLower = lo <= mLow + mWidth * 0.28;
+        if (inUpper && !inLower) {
+          upperZoneVisits += 1;
+          if (lastZone === 'LOWER') zoneAlternations += 1;
+          lastZone = 'UPPER';
+        } else if (inLower && !inUpper) {
+          lowerZoneVisits += 1;
+          if (lastZone === 'UPPER') zoneAlternations += 1;
+          lastZone = 'LOWER';
+        }
+      }
+      const insideMacroBox = latest.close <= mHigh - 0.3 && latest.close >= mLow + 0.3;
+      const isWideRange = mWidth >= 14.0 && mWidth <= 32.0 && mEff < 0.45 && zoneAlternations >= 2 && insideMacroBox;
+      macroBox = {
+        high: round1(mHigh),
+        low: round1(mLow),
+        mid: round1(mMid),
+        width_pts: mWidth,
+        efficiency: round2(mEff),
+        alternations: zoneAlternations,
+        pos_in_macro: round2((latest.close - mLow) / Math.max(0.1, mWidth)),
+        is_wide_range: isWideRange,
+      };
+    }
+
     const evidence = [
       `OVERLAP_${Math.round(overlapRatio * 100)}%`,
       `EFFICIENCY_${Math.round(efficiency * 100)}%`,
       `RANGE_${rangeLow}..${rangeHigh}(${rangeWidth}pt)`,
       `VOL_VS_BASE_${volVsBaseline.toFixed(2)}x`,
     ];
+    if (macroBox) {
+      evidence.push(`MACRO_BOX_${macroBox.low}..${macroBox.high}(${macroBox.width_pts}pt,alt=${macroBox.alternations})`);
+    }
 
     let regime = V14_REGIMES.RANGE_NORMAL;
     let confidence = 0.65;
+    let effectiveRangeHigh = rangeHigh;
+    let effectiveRangeLow = rangeLow;
+    let effectiveRangeMid = rangeMid;
+    let effectiveRangeWidth = rangeWidth;
 
-    if (hasTwoSided || (overlapRatio >= 0.72 && rangeWidth >= 4.5 && efficiency < 0.32)) {
+    if (macroBox?.is_wide_range) {
+      regime = V14_REGIMES.WIDE_RANGE_TWO_SIDED;
+      confidence = 0.80;
+      effectiveRangeHigh = macroBox.high;
+      effectiveRangeLow = macroBox.low;
+      effectiveRangeMid = macroBox.mid;
+      effectiveRangeWidth = macroBox.width_pts;
+      evidence.push('WIDE_RANGE_TWO_SIDED_MACRO_BOX');
+    } else if (hasTwoSided || (overlapRatio >= 0.72 && rangeWidth >= 4.5 && efficiency < 0.32)) {
       regime = V14_REGIMES.VOLATILE_TWO_SIDED;
       confidence = 0.78;
       evidence.push('TWO_SIDED_SWEEP_OR_CHOP');
@@ -197,20 +262,20 @@ class RegimeEntryLocationEngine {
     const noiseBand = {
       low: round1(Math.min(...last6.map(b => b.low ?? b.close))),
       high: round1(Math.max(...last6.map(b => b.high ?? b.close))),
-      sweepRisk: hasTwoSided || (upperTouches >= 2 && lowerTouches >= 2),
+      sweepRisk: hasTwoSided || (upperTouches >= 2 && lowerTouches >= 2) || Boolean(macroBox?.is_wide_range),
     };
 
     const spreadPts = orderbook?.fresh !== false && Number.isFinite(orderbook?.spreadPts) ? orderbook.spreadPts : 0.2;
     const rangeTooNarrow = (regime === V14_REGIMES.RANGE_LOW_LIQUIDITY || regime === V14_REGIMES.RANGE_NORMAL) &&
-      rangeWidth < Math.max(this.cfg.minRangeWidthForTradePts, spreadPts * 5 + 2.0);
+      effectiveRangeWidth < Math.max(this.cfg.minRangeWidthForTradePts, spreadPts * 5 + 2.0);
 
     return {
       regime,
       confidence: round2(confidence),
-      range_high: rangeHigh,
-      range_low: rangeLow,
-      range_mid: rangeMid,
-      range_width_pts: rangeWidth,
+      range_high: effectiveRangeHigh,
+      range_low: effectiveRangeLow,
+      range_mid: effectiveRangeMid,
+      range_width_pts: effectiveRangeWidth,
       edge_confidence: edgeConfidence,
       range_too_narrow: rangeTooNarrow,
       atr,
@@ -218,6 +283,7 @@ class RegimeEntryLocationEngine {
       overlap_ratio: round2(overlapRatio),
       efficiency: round2(efficiency),
       noise_band: noiseBand,
+      macro_box: macroBox,
       evidence,
     };
   }
@@ -233,6 +299,7 @@ class RegimeEntryLocationEngine {
     regimeInfo,
     liquidityMap,
     behaviorRadar,
+    supplyDemandMomentum = null,
     orderbook = null,
     dataQuality = {},
     higherTfBias = null, // 'UP' | 'DOWN' | 'NEUTRAL'
@@ -277,6 +344,7 @@ class RegimeEntryLocationEngine {
       V14_REGIMES.RANGE_LOW_LIQUIDITY,
       V14_REGIMES.RANGE_NORMAL,
       V14_REGIMES.VOLATILE_TWO_SIDED,
+      V14_REGIMES.WIDE_RANGE_TWO_SIDED,
     ].includes(regime);
 
     // Distance to next meaningful liquidity target (>=2.2pt so minor 1-bar noise nodes don't falsely block real pools)
@@ -450,6 +518,72 @@ class RegimeEntryLocationEngine {
       regimeFit = Math.min(95, regimeFit + 6);
     }
 
+    // (c2) V15.1 Supply/Demand, Resting Book, Active Flow & RSI/MACD Fusion (Data-driven, non-mechanical!)
+    const sdm = supplyDemandMomentum || null;
+    let isTrendFlagContinuation = false;
+    if (sdm) {
+      const domScore = Number(sdm.dominanceScore || 0);
+      const domAligned = isLong ? domScore : -domScore; // +1 = fully aligned, -1 = strongly opposing
+      const counterEv = sdm.counterTrendEvidence?.[dir] || { score: 0, reasons: [] };
+      const flagInfo = sdm.continuationFlag?.[dir] || { score: 0, qualified: false, reasons: [] };
+
+      if (domAligned >= 0.25) {
+        behaviorAlignment = Math.min(96, behaviorAlignment + Math.round(domAligned * 18));
+        reasonCodes.push(isLong ? `BUYERS_DOMINANT_${domScore}` : `SELLERS_DOMINANT_${domScore}`);
+      } else if (domAligned <= -0.25) {
+        const headwindPen = Math.round(Math.abs(domAligned) * 26);
+        behaviorAlignment = Math.max(10, behaviorAlignment - headwindPen);
+        penalties.supply_demand_headwind_penalty = headwindPen;
+        reasonCodes.push(isLong ? 'SELLERS_DOMINANT_HEADWIND' : 'BUYERS_DOMINANT_HEADWIND');
+      }
+
+      // RSI/MACD Divergence modifier
+      if ((isLong && sdm.divergence?.type === 'BULLISH') || (!isLong && sdm.divergence?.type === 'BEARISH')) {
+        behaviorAlignment = Math.min(96, behaviorAlignment + 12);
+        reasonCodes.push(isLong ? 'BULLISH_RSI_MACD_DIVERGENCE' : 'BEARISH_RSI_MACD_DIVERGENCE');
+      } else if ((isLong && sdm.divergence?.type === 'BEARISH') || (!isLong && sdm.divergence?.type === 'BULLISH')) {
+        penalties.momentum_divergence_penalty = 14;
+        reasonCodes.push(isLong ? 'OPPOSING_BEARISH_DIVERGENCE' : 'OPPOSING_BULLISH_DIVERGENCE');
+      }
+
+      // Counter-trend trade requires genuine multi-source reversal evidence (RSI/MACD divergence + flow/book shift),
+      // NOT a single-bar 1M wick against a roaring Big Long/Big Short!
+      const isCounterStrongContext = trendCounter ||
+        (higherTfBias === 'UP' && !isLong) ||
+        (higherTfBias === 'DOWN' && isLong);
+      if (isCounterStrongContext) {
+        if (counterEv.score >= 65) {
+          behaviorAlignment = Math.min(92, behaviorAlignment + 14);
+          regimeFit = Math.max(regimeFit, 66);
+          reasonCodes.push(`COUNTER_TREND_EVIDENCE_CONFIRMED_${counterEv.score}`);
+        } else {
+          const lackPen = Math.round((65 - counterEv.score) * 0.55);
+          penalties.counter_trend_insufficient_evidence = lackPen;
+          reasonCodes.push(`COUNTER_TREND_EVIDENCE_WEAK_${counterEv.score}`);
+        }
+      }
+
+      // Continuation Flag in active Trend: allows disciplined entry on tight consolidation with dominant flow & MACD/RSI
+      if ((trendAligned || alignedAcceptance) && flagInfo.qualified) {
+        isTrendFlagContinuation = true;
+        locationQuality = Math.max(locationQuality, 76);
+        behaviorAlignment = Math.max(behaviorAlignment, 82);
+        reasonCodes.push('TREND_FLAG_CONTINUATION_CONFIRMED');
+      }
+    }
+
+    // Wide Range (14-32pt) macro edge awareness: don't buy into macro ceiling or sell into macro floor without breakout acceptance + dominance
+    if (regime === V14_REGIMES.WIDE_RANGE_TWO_SIDED && regimeInfo?.macro_box) {
+      const mPos = regimeInfo.macro_box.pos_in_macro;
+      if (isLong && mPos >= 0.78 && !alignedAcceptance) {
+        penalties.wide_range_ceiling_penalty = 24;
+        reasonCodes.push('WIDE_RANGE_NEAR_UPPER_CEILING_NO_LONG');
+      } else if (!isLong && mPos <= 0.22 && !alignedAcceptance) {
+        penalties.wide_range_floor_penalty = 24;
+        reasonCodes.push('WIDE_RANGE_NEAR_LOWER_FLOOR_NO_SHORT');
+      }
+    }
+
     // (e) execution_quality
     let executionQuality = 78;
     const spreadPts = orderbook?.fresh !== false && Number.isFinite(orderbook?.spreadPts) ? orderbook.spreadPts : 0.2;
@@ -470,7 +604,8 @@ class RegimeEntryLocationEngine {
     }
 
     // ── LATE ENTRY / POST-MARUBOZU CHASE PENALTY (solves Case B S1750!) ──
-    const isLateImpulseChase = !alignedSweepReclaim && (
+    // Exempt verified Trend Continuation Flag (tight consolidation + dominant flow/RSI/MACD) and sweep-reclaim!
+    const isLateImpulseChase = !alignedSweepReclaim && !isTrendFlagContinuation && (
       (impulseDistPts >= this.cfg.lateImpulsePtsThreshold && impulseExtensionAtr >= this.cfg.lateImpulseAtrThreshold) ||
       (hadRecentImpulseBar && impulseDistPts >= 4.0)
     );
@@ -494,6 +629,7 @@ class RegimeEntryLocationEngine {
     // Determine recommended entry_type
     let entryType = 'OTHER';
     if (alignedSweepReclaim) entryType = 'SWEEP_RECLAIM';
+    else if (isTrendFlagContinuation) entryType = 'TREND_FLAG_CONTINUATION';
     else if (alignedAcceptance) entryType = 'ACCEPTANCE_BREAKOUT';
     else if (isRangeLike && !isMidRange) entryType = 'RETEST';
     else if (impulseDistPts <= 3.5) entryType = 'PULLBACK';

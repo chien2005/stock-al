@@ -432,6 +432,71 @@ function formatDailyTradingReport(summary, trades = []) {
   return msg;
 }
 
+/**
+ * Đồng bộ bản tóm tắt V14 Shadow Journal theo batch / cuối ngày lên Google Sheets
+ * (FR-08 / ARCH-05: chống mất dữ liệu kiểm toán trên ổ đĩa tạm Render Free).
+ */
+async function syncV14ShadowSummary(shadowSummary = {}, options = {}) {
+  const dateStr = normalizeDateStr(
+    shadowSummary.date || new Date().toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+  );
+  const journal = shadowSummary.journal || {};
+  const byAction = journal.byAction || {};
+  const record = {
+    date: dateStr,
+    ts: Date.now(),
+    mode: shadowSummary.mode || 'SHADOW',
+    currentState: shadowSummary.currentState || 'FLAT',
+    regime: shadowSummary.regime || shadowSummary.lastDecision?.regimeInfo?.regime || 'UNKNOWN',
+    totalCycles: Number(journal.totalCycles || 0),
+    enterCount: Number(byAction.ENTER || 0),
+    waitCount: Number(byAction.WAIT || 0),
+    noTradeCount: Number(byAction.NO_TRADE || 0),
+    vetoCount: Number(shadowSummary.executionBridge?.vetoCount || 0),
+    goodSkips: Number(shadowSummary.goodSkips ?? 0),
+    missedOpportunities: Number(journal.missedOpportunitiesCount || 0),
+    noiseStopOuts: Number(journal.noiseStopOutsCount || 0),
+    shadowNetPts: Number(shadowSummary.shadowNetPts || 0),
+    baselineNetPts: Number(shadowSummary.baselineNetPts || 0),
+    liveBrokerCalls: Number(shadowSummary.liveBrokerCalls || 0),
+    topReasons: Array.isArray(journal.topReasons) ? journal.topReasons.slice(0, 5) : [],
+  };
+
+  // 1. Local JSON backup (safe even if webhook is offline)
+  const backupFile = options.backupFilePath || path.join(DATA_DIR, 'v14_shadow_summaries.json');
+  let localBackedUp = false;
+  try {
+    fs.mkdirSync(path.dirname(backupFile), { recursive: true });
+    let list = [];
+    if (fs.existsSync(backupFile)) {
+      const parsed = JSON.parse(fs.readFileSync(backupFile, 'utf8'));
+      if (Array.isArray(parsed)) list = parsed;
+    }
+    const existingIdx = list.findIndex(r => r.date === dateStr);
+    if (existingIdx >= 0) list[existingIdx] = record;
+    else list.push(record);
+    fs.writeFileSync(backupFile, JSON.stringify(list, null, 2), 'utf8');
+    localBackedUp = true;
+  } catch (err) {
+    console.warn('⚠️ [GoogleSheetService] Lỗi backup v14_shadow_summaries.json:', err.message);
+  }
+
+  // 2. Sync to Google Sheets Webhook (or injected syncFn for deterministic testing)
+  const syncFn = typeof options.syncFn === 'function' ? options.syncFn : syncToGoogleSheets;
+  const sheetRes = await syncFn({
+    action: 'appendV14ShadowSummary',
+    data: record,
+  });
+
+  return {
+    success: Boolean(sheetRes?.success || localBackedUp),
+    syncedToSheet: Boolean(sheetRes?.success),
+    localBackedUp,
+    record,
+    sheetResponse: sheetRes,
+  };
+}
+
 module.exports = {
   FEE_PER_TRADE,
   logTrade,
@@ -441,4 +506,5 @@ module.exports = {
   loadTradeHistory,
   saveTradeHistory,
   syncToGoogleSheets,
+  syncV14ShadowSummary,
 };

@@ -183,10 +183,11 @@ function evaluateV14DataQuality({
   }
 
   // 5. Orderbook depth staleness (SOFT degradation — NEVER hard-halts OHLCV!)
-  const hasOrderBook = Boolean(orderbook && (
-    Number.isFinite(orderbook.totalBidDepth) ||
-    Number.isFinite(orderbook.totalAskDepth) ||
-    (Array.isArray(orderbook.bids) && orderbook.bids.length > 0)
+  const hasOrderBook = Boolean(orderbook && orderbook.hasDepthLevels !== false && (
+    (Number.isFinite(orderbook.totalBidDepth) && orderbook.totalBidDepth > 0) ||
+    (Number.isFinite(orderbook.totalAskDepth) && orderbook.totalAskDepth > 0) ||
+    (Array.isArray(orderbook.bids) && orderbook.bids.length > 0) ||
+    (Array.isArray(orderbook.asks) && orderbook.asks.length > 0)
   ));
   let depthStale = !hasOrderBook || orderbook?.fresh === false;
   if (hasOrderBook && Number.isFinite(orderbook?.observedAtMs) && (ts - orderbook.observedAtMs) > maxDepthStaleMs) {

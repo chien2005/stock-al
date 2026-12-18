@@ -32,7 +32,9 @@ const entradeConfig = require('../entrade/entradeConfig');
 const { partitionBarsByFinality } = require('./data/dataQualityGate');
 const { V13MarketDataHub } = require('./data/v13MarketDataHub');
 const { MicrostructureRecorder } = require('./data/microstructureRecorder');
-const { V14ShadowRunner } = require('./v14');
+const orderFlowTracker = require('./orderFlowTracker');
+const googleSheetService = require('./googleSheetService');
+const { V14ShadowRunner, V14LiveContextAdapter, V14ExecutionBridge } = require('./v14');
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
 const { config, isCurrentInstanceActive } = require('../config');
@@ -49,71 +51,151 @@ let _pollInFlight = false;
 let _v13Hub = null;
 let _v13Recorder = null;
 let _v14ShadowRunner = null;
+let _v14ContextAdapter = null;
+let _v14ExecutionBridge = null;
+let _v14LastWarnAt = 0;
+let _v14LastFlushDate = null;
+let _v14CyclesSinceFlush = 0;
 
 const V14_SHADOW_JOURNAL_PATH = path.join(__dirname, '../../data/v14_shadow_journal.jsonl');
 
+function _getV14ContextAdapter() {
+  if (!_v14ContextAdapter) {
+    _v14ContextAdapter = new V14LiveContextAdapter();
+  }
+  return _v14ContextAdapter;
+}
+
+function getV14ExecutionBridge() {
+  if (!_v14ExecutionBridge) {
+    _v14ExecutionBridge = new V14ExecutionBridge();
+  }
+  return _v14ExecutionBridge;
+}
+
+function getV14ShadowRunner() {
+  return _v14ShadowRunner;
+}
+
 function getV14ShadowSummary() {
+  const bridgeStats = getV14ExecutionBridge().getStats();
   if (!_v14ShadowRunner) {
     return {
-      enabled: entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') || entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY'),
+      enabled: entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') || entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY') || entradeConfig.isFlagEnabled('V14_EXECUTION_ENABLED'),
       initialized: false,
       liveBrokerCalls: 0,
+      lastDecision: null,
+      watchedSetup: null,
+      executionBridge: bridgeStats,
     };
   }
+  const summary = _v14ShadowRunner.getSummary();
+  const entries = _v14ShadowRunner.journal?.entries || [];
+  const goodSkips = entries.filter(e => e.post_hoc_label === 'GOOD_SKIP').length;
+  const shadowNetPts = Number(((_v14ShadowRunner.journal?.tradeOutcomes || []).reduce((s, t) => s + (t.netPts || 0), 0)).toFixed(2));
+  const baselineNetPts = Number(((_state.tradeLog || []).reduce((s, t) => s + (t.pnl || 0), 0)).toFixed(2));
   return {
     enabled: true,
     initialized: true,
-    ..._v14ShadowRunner.getSummary(),
+    lastDecision: _v14ShadowRunner.lastDecision || null,
+    watchedSetup: _v14ShadowRunner.stateMachine?.getWatchedSetup?.() || null,
+    goodSkips,
+    shadowNetPts,
+    baselineNetPts,
+    executionBridge: bridgeStats,
+    ...summary,
   };
 }
 
-function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr) {
+/**
+ * FR-08 / ARCH-05 / TC-12: Persists V14 Shadow summary externally (Google Sheets Webhook + optional Telegram daily digest)
+ * so Render Free ephemeral disk restarts NEVER erase 20-session shadow audit telemetry.
+ */
+async function flushV14ShadowDigest({
+  sheetService = googleSheetService,
+  telegramSender = null,
+  syncFn = null,
+  backupFilePath = null,
+  force = false,
+} = {}) {
+  const summary = getV14ShadowSummary();
+  if (!force && !summary.enabled) {
+    return { flushed: false, reasonCode: 'V14_NOT_ENABLED' };
+  }
+  const sheetRes = await sheetService.syncV14ShadowSummary(summary, {
+    ...(syncFn ? { syncFn } : {}),
+    ...(backupFilePath ? { backupFilePath } : {}),
+  });
+
+  let telegramSent = false;
+  if (typeof telegramSender === 'function') {
+    const j = summary.journal || {};
+    const byAction = j.byAction || {};
+    const msg = [
+      `📊 <b>[V14 SHADOW DAILY DIGEST]</b>`,
+      `• Mode: <code>${summary.mode || 'SHADOW'}</code> | Regime: <code>${summary.lastDecision?.regimeInfo?.regime || 'N/A'}</code> | State: <code>${summary.currentState || 'FLAT'}</code>`,
+      `• Chu kỳ: <b>${j.totalCycles || 0}</b> (ENTER: ${byAction.ENTER || 0} | WAIT: ${byAction.WAIT || 0} | NO_TRADE: ${byAction.NO_TRADE || 0})`,
+      `• Vetoed: <b>${summary.executionBridge?.vetoCount || 0}</b> | Good Skip: <b>${summary.goodSkips || 0}</b> | Missed Opp: <b>${j.missedOpportunitiesCount || 0}</b> | Noise SL: <b>${j.noiseStopOutsCount || 0}</b>`,
+      `• PnL Shadow vs Baseline: <b>${summary.shadowNetPts >= 0 ? '+' : ''}${summary.shadowNetPts || 0}đ</b> vs <b>${summary.baselineNetPts >= 0 ? '+' : ''}${summary.baselineNetPts || 0}đ</b> | LiveBrokerCalls: <b>${summary.liveBrokerCalls || 0}</b>`,
+    ].join('\n');
+    try {
+      await telegramSender(msg);
+      telegramSent = true;
+    } catch (e) {
+      console.warn('   ⚠️ [V14 Shadow Digest] Telegram send warning:', e.message);
+    }
+  }
+
+  _v14CyclesSinceFlush = 0;
+  return {
+    flushed: Boolean(sheetRes?.success || telegramSent),
+    syncedToSheet: Boolean(sheetRes?.syncedToSheet),
+    localBackedUp: Boolean(sheetRes?.localBackedUp),
+    telegramSent,
+    record: sheetRes?.record || null,
+  };
+}
+
+function _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr, extraCtx = {}) {
   const shadowOn = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED');
   const journalOnly = entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY');
-  if (!shadowOn && !journalOnly) return null;
+  const execOn = entradeConfig.isFlagEnabled('V14_EXECUTION_ENABLED');
+  if (!shadowOn && !journalOnly && !execOn) return null;
   try {
     if (!_v14ShadowRunner) {
       const flags = entradeConfig.resolveFeatureFlags();
       _v14ShadowRunner = new V14ShadowRunner({
-        mode: shadowOn ? 'SHADOW' : 'JOURNAL_ONLY',
-        enableLiquidityMap: shadowOn ? (flags.V14_LIQUIDITY_MAP_ENABLED !== false) : true,
-        enableBehaviorRadar: shadowOn ? (flags.V14_BEHAVIOR_RADAR_ENABLED !== false) : true,
-        enableAdaptiveEntry: shadowOn ? (flags.V14_ADAPTIVE_ENTRY_ENABLED !== false) : true,
-        journalConfig: { filePath: V14_SHADOW_JOURNAL_PATH },
+        mode: execOn ? 'EXECUTION' : (shadowOn ? 'SHADOW' : 'JOURNAL_ONLY'),
+        enableLiquidityMap: (shadowOn || execOn) ? (flags.V14_LIQUIDITY_MAP_ENABLED !== false) : true,
+        enableBehaviorRadar: (shadowOn || execOn) ? (flags.V14_BEHAVIOR_RADAR_ENABLED !== false) : true,
+        enableAdaptiveEntry: (shadowOn || execOn) ? (flags.V14_ADAPTIVE_ENTRY_ENABLED !== false) : true,
+        journalConfig: { filePath: extraCtx.journalFilePath || V14_SHADOW_JOURNAL_PATH },
       });
     }
-    const quote = _state.lastQuote || {};
-    const depthAgeMs = quote.receivedTs ? Math.max(0, Date.now() - quote.receivedTs) : Infinity;
-    const hasOrderBook = Boolean(quote.orderbook && (quote.orderbook.bids?.length || quote.orderbook.asks?.length));
-    const depthStale = !hasOrderBook || depthAgeMs > 15000;
-    const contractId = quote.contractId || quote.symbol || entradeConfig.getActiveContractSymbol() || null;
-    const higherTfBias = pillarAnalysis?.bias === 'BULLISH'
-      ? 'UP'
-      : (pillarAnalysis?.bias === 'BEARISH' ? 'DOWN' : null);
-
-    return _v14ShadowRunner.evaluateBar({
-      ts: Date.now(),
-      contract: contractId,
-      currentPrice: target1m?.close || quote.price || null,
-      bars: Array.isArray(closed1m) ? closed1m.slice(-60) : [],
-      orderbook: hasOrderBook ? { ...quote.orderbook, observedAtMs: quote.receivedTs, fresh: !depthStale } : null,
-      dataQuality: {
-        healthy: Boolean(target1m && Number.isFinite(target1m.close)),
-        hasOrderBook,
-        hasAggressor: false,
-        depthStale,
-      },
-      higherTfBias,
-      enforceSessionCalendar: true,
-      brokerState: {
-        omsState: dayMgr?.omsState || 'FLAT',
-        positionUnknown: dayMgr?.omsState === 'UNKNOWN' || dayMgr?.omsState === 'RECONCILING',
-        exitPending: dayMgr?.omsState === 'EXIT_PENDING',
-      },
-      activePosition: dayMgr?.activePosition || null,
+    const adapter = _getV14ContextAdapter();
+    const input = adapter.buildShadowInput({
+      ts: Number.isFinite(extraCtx.ts) ? extraCtx.ts : Date.now(),
+      target1m,
+      closed1m,
+      quote: extraCtx.quote ?? _state.lastQuote ?? null,
+      ssiFlow: extraCtx.ssiFlow ?? _state.lastSsiFlow ?? null,
+      pillarAnalysis,
+      marketStructureData: extraCtx.marketStructureData ?? _state.lastMarketStructure ?? null,
+      dayMgr,
+      priorSession: extraCtx.priorSession ?? null,
+      historicalSlotVols: extraCtx.historicalSlotVols ?? null,
+      baselineAction: extraCtx.baselineAction ?? null,
+      enforceSessionCalendar: extraCtx.enforceSessionCalendar !== undefined ? extraCtx.enforceSessionCalendar : true,
+      explicitContract: extraCtx.contract ?? null,
     });
+    return _v14ShadowRunner.evaluateBar(input);
   } catch (e) {
-    // Strictly isolated: V14 shadow error NEVER affects Champion V11.2 execution
+    // Strictly isolated: V14 shadow error NEVER affects Champion V11.2 execution, but NEVER fails silently (FR-01)
+    const now = Date.now();
+    if (now - _v14LastWarnAt >= 30_000) {
+      _v14LastWarnAt = now;
+      console.warn(`   ⚠️ [V14 Shadow] Evaluation warning: ${e.message}`);
+    }
     return null;
   }
 }
@@ -1072,28 +1154,40 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.breakevenActive = false;
         _state.currentPlan = newPlan;
 
-        try {
-          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
-          const tp1Rev = Number((candle.close - (entradeConfig.riskRules.tp1Points ?? 3.0)).toFixed(1));
-          const tp2Rev = Number((candle.close - (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
-          await dayMgr?.openPosition({
-            side: 'SHORT',
-            quantity: entradeConfig.riskRules.defaultContracts || 5,
-            entryPrice: candle.close,
-            slPrice: newPlan.hardStop ?? newPlan.sl,
-            hardStop: newPlan.hardStop ?? newPlan.sl,
-            softStop: newPlan.softStop ?? newPlan.sl,
-            tp1: tp1Rev,
-            tp2: tp2Rev,
-            tp3: newPlan.tp2,
-            tpTarget: `TP1 ${tp1Rev} (+3.0đ, 60%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
-            reason: `Đảo chiều SHORT sau đóng LONG: ${exitResult.reason}`,
-            timeframe: '1M',
-            orderTime: candle.time,
-            isReverse: true,
-          });
-        } catch (err) {
-          console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều SHORT:', err.message);
+        const v14RevShortCheck = getV14ExecutionBridge().evaluateLegacyEntry({
+          source: 'AUTO_REVERSE',
+          side: 'SHORT',
+          entryPrice: candle.close,
+          isReverse: true,
+          bars: allCandles,
+          candle,
+        }, _v14ShadowRunner?.lastDecision || null);
+        if (!v14RevShortCheck.allowed) {
+          console.log(`   🛡️ [V14 ExecutionBridge] Blocked AUTO_REVERSE SHORT: ${v14RevShortCheck.reasonCode}`);
+        } else {
+          try {
+            const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+            const tp1Rev = Number((candle.close - (entradeConfig.riskRules.tp1Points ?? 4.5)).toFixed(1));
+            const tp2Rev = Number((candle.close - (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
+            await dayMgr?.openPosition({
+              side: 'SHORT',
+              quantity: entradeConfig.riskRules.defaultContracts || 5,
+              entryPrice: candle.close,
+              slPrice: newPlan.hardStop ?? newPlan.sl,
+              hardStop: newPlan.hardStop ?? newPlan.sl,
+              softStop: newPlan.softStop ?? newPlan.sl,
+              tp1: tp1Rev,
+              tp2: tp2Rev,
+              tp3: newPlan.tp2,
+              tpTarget: `TP1 ${tp1Rev} (+${entradeConfig.riskRules.tp1Points ?? 4.5}đ, 40%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
+              reason: `Đảo chiều SHORT sau đóng LONG: ${exitResult.reason}`,
+              timeframe: '1M',
+              orderTime: candle.time,
+              isReverse: true,
+            });
+          } catch (err) {
+            console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều SHORT:', err.message);
+          }
         }
       } else {
         const exitMsg = proNotifier.formatExitNotification({
@@ -1201,28 +1295,40 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.breakevenActive = false;
         _state.currentPlan = newPlan;
 
-        try {
-          const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
-          const tp1Rev = Number((candle.close + (entradeConfig.riskRules.tp1Points ?? 3.0)).toFixed(1));
-          const tp2Rev = Number((candle.close + (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
-          await dayMgr?.openPosition({
-            side: 'LONG',
-            quantity: entradeConfig.riskRules.defaultContracts || 5,
-            entryPrice: candle.close,
-            slPrice: newPlan.hardStop ?? newPlan.sl,
-            hardStop: newPlan.hardStop ?? newPlan.sl,
-            softStop: newPlan.softStop ?? newPlan.sl,
-            tp1: tp1Rev,
-            tp2: tp2Rev,
-            tp3: newPlan.tp2,
-            tpTarget: `TP1 ${tp1Rev} (+3.0đ, 60%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
-            reason: `Đảo chiều LONG sau đóng SHORT: ${exitResult.reason}`,
-            timeframe: '1M',
-            orderTime: candle.time,
-            isReverse: true,
-          });
-        } catch (err) {
-          console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều LONG:', err.message);
+        const v14RevLongCheck = getV14ExecutionBridge().evaluateLegacyEntry({
+          source: 'AUTO_REVERSE',
+          side: 'LONG',
+          entryPrice: candle.close,
+          isReverse: true,
+          bars: allCandles,
+          candle,
+        }, _v14ShadowRunner?.lastDecision || null);
+        if (!v14RevLongCheck.allowed) {
+          console.log(`   🛡️ [V14 ExecutionBridge] Blocked AUTO_REVERSE LONG: ${v14RevLongCheck.reasonCode}`);
+        } else {
+          try {
+            const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+            const tp1Rev = Number((candle.close + (entradeConfig.riskRules.tp1Points ?? 4.5)).toFixed(1));
+            const tp2Rev = Number((candle.close + (entradeConfig.riskRules.tp2Points ?? 6.5)).toFixed(1));
+            await dayMgr?.openPosition({
+              side: 'LONG',
+              quantity: entradeConfig.riskRules.defaultContracts || 5,
+              entryPrice: candle.close,
+              slPrice: newPlan.hardStop ?? newPlan.sl,
+              hardStop: newPlan.hardStop ?? newPlan.sl,
+              softStop: newPlan.softStop ?? newPlan.sl,
+              tp1: tp1Rev,
+              tp2: tp2Rev,
+              tp3: newPlan.tp2,
+              tpTarget: `TP1 ${tp1Rev} (+${entradeConfig.riskRules.tp1Points ?? 4.5}đ, 40%) | TP2 ${tp2Rev} (+6.5đ, 20%) | TP3 ${newPlan.tp2} (20%)`,
+              reason: `Đảo chiều LONG sau đóng SHORT: ${exitResult.reason}`,
+              timeframe: '1M',
+              orderTime: candle.time,
+              isReverse: true,
+            });
+          } catch (err) {
+            console.error('   ⚠️ [Scalper Entrade] Lỗi đảo chiều LONG:', err.message);
+          }
         }
       } else {
         const exitMsg = proNotifier.formatExitNotification({
@@ -1419,7 +1525,24 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         return;
       }
 
-      // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO) — Mở 5 HĐ, chia TP1 (+3đ 60%) / TP2 (+6.5đ 20%) / TP3 (20% runner)
+      // V14 Execution Bridge Gate (FR-05: pass-through when V14_EXECUTION_ENABLED=false)
+      const v14Gate1m = getV14ExecutionBridge().evaluateLegacyEntry({
+        source: '1M',
+        side: proposedDirection,
+        entryPrice: candle.close,
+        isReverse: false,
+        bars: allCandles,
+        candle,
+      }, _v14ShadowRunner?.lastDecision || null);
+      if (!v14Gate1m.allowed) {
+        _state.position = 'NONE';
+        _state.marketState = 'STAND_ASIDE';
+        _state.standAsideReason = v14Gate1m.reasonCode;
+        console.log(`   🛡️ [V14 ExecutionBridge] Blocked 1M ${proposedDirection} @ ${candle.close}: ${v14Gate1m.reasonCode}`);
+        return;
+      }
+
+      // THỰC THI ENTRADE API QUA AUTONOMOUS DAY MANAGER (DEMO)
       let entryOpened = !config.entradeDemoEnabled;
       let actualEntryPrice = candle.close;
       const isLongEntry = proposedDirection === 'LONG';
@@ -1854,7 +1977,19 @@ async function fastTickCycle() {
     const now = Date.now();
     const bestBid = Number(futuresPrice.orderbook?.bestBid) > 0 ? Number(futuresPrice.orderbook.bestBid) : null;
     const bestAsk = Number(futuresPrice.orderbook?.bestAsk) > 0 ? Number(futuresPrice.orderbook.bestAsk) : null;
-    _state.lastQuote = { price: currentPrice, bid: bestBid, ask: bestAsk, ts: now };
+    _state.lastQuote = {
+      price: currentPrice,
+      bid: bestBid,
+      ask: bestAsk,
+      ts: now,
+      receivedTs: futuresPrice.receivedTs || now,
+      contractId: futuresPrice.contractId || futuresPrice.symbol || null,
+      symbol: futuresPrice.symbol || futuresPrice.contractId || null,
+      orderbook: futuresPrice.orderbook || null,
+      source: futuresPrice.source || null,
+      isFallback: Boolean(futuresPrice.isFallback),
+      isCached: Boolean(futuresPrice.isCached),
+    };
 
     _state.priceTicks.push({ time: now, price: currentPrice });
 
@@ -2400,6 +2535,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
 
     const decision = tradeDecision.calculateConfidence({
       candle: candle5m,
+      allCandles: _state.processedCandles.length >= 6 ? _state.processedCandles : all5mCandles,
       direction: dir,
       indicators: indicators5m,
       marketContext: _state.lastMarketContext,
@@ -2410,6 +2546,18 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
 
     if (decision.shouldTrade && decision.confidence >= 60 && !decision.hardBlock) {
       if (_state.position === 'NONE') {
+        const v14Gate5m = getV14ExecutionBridge().evaluateLegacyEntry({
+          source: '5M_BREAKOUT',
+          side: dir,
+          entryPrice: entry,
+          isReverse: false,
+          bars: _state.processedCandles.length >= 3 ? _state.processedCandles : all5mCandles,
+          candle: candle5m,
+        }, _v14ShadowRunner?.lastDecision || null);
+        if (!v14Gate5m.allowed) {
+          console.log(`   🛡️ [V14 ExecutionBridge] Blocked 5M Breakout ${dir} @ ${entry}: ${v14Gate5m.reasonCode}`);
+          return;
+        }
         let entry5mOpened = !config.entradeDemoEnabled;
         let actualEntry5m = entry;
         const isLong5m = dir === 'LONG';
@@ -2535,14 +2683,22 @@ async function pollCycle() {
     await _ensureMorningReconciledForToday();
     _syncStateFromOms();
 
-    const [rawIntraday1m, rawIntraday5m, oiData, rawVN301m, pillarAnalysis, liquidityInfo] = await Promise.all([
+    const v14Active = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') ||
+      entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY') ||
+      entradeConfig.isFlagEnabled('V14_EXECUTION_ENABLED');
+
+    const [rawIntraday1m, rawIntraday5m, oiData, rawVN301m, pillarAnalysis, liquidityInfo, ssiFlow] = await Promise.all([
       dataFetcher.fetchIntraday1m('VN30F1M'),
       dataFetcher.fetchIntraday5m('VN30F1M'),
       dataFetcher.fetchDerivativesOIData(),
       dataFetcher.fetchVN30Intraday1m().catch(() => null),
       pillarMonitor.analyzePillars(_state.position !== 'NONE' ? _state.position : null).catch(() => null),
       intradaySignalEngine.calculateMarketLiquiditySpeed().catch(() => null),
+      v14Active ? orderFlowTracker.fetchSSIMatchedFlow('VN30F1M').catch(() => null) : Promise.resolve(null),
     ]);
+    if (ssiFlow) {
+      _state.lastSsiFlow = ssiFlow;
+    }
 
     const nowSec = Math.floor(Date.now() / 1000);
 
@@ -2620,7 +2776,27 @@ async function pollCycle() {
             } catch (e) { /* safe sync */ }
 
             await tapeAccelerationEngine.onCandleClosed(target1m, closed1m, oiData).catch(e => console.error('   ⚠️ [TapeEngine] candle error:', e.message));
-            _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr);
+            const v14Eval = _evaluateV14ShadowNonBlocking(target1m, closed1m, pillarAnalysis, dayMgr);
+
+            // V14 PRIMARY Execution Mode (FR-05: only fires when V14_EXECUTION_ENABLED=true & V14_EXECUTION_MODE=PRIMARY)
+            if (v14Eval && v14Eval.decision?.action === 'ENTER' && dayMgr && !dayMgr.activePosition && dayMgr.omsState === 'FLAT') {
+              const bridge = getV14ExecutionBridge();
+              if (bridge.isExecutionEnabled() && bridge.getExecutionMode() === 'PRIMARY') {
+                const execRes = await bridge.executePrimaryEntry(v14Eval, dayMgr, { orderTime: target1m.time });
+                if (execRes.executed) _syncStateFromOms();
+              }
+            }
+
+            // FR-08 / ARCH-05: Periodic batch & EOD Shadow Journal flush to Google Sheets (protects against Render Free disk wipes)
+            if (v14Eval) {
+              _v14CyclesSinceFlush += 1;
+              const todayKey = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
+              const isEodFlush = currentTime >= '14:29' && _v14LastFlushDate !== todayKey;
+              if (_v14CyclesSinceFlush >= 30 || isEodFlush) {
+                if (isEodFlush) _v14LastFlushDate = todayKey;
+                flushV14ShadowDigest().catch(err => console.warn('   ⚠️ [V14 Shadow Flush] warning:', err.message));
+              }
+            }
           }
         }
       }
@@ -2767,6 +2943,12 @@ function reset() {
   _state.lastPillarAnalysis = null;
   _state.lastMarketStructure = null;
   _state.lastLiquidityInfo = null;
+  _state.lastSsiFlow = null;
+  _state.lastQuote = null;
+  _v14ShadowRunner = null;
+  _v14ContextAdapter = null;
+  _v14ExecutionBridge = null;
+  _v14CyclesSinceFlush = 0;
   // Reset v8.0 Predictive & Dominance state
   dominanceClassifier.resetClassification();
   _state.lastDominanceResult = null;
@@ -2781,13 +2963,22 @@ function getState() {
   return { ..._state };
 }
 
+function _setTestState(patch = {}) {
+  Object.assign(_state, patch);
+}
+
 module.exports = {
   start,
   stop,
   reset,
   getState,
   getDayManager,
+  getV14ShadowRunner,
   getV14ShadowSummary,
+  getV14ExecutionBridge,
+  flushV14ShadowDigest,
+  _evaluateV14ShadowNonBlocking,
+  _setTestState,
   syncStateFromOms: _syncStateFromOms,
   pollCycle,
   fastTickCycle,

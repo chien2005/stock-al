@@ -22,6 +22,7 @@ const oiTracker = require('./oiTracker');
 const volumeScalper = require('./volumeScalper');
 const tapeAccelerationEngine = require('./tapeAccelerationEngine');
 const eveningPlanEngine = require('./eveningPlanEngine');
+const morningAnalystV2Service = require('./morningAnalystV2Service');
 const intradaySignalEngine = require('./intradaySignalEngine');
 const pillarMonitor = require('./pillarMonitor');
 const dominanceClassifier = require('./dominanceClassifier');
@@ -210,6 +211,12 @@ function stopVolumeScalper() {
   volumeScalper.stop();
 }
 
+// ─── MORNING ANALYST V2.0 JOB (08h05 T2-T6) ──────────────────
+async function runMorningAnalystV2Job(options = {}) {
+  if (!options.force && !isCurrentInstanceActive()) return null;
+  return morningAnalystV2Service.runMorningAnalystV2Job(options);
+}
+
 // ─── EVENING PLAN JOB (19h50) ────────────────────────────────
 async function runEveningPlanJob() {
   if (!isCurrentInstanceActive()) return;
@@ -241,6 +248,8 @@ module.exports = {
   runMarginCutoffJob,
   runPreATCJob,
   runPostATCJob,
+  // Morning Analyst V2.0 (08h05 T2-T6)
+  runMorningAnalystV2Job,
   // Evening Plan v7.0
   runEveningPlanJob,
   // Intraday Signal v7.0

@@ -21,6 +21,10 @@ services:
         value: "30 20 * * 1-5"
       - key: CRON_GLOBAL_SCHEDULE
         value: "0 8 * * *"
+      - key: CRON_MORNING_PLAN_SCHEDULE
+        value: "5 8 * * 1-5"
+      - key: GEMINI_MORNING_PLAN_MODEL
+        value: "gemini-2.5-pro"
       - key: CRON_TOP_BOUGHT_SCHEDULE
         value: "30 21 * * 1-5"
       - key: CRON_WEEKLY_SCHEDULE
@@ -71,6 +75,18 @@ services:
         value: "false"
       - key: V112_TRAINER
         value: "false"
+      - key: V14_SHADOW_ENABLED
+        value: "true"
+      - key: V14_LIQUIDITY_MAP_ENABLED
+        value: "true"
+      - key: V14_BEHAVIOR_RADAR_ENABLED
+        value: "true"
+      - key: V14_ADAPTIVE_ENTRY_ENABLED
+        value: "true"
+      - key: V14_EXECUTION_ENABLED
+        value: "false"
+      - key: V14_EXECUTION_MODE
+        value: "VETO_GATE"
       - key: TELEGRAM_BOT_TOKEN_AI2
         sync: false
       - key: TELEGRAM_BOT_TOKEN_AI3

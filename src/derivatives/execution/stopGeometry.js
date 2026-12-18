@@ -25,6 +25,21 @@ function roundTickNearest(price, tickSize = 0.1) {
 }
 
 /**
+ * Resolves regime-adaptive max stop ceiling (V15 FR-03 / ARCH-03).
+ * Allows wider stops up to 10.5–12.0pt in volatile/two-sided sessions while
+ * sizing down contracts to keep monetary risk per trade constant.
+ */
+function resolveRegimeMaxStopPoints(regime = null, fallbackMax = 8.5) {
+  const r = String(regime || '').toUpperCase();
+  if (r === 'VOLATILE_TWO_SIDED' || r === 'WIDE_RANGE_TWO_SIDED') return 12.0;
+  if (r === 'TRANSITION') return 10.5;
+  if (r === 'TREND_UP' || r === 'TREND_DOWN') return 9.5;
+  if (r === 'RANGE_NORMAL') return 8.5;
+  if (r === 'RANGE_LOW_LIQUIDITY') return 8.5;
+  return fallbackMax;
+}
+
+/**
  * Computes empirical/protective stop buffer outside structural invalidation.
  * buffer = max(minTick, spreadAllowance, adverseNoiseBuffer)
  */
@@ -370,6 +385,7 @@ function computeStopGeometry({
 module.exports = {
   computeStopGeometry,
   computeProtectiveBuffer,
+  resolveRegimeMaxStopPoints,
   roundTickDown,
   roundTickUp,
   roundTickNearest,

@@ -37,6 +37,7 @@ const {
   resetDerivativesState,
   startVolumeScalper,
   stopVolumeScalper,
+  runMorningAnalystV2Job,
   runEveningPlanJob,
   runIntradaySignalJob,
   resetIntradayState,
@@ -109,6 +110,7 @@ async function main() {
   ║   📋 Báo cáo: 09:30 | 11:30 | 13:30 | 14:00 | 14:20 | 14:50║
   ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║
+  ║   🌅 VN30F Morning Plan V2.0 (Gemini): 08:05 (T2–T6)      ║
   ║   🔮 Phái sinh VN30F: Active                              ║
   ╚═══════════════════════════════════════════════════════════╝
   `);
@@ -241,6 +243,23 @@ async function main() {
 
   // ─── 4. TTCK QUỐC TẾ + VÀNG (08:00 MỖI NGÀY) ─────────────────
   cron.schedule(config.cronGlobalSchedule, runDailyGlobalSummaryJob, {
+    scheduled: true,
+    timezone: config.timezone,
+  });
+
+  // ─── 4B. VN30F MORNING ANALYST V2.0 (08:05 SÁNG T2–T6) ──────
+  cron.schedule(config.cronMorningPlanSchedule, async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
+    if (isDuplicate('vn30fMorningPlanV2')) return;
+    try {
+      await runMorningAnalystV2Job({ sendTelegram: true });
+      jobLastSuccess['vn30fMorningPlanV2'] = Date.now();
+    } catch (err) {
+      jobLastError['vn30fMorningPlanV2'] = { time: Date.now(), message: err.message };
+      console.error('❌ [MorningAnalystV2 08:05]:', err.message);
+    }
+  }, {
     scheduled: true,
     timezone: config.timezone,
   });

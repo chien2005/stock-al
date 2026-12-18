@@ -18,6 +18,16 @@ function round2(n) {
   return Number(Number(n).toFixed(2));
 }
 
+function computePercentile(values, pct) {
+  const nums = (values || []).filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  if (nums.length === 0) return null;
+  const idx = (clamp(pct, 0, 100) / 100) * (nums.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return nums[lo];
+  return nums[lo] + (nums[hi] - nums[lo]) * (idx - lo);
+}
+
 const BEHAVIOR_STATES = Object.freeze({
   SELL_ABSORPTION: 'SELL_ABSORPTION',
   POSSIBLE_SELL_ABSORPTION: 'POSSIBLE_SELL_ABSORPTION',
@@ -37,15 +47,19 @@ class BehaviorTrapRadar {
   constructor(options = {}) {
     this.cfg = {
       lookbackBars: 12,
-      minSellVolForAbsorption: 900,
+      percentileWindowBars: 30,
+      absorptionVolPercentile: 80,     // FR-06: rolling P80 volume over last 30 bars
+      thinBookDepthPercentile: 20,     // FR-06: rolling P20 orderbook depth over last 30 samples
+      minSellVolForAbsorption: 900,    // fallback when rolling history < 10 bars
       minBuyVolForAbsorption: 900,
-      thinBookDepthThreshold: 120,     // total top bid+ask depth below this = thin book
+      thinBookDepthThreshold: 120,     // fallback when depth history < 8 samples
       vacuumMoveMinPts: 2.2,
       vacuumLowVolRatio: 0.70,
       sweepReclaimTolerancePts: 0.2,
       acceptanceMinBars: 2,
       ...(options.config || {}),
     };
+    this._depthHistory = [];
   }
 
   /**
@@ -107,6 +121,19 @@ class BehaviorTrapRadar {
     const lastRange = Math.max(0.1, (latest.high ?? latest.close) - (latest.low ?? latest.close));
     const netBody = Math.abs(latest.close - (latest.open ?? latest.close));
 
+    // FR-06: Percentile-Normalized dynamic thresholds (replaces rigid 900/120 constants)
+    const rolling30Bars = (bars || []).slice(-this.cfg.percentileWindowBars);
+    const rollingVols = rolling30Bars.map(b => Number(b.volume || 0)).filter(v => v > 0);
+    const volP80 = rollingVols.length >= 10
+      ? computePercentile(rollingVols, this.cfg.absorptionVolPercentile)
+      : null;
+    const dynamicSellAbsorptionMin = volP80 !== null
+      ? Math.max(150, Math.round(volP80 * 0.75))
+      : Math.max(this.cfg.minSellVolForAbsorption, avgVol * 0.55);
+    const dynamicBuyAbsorptionMin = volP80 !== null
+      ? Math.max(150, Math.round(volP80 * 0.75))
+      : Math.max(this.cfg.minBuyVolForAbsorption, avgVol * 0.55);
+
     const aggSell = Number(flow?.aggressiveSellVol ?? 0);
     const aggBuy = Number(flow?.aggressiveBuyVol ?? 0);
     const prevSell = Number(flow?.prevSellVol ?? 0);
@@ -118,16 +145,29 @@ class BehaviorTrapRadar {
     const totalDepth = depthAvailable
       ? (Number(orderbook.totalBidDepth || 0) + Number(orderbook.totalAskDepth || 0))
       : null;
+    if (totalDepth !== null && totalDepth > 0) {
+      this._depthHistory.push(totalDepth);
+      if (this._depthHistory.length > this.cfg.percentileWindowBars) {
+        this._depthHistory.shift();
+      }
+    }
+    const depthP20 = this._depthHistory.length >= 8
+      ? computePercentile(this._depthHistory, this.cfg.thinBookDepthPercentile)
+      : null;
+    const dynamicThinBookThreshold = depthP20 !== null
+      ? Math.max(30, Math.round(Math.min(this.cfg.thinBookDepthThreshold * 1.5, depthP20)))
+      : this.cfg.thinBookDepthThreshold;
+
     const spreadPts = depthAvailable && Number.isFinite(orderbook.spreadPts) ? Number(orderbook.spreadPts) : null;
     const isThinBook = depthAvailable && (
-      (totalDepth !== null && totalDepth > 0 && totalDepth <= this.cfg.thinBookDepthThreshold) ||
+      (totalDepth !== null && totalDepth > 0 && totalDepth <= dynamicThinBookThreshold) ||
       (spreadPts !== null && spreadPts >= 0.6)
     );
     const largeMoveLowVol = (netBody >= this.cfg.vacuumMoveMinPts || lastRange >= this.cfg.vacuumMoveMinPts + 0.5) &&
       volRatio <= this.cfg.vacuumLowVolRatio;
 
     const isLiquidityVacuum = (isThinBook && (netBody >= 1.5 || lastRange >= 2.0)) ||
-      (largeMoveLowVol && (!depthAvailable || totalDepth <= this.cfg.thinBookDepthThreshold * 1.5));
+      (largeMoveLowVol && (!depthAvailable || totalDepth <= dynamicThinBookThreshold * 1.5));
 
     if (isLiquidityVacuum) {
       states.push(BEHAVIOR_STATES.LIQUIDITY_VACUUM);
@@ -148,7 +188,7 @@ class BehaviorTrapRadar {
     const smallDownImpact = (prev.close - latest.close) <= 0.6;
     const slightTickUp = latest.close > prev.close;
 
-    const heavySelling = aggressorKnown && aggSell >= Math.max(this.cfg.minSellVolForAbsorption, avgVol * 0.55) && delta < 0;
+    const heavySelling = aggressorKnown && aggSell >= Math.max(dynamicSellAbsorptionMin, avgVol * 0.55) && delta < 0;
     const bidReplenished = depthAvailable && Boolean(orderbook.bidReplenished);
 
     const sellRateDeclining = (aggressorKnown && prevSell > 0 && aggSell <= prevSell * 0.68) ||
@@ -186,7 +226,7 @@ class BehaviorTrapRadar {
     const smallUpImpact = (latest.close - prev.close) <= 0.6;
     const slightTickDown = latest.close < prev.close;
 
-    const heavyBuying = aggressorKnown && aggBuy >= Math.max(this.cfg.minBuyVolForAbsorption, avgVol * 0.55) && delta > 0;
+    const heavyBuying = aggressorKnown && aggBuy >= Math.max(dynamicBuyAbsorptionMin, avgVol * 0.55) && delta > 0;
     const askReplenished = depthAvailable && Boolean(orderbook.askReplenished);
     const buyRateDeclining = (aggressorKnown && prevBuy > 0 && aggBuy <= prevBuy * 0.68) ||
       flow?.buyRateTrend === 'DECLINING' ||
@@ -343,6 +383,12 @@ class BehaviorTrapRadar {
       confidence: round2(clamp(confidence, 0.15, 0.92)),
       depthUsed: depthAvailable,
       aggressorUsed: aggressorKnown,
+      dynamicThresholds: {
+        absorptionVolThreshold: dynamicSellAbsorptionMin,
+        thinBookDepthThreshold: dynamicThinBookThreshold,
+        volP80: volP80 !== null ? Math.round(volP80) : null,
+        depthP20: depthP20 !== null ? Math.round(depthP20) : null,
+      },
       invalidation: Array.from(new Set(invalidation)),
     };
   }
@@ -351,4 +397,5 @@ class BehaviorTrapRadar {
 module.exports = {
   BehaviorTrapRadar,
   BEHAVIOR_STATES,
+  computePercentile,
 };
