@@ -25,8 +25,16 @@ services:
         value: "5 8 * * 1-5"
       - key: GEMINI_MORNING_PLAN_MODEL
         value: "gemini-2.5-pro"
+      - key: NEWS_SILENT_COLLECT_ONLY
+        value: "true"
       - key: NEWS_POLL_INTERVAL_SECONDS
-        value: "90"
+        value: "120"
+      - key: NEWS_CACHE_TTL_HOURS
+        value: "24"
+      - key: CRON_NEWS_DIGEST_MORNING
+        value: "55 7 * * *"
+      - key: CRON_NEWS_DIGEST_EVENING
+        value: "0 20 * * *"
       - key: NEWS_MAX_PUSH_AGE_GLOBAL_MIN
         value: "45"
       - key: NEWS_MAX_PUSH_AGE_VN_MIN

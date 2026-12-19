@@ -109,6 +109,10 @@ const config = {
   // Cron: VN30F Morning Analyst V2.0 (08:05 sáng T2-T6, Gemini mới nhất + Tin thế giới + GAP ATO/ATC)
   cronMorningPlanSchedule: process.env.CRON_MORNING_PLAN_SCHEDULE || '5 8 * * 1-5',
 
+  // Cron: AI News Digest Tổng Hợp Tin Tức + CP Liên Quan + Backtest hằng ngày (07:55 sáng & 20:00 tối)
+  cronNewsDigestMorning: process.env.CRON_NEWS_DIGEST_MORNING || '55 7 * * *',
+  cronNewsDigestEvening: process.env.CRON_NEWS_DIGEST_EVENING || '0 20 * * *',
+
   // Cron: Phân tích đầu tuần (đọc trực tiếp từ userConfig.js)
   cronWeeklySchedule: userConfig.cronWeeklySchedule,
 

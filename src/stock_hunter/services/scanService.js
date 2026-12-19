@@ -445,20 +445,22 @@ async function runIntradayShockCheck({ sendTelegram = true, bypassSessionGuard =
 }
 
 /**
- * V5.2: Luồng quét Tin Nóng Thế Giới & Nội Địa 24/24 (90s/lần)
- * - Nguồn trực tiếp Tier-1 Quốc tế (FinancialJuice, CNBC, SeekingAlpha, MarketWatch, BBC, OilPrice, GNews 1h) + VN
- * - Chỉ bắn Telegram khi tin ĐỦ TƯƠI (<=45p Global / <=75p VN, cold-boot <=20p/30p) + impactStrength >= 8 + KHÔNG TRÙNG SỰ KIỆN 12H!
+ * V5.3: Luồng thu thập Tin Nóng Thế Giới & Nội Địa 24/24 lưu ngầm vào hệ thống (System News Notes)
+ * - Mặc định (newsSilentCollectOnly=true): KHÔNG bắn lẻ tẻ từng tin vài phút 1 lần -> lưu ngầm để AI Agent tổng hợp lúc 07:55 & 20:00!
+ * - Chỉ bắn lẻ ngay khi operator chủ động tắt NEWS_SILENT_COLLECT_ONLY=false.
  */
-async function runNewsCatalystPoll({ sendTelegram = true } = {}) {
+async function runNewsCatalystPoll({ sendTelegram = false } = {}) {
   if (_newsPollInFlight) {
     return { skipped: true, reason: 'IN_FLIGHT', breakingToPush: [], activeCatalysts: loadNewsCatalystCache().catalysts || [] };
   }
   _newsPollInFlight = true;
   try {
     const res = await pollVietnamNewsCatalysts({ useAI: true });
+    const silentOnly = STOCK_HUNTER_CONFIG.notifications.newsSilentCollectOnly !== false;
+    const allowPush = Boolean(sendTelegram) && !silentOnly;
     const breaking = Array.isArray(res.breakingToPush) ? res.breakingToPush : [];
 
-    if (sendTelegram && breaking.length > 0) {
+    if (allowPush && breaking.length > 0) {
       const stateStore = getStateStore();
       const nowMs = Date.now();
       const toNotify = breaking.filter(c => stateStore.shouldSend(`NEWS_${c.newsId}`, 24 * 3600 * 1000, nowMs));
@@ -470,11 +472,11 @@ async function runNewsCatalystPoll({ sendTelegram = true } = {}) {
         for (const c of toNotify) {
           stateStore.markSent(`NEWS_${c.newsId}`, nowMs);
         }
-        console.log(`🚨 [NewsRadar 24/7] Đã bắn ${Math.min(3, toNotify.length)} tin nóng tới group Cơ sở: ${toNotify.slice(0, 3).map(x => `[${x.region}/${x.ageMinutes}m] ${x.titleVi || x.title}`).join(' | ')}`);
+        console.log(`🚨 [NewsRadar 24/7] Đã bắn ${Math.min(3, toNotify.length)} tin nóng tới group Cơ sở.`);
       }
     }
 
-    return res;
+    return { ...res, silentCollected: silentOnly };
   } finally {
     _newsPollInFlight = false;
   }

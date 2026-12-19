@@ -24,6 +24,7 @@ const {
   runFastPositionGuardian,
   runIntradayShockCheck,
   runNewsCatalystPoll,
+  runScheduledNewsDigest,
   refreshPreMarketCache,
   STOCK_HUNTER_CONFIG,
   SEED_INSTRUMENTS,
@@ -108,7 +109,8 @@ async function main() {
   ║   🇻🇳  VN STOCK BOT — AI STOCK HUNTER T+ v5.1 & VN30F      ║
   ╠═══════════════════════════════════════════════════════════╣
   ║   🧠 Cơ sở AI Agent: DNA | Multi-Day Memory | T+5 Learn   ║
-  ║   📊 Realtime: 3m Shock | 90s News 24/7 | 15m | 45s Guard║
+  ║   📊 Realtime: 3m Shock | 24/7 News Notes | 15m | 45s    ║
+  ║   📰 AI Tổng hợp Tin+CP & Backtest: 07:55 & 20:00 (2x)   ║
   ║   📋 Báo cáo: 09:30 | 11:30 | 13:30 | 14:00 | 14:20 | 14:50║
   ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║
@@ -127,7 +129,7 @@ async function main() {
         `🕐 ${startupTime}\n` +
         `📊 Universe: ${SEED_INSTRUMENTS.length} mã | Chế độ: <b>${STOCK_HUNTER_CONFIG.mode.toUpperCase()}</b>\n` +
         `⏰ Báo cáo chính: ${STOCK_HUNTER_CONFIG.market.reports.join(' | ')}\n` +
-        `📰 Tin nóng Thế Giới & VN 24/24: mỗi ${STOCK_HUNTER_CONFIG.proactive.newsPollSeconds || 90}s (chỉ bắn tin tươi ≤45p)\n` +
+        `📰 Tin tức 24/24 lưu ngầm → AI Tổng hợp CP & Backtest: <b>07:55 sáng &amp; 20:00 tối</b> (tự xóa cache sau 24h)\n` +
         `🛡️ Fast Position Guardian: mỗi 45s trong phiên`
       );
       if (
@@ -224,12 +226,14 @@ async function main() {
     }
   }, { scheduled: true, timezone: config.timezone });
 
-  // Quét Tin Nóng Thế Giới (FinancialJuice, CNBC, SeekingAlpha, MarketWatch, BBC, OilPrice, GNews 1h) + VN 24/24 kể cả đêm & T7-CN!
-  const newsPollSeconds = Math.max(30, STOCK_HUNTER_CONFIG.proactive.newsPollSeconds || 90);
+  // Thu thập Tin Tức Thế Giới + VN 24/24 LƯU NGẦM vào hệ thống (KHÔNG bắn lẻ tẻ từng phút)
+  // Chỉ bắn 2 bản tin tổng hợp AI Agent + CP liên quan + Backtest hằng ngày lúc 07:55 sáng & 20:00 tối, sau đó tự dọn cache >24h!
+  const newsPollSeconds = Math.max(30, STOCK_HUNTER_CONFIG.proactive.newsPollSeconds || 120);
+  const silentCollectOnly = STOCK_HUNTER_CONFIG.notifications.newsSilentCollectOnly !== false;
   const runBreakingNews247 = async () => {
     if (!isCurrentInstanceActive()) return;
     try {
-      await runNewsCatalystPoll({ sendTelegram: true });
+      await runNewsCatalystPoll({ sendTelegram: !silentCollectOnly });
       jobLastSuccess['shNews247'] = Date.now();
     } catch (err) {
       jobLastError['shNews247'] = { time: Date.now(), message: err.message };
@@ -238,7 +242,32 @@ async function main() {
   };
   setTimeout(runBreakingNews247, 12 * 1000);
   newsRadarTimer = setInterval(runBreakingNews247, newsPollSeconds * 1000);
-  console.log(`📰 [NewsRadar 24/7] Active 24/24 (T2–CN): mỗi ${newsPollSeconds}s | Global ≤${STOCK_HUNTER_CONFIG.notifications.newsMaxPushAgeGlobalMinutes}p, VN ≤${STOCK_HUNTER_CONFIG.notifications.newsMaxPushAgeVnMinutes}p`);
+  console.log(`📰 [NewsRadar 24/7] Thu thập ngầm 24/24 (mỗi ${newsPollSeconds}s, silent=${silentCollectOnly}) -> AI Digest: 07:55 & 20:00 (auto-clean >24h)`);
+
+  // ─── 2C. AI AGENT TỔNG HỢP TIN TỨC + CP LIÊN QUAN + BACKTEST (07:55 SÁNG & 20:00 TỐI) ──
+  cron.schedule(config.cronNewsDigestMorning, async () => {
+    if (!isCurrentInstanceActive()) return;
+    if (isDuplicate('shNewsDigestMorning')) return;
+    try {
+      await runScheduledNewsDigest({ slotType: 'MORNING', sendTelegram: true, useAI: true });
+      jobLastSuccess['shNewsDigestMorning'] = Date.now();
+    } catch (err) {
+      jobLastError['shNewsDigestMorning'] = { time: Date.now(), message: err.message };
+      console.error('❌ [NewsDigest 07:55]:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  cron.schedule(config.cronNewsDigestEvening, async () => {
+    if (!isCurrentInstanceActive()) return;
+    if (isDuplicate('shNewsDigestEvening')) return;
+    try {
+      await runScheduledNewsDigest({ slotType: 'EVENING', sendTelegram: true, useAI: true });
+      jobLastSuccess['shNewsDigestEvening'] = Date.now();
+    } catch (err) {
+      jobLastError['shNewsDigestEvening'] = { time: Date.now(), message: err.message };
+      console.error('❌ [NewsDigest 20:00]:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
 
   // ─── 3. FAST POSITION GUARDIAN (45s/lần trong phiên) ────────
   guardianTimer = setInterval(async () => {

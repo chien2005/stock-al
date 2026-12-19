@@ -28,6 +28,7 @@ const {
   marketDataProvider,
   smartMoneyProvider,
   vnNewsRadarService,
+  newsDigestAgentService,
   features,
   zones,
   supplyDemand,
@@ -94,6 +95,8 @@ function startBotHandler() {
     bot.onText(/^\/nganh/i, handleSectorCommand);
     bot.onText(/^\/kietban/i, handleSpecialWatchCommand);
     bot.onText(/^\/(tin|tinnong|news|breaking)\b/i, handleNewsCatalystCommand);
+    bot.onText(/^\/(tintonghop|newsdigest|tonghoptin)\b/i, handleNewsDigestCommand);
+    bot.onText(/^\/(newsbacktest|btnews|backtesttin)\b/i, handleNewsBacktestCommand);
     bot.onText(/^\/som\b/i, handleEarlyRadarCommand);
     bot.onText(/^\/shock\b/i, handleShockCommand);
     bot.onText(/^\/hoso\s+(.+)/i, handleStockDossierCommand);
@@ -595,6 +598,38 @@ async function handleNewsCatalystCommand(msg) {
     await sendSafeTelegramMessage(chatId, lines.join('\n'));
   } catch (e) {
     await bot.sendMessage(chatId, `❌ Lỗi đọc tin nóng: ${e.message}`);
+  }
+}
+
+async function handleNewsDigestCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const vnHour = new Date(new Date().toLocaleString('en-US', { timeZone: config.timezone })).getHours();
+    const slotType = vnHour >= 15 ? 'EVENING' : 'MORNING';
+    await bot.sendMessage(chatId, `🧠 Đang tổng hợp kho Note Tin Tức 24h + phân tích CP liên quan & chấm Backtest AI Agent (${slotType === 'MORNING' ? 'Sáng' : 'Tối'})...`);
+    const res = await newsDigestAgentService.runScheduledNewsDigest({
+      slotType,
+      sendTelegram: false,
+      useAI: true,
+    });
+    await sendSafeTelegramMessage(chatId, res.message);
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi chạy tổng hợp tin tức AI: ${e.message}`);
+  }
+}
+
+async function handleNewsBacktestCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const dailyCache = marketDataProvider.loadDailyCache();
+    const scorecard = newsDigestAgentService.evaluatePendingBacktests({
+      dailyBarsBySymbol: dailyCache?.barsBySymbol || {},
+      asOf: new Date(),
+    });
+    const text = newsDigestAgentService.formatBacktestSummaryMessage(scorecard);
+    await sendSafeTelegramMessage(chatId, text);
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc bảng Backtest AI Tin tức: ${e.message}`);
   }
 }
 

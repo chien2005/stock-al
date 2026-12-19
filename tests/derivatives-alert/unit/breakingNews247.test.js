@@ -14,6 +14,8 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('assert');
 const newsRadar = require('../../../src/stock_hunter/data/vnNewsRadarService');
+const newsDigest = require('../../../src/stock_hunter/services/newsDigestAgentService');
+const { STOCK_HUNTER_CONFIG } = require('../../../src/stock_hunter/config/stockHunterConfig');
 const { formatBreakingNewsAlert } = require('../../../src/stock_hunter/services/notifierService');
 
 describe('Breaking News 24/7 Radar (V5.2)', () => {
@@ -226,5 +228,194 @@ describe('Breaking News 24/7 Radar (V5.2)', () => {
     const indexSrc = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'src', 'index.js'), 'utf8');
     assert(!indexSrc.includes('*/5 7-15,19-21 * * 1-5'), 'Phải gỡ bỏ cron cũ bị mù 22h-07h & T7-CN');
     assert(indexSrc.includes('newsRadarTimer = setInterval(runBreakingNews247'), 'Phải chạy 24/7 interval');
+  });
+
+  it('NEWS247-07: Silent System News Notes lưu ngầm mặc định & gộp tin trùng EN/VI', () => {
+    assert.strictEqual(STOCK_HUNTER_CONFIG.notifications.newsSilentCollectOnly, true, 'Mặc định phải lưu ngầm, không bắn lẻ tẻ');
+    const nowMs = Date.parse('2026-12-19T12:00:00Z');
+    // Reset tạm trong test rồi kiểm chứng upsert + gộp trùng ngữ nghĩa
+    newsRadar.saveNewsNotesStore({ updatedAt: null, lastCleanupAt: null, lastDigestBySlot: {}, notes: [] });
+    newsRadar.upsertNewsNotes([
+      {
+        newsId: 'n_en_boj',
+        region: 'GLOBAL',
+        source: 'CNBC_Economy',
+        title: 'Bank of Japan raises interest rates to fresh 31-year high',
+        titleVi: 'BOJ tăng lãi suất lên đỉnh 31 năm',
+        publishedMs: nowMs - 2 * 3600 * 1000,
+        impactScope: 'MACRO',
+        sentiment: 'BEARISH',
+        impactStrength: 9,
+        affectedSectors: ['BANK', 'SECURITIES'],
+        affectedSymbols: ['VCB', 'SSI'],
+        horizon: 'INTRADAY_SHOCK',
+        oneLineTakeaway: 'Áp lực rút vốn carry-trade & tỷ giá',
+      },
+      {
+        newsId: 'n_vi_boj_dup',
+        region: 'VN',
+        source: 'VnEconomy_CK',
+        title: 'BOJ tăng lãi suất lên cao nhất 31 năm',
+        titleVi: 'BOJ tăng lãi suất lên cao nhất 31 năm',
+        publishedMs: nowMs - 30 * 60 * 1000,
+        impactScope: 'MACRO',
+        sentiment: 'BEARISH',
+        impactStrength: 8,
+        affectedSectors: ['BANK'],
+        affectedSymbols: ['VCB'],
+        horizon: 'SHORT_TERM_TPLUS',
+        oneLineTakeaway: 'Báo VN dịch lại tin BOJ',
+      },
+      {
+        newsId: 'n_oil_shock',
+        region: 'GLOBAL',
+        source: 'OilPrice',
+        title: 'Brent crude surges above $92 amid Strait of Hormuz tanker attacks',
+        titleVi: 'Dầu Brent vọt qua 92 USD do căng thẳng eo biển Hormuz',
+        publishedMs: nowMs - 45 * 60 * 1000,
+        impactScope: 'SECTOR',
+        sentiment: 'BULLISH',
+        impactStrength: 9,
+        affectedSectors: ['OIL_GAS'],
+        affectedSymbols: ['GAS', 'PVD'],
+        horizon: 'INTRADAY_SHOCK',
+        oneLineTakeaway: 'Nhóm dầu khí thượng nguồn hưởng lợi trực tiếp',
+      },
+    ], nowMs);
+
+    const pending = newsRadar.getPendingNewsNotes({ maxAgeHours: 24, nowMs });
+    assert.strictEqual(pending.length, 2, '2 tin BOJ EN/VI cùng sự kiện phải gộp thành 1 note duy nhất');
+    const bojNote = pending.find(n => n.newsId === 'n_en_boj');
+    assert(bojNote && bojNote.corroboratingSources.includes('VnEconomy_CK'), 'Phải ghi nhận nguồn xác thực chéo');
+  });
+
+  it('NEWS247-08: Daily Backtest Engine chấm điểm HIT/MISS chính xác & tự sinh bài học cho AI', () => {
+    const asOfDay1 = new Date('2026-12-18T00:55:00Z'); // 07:55 VN ngày 18/12
+    const asOfDay2 = new Date('2026-12-19T00:55:00Z'); // 07:55 VN ngày 19/12
+    const mockLedger = { updatedAt: null, records: [] };
+    const snapMap = new Map([
+      ['GAS', { symbol: 'GAS', sector: 'OIL_GAS', priceVnd: 70000 }],
+      ['FPT', { symbol: 'FPT', sector: 'TECH', priceVnd: 140000 }],
+      ['SSI', { symbol: 'SSI', sector: 'SECURITIES', priceVnd: 26000 }],
+    ]);
+
+    const updatedLedger = newsDigest.recordDigestPredictions({
+      slotKey: '2026-12-18_MORNING',
+      slotType: 'MORNING',
+      targetSessionDate: '2026-12-18',
+      marketBias: 'DIVERGENT',
+      vnindexRefClose: 1270,
+      bullishStocks: [
+        { symbol: 'GAS', sector: 'OIL_GAS', thesis: 'Giá dầu tăng sốc' },
+        { symbol: 'FPT', sector: 'TECH', thesis: 'Tin AI tích cực' },
+      ],
+      bearishStocks: [
+        { symbol: 'SSI', sector: 'SECURITIES', thesis: 'Áp lực lãi suất BOJ' },
+      ],
+      snapshotsBySymbol: snapMap,
+      asOf: asOfDay1,
+      ledgerOverride: mockLedger,
+    });
+
+    const dailyBars = {
+      VNINDEX: [{ dateStr: '2026-12-18', close: 1265 }], // -0.39%
+      GAS: [{ dateStr: '2026-12-18', close: 72800 }],    // +4.0% -> BULLISH HIT
+      FPT: [{ dateStr: '2026-12-18', close: 137200 }],   // -2.0% -> BULLISH MISS
+      SSI: [{ dateStr: '2026-12-18', close: 25350 }],    // -2.5% -> BEARISH HIT
+    };
+
+    const scorecard = newsDigest.evaluatePendingBacktests({
+      dailyBarsBySymbol: dailyBars,
+      asOf: asOfDay2,
+      ledgerOverride: updatedLedger,
+    });
+
+    assert.strictEqual(scorecard.totalEvaluated14d, 3);
+    assert.strictEqual(scorecard.hits14d, 2, 'GAS (Bull +4%) & SSI (Bear -2.5%) phải HIT');
+    assert.strictEqual(scorecard.misses14d, 1, 'FPT (Bull -2%) phải MISS');
+    assert.strictEqual(scorecard.winRate14dPct, 66.7);
+    assert(scorecard.bestCall && scorecard.bestCall.symbol === 'GAS');
+    assert(scorecard.worstCall && scorecard.worstCall.symbol === 'FPT');
+    assert(scorecard.selfLearningLesson.length > 20);
+  });
+
+  it('NEWS247-09: AI Digest Formatter (07:55 & 20:00) hiển thị CP liên quan, Backtest & thống kê dọn sạch 24h', () => {
+    const now = new Date('2026-12-19T00:55:00Z');
+    const notes = newsRadar.getPendingNewsNotes({ maxAgeHours: 24, nowMs: now.getTime() });
+    const fakeBars = {
+      GAS: Array.from({ length: 22 }, (_, i) => ({ dateStr: `2026-11-${String(i + 1).padStart(2, '0')}`, close: 68000 + i * 200 })),
+      VCB: Array.from({ length: 22 }, (_, i) => ({ dateStr: `2026-11-${String(i + 1).padStart(2, '0')}`, close: 92000 - i * 100 })),
+    };
+    const snaps = newsDigest.buildRelatedStockSnapshots(notes, fakeBars, {});
+    const snapMap = new Map(snaps.map(s => [s.symbol, s]));
+    const synth = newsDigest.buildFallbackSynthesis({ slotType: 'MORNING', notes, snapshots: snaps, scorecard: null });
+    const msg = newsDigest.formatNewsDigestTelegramMessage({
+      slotType: 'MORNING',
+      asOf: now,
+      notesCount: notes.length,
+      globalNotesCount: 2,
+      vnNotesCount: 0,
+      synthesis: synth,
+      snapshotsBySymbol: snapMap,
+      scorecard: { totalEvaluated14d: 3, hits14d: 2, misses14d: 1, flats14d: 0, winRate14dPct: 66.7, bullAvgRetPct: 1.0, bearAvgRetPct: -2.5, latestEvaluatedRecord: null },
+      cleanupStats: { removedNotes: 5, removedCatalysts: 4, remainingNotes: 2 },
+    });
+
+    assert(msg.includes('TỔNG HỢP TIN TỨC SÁNG &amp; AI AGENT (07:55)'));
+    assert(msg.includes('CỔ PHIẾU LIÊN QUAN HƯỞNG LỢI'));
+    assert(msg.includes('BACKTEST AI AGENT HẰNG NGÀY'));
+    assert(msg.includes('66.7%'));
+    assert(msg.includes('Tự động làm sạch hệ thống (&gt;24h)'));
+  });
+
+  it('NEWS247-10: Auto-Clean 24h xóa sạch toàn bộ note & cache tin tức cũ > 24h, giữ lại tin mới < 24h', () => {
+    const nowMs = Date.parse('2026-12-20T13:00:00Z');
+    const oldMs = nowMs - 26 * 3600 * 1000; // 26h trước -> PHẢI XÓA
+    const freshMs = nowMs - 3 * 3600 * 1000; // 3h trước -> GIỮ LẠI
+
+    newsRadar.saveNewsNotesStore({
+      updatedAt: new Date(oldMs).toISOString(),
+      lastCleanupAt: null,
+      lastDigestBySlot: {},
+      notes: [
+        { newsId: 'old_1', title: 'Old note 26h ago', publishedMs: oldMs, collectedMs: oldMs, impactStrength: 9 },
+        { newsId: 'fresh_1', title: 'Fresh note 3h ago', publishedMs: freshMs, collectedMs: freshMs, impactStrength: 8 },
+      ],
+    });
+    newsRadar.saveNewsCatalystCache({
+      updatedAt: new Date(oldMs).toISOString(),
+      seenIds: ['old_1', 'old_seen_only', 'fresh_1'],
+      seenMap: { old_1: oldMs, old_seen_only: oldMs, fresh_1: freshMs },
+      pushedHistory: [{ newsId: 'old_1', pushedAtMs: oldMs }],
+      catalysts: [
+        { newsId: 'old_1', title: 'Old cat', publishedMs: oldMs, impactStrength: 9 },
+        { newsId: 'fresh_1', title: 'Fresh cat', publishedMs: freshMs, impactStrength: 8 },
+      ],
+    });
+
+    const stats = newsRadar.cleanupExpiredNewsData({ maxAgeHours: 24, nowMs });
+    assert.strictEqual(stats.removedNotes, 1);
+    assert.strictEqual(stats.remainingNotes, 1);
+    assert.strictEqual(stats.removedCatalysts, 1);
+    assert.strictEqual(stats.remainingCatalysts, 1);
+    assert.strictEqual(stats.removedSeenIds, 2);
+
+    const afterNotes = newsRadar.loadNewsNotesStore(true);
+    assert.strictEqual(afterNotes.notes.length, 1);
+    assert.strictEqual(afterNotes.notes[0].newsId, 'fresh_1');
+    const afterCats = newsRadar.loadNewsCatalystCache(true);
+    assert.strictEqual(afterCats.catalysts.length, 1);
+    assert.strictEqual(afterCats.pushedHistory.length, 0);
+  });
+
+  it('NEWS247-11: Scheduler 07:55 & 20:00 + Render Config wiring đầy đủ', () => {
+    const indexSrc = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'src', 'index.js'), 'utf8');
+    const renderYaml = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'render.yaml'), 'utf8');
+    assert(indexSrc.includes('config.cronNewsDigestMorning'), 'Phải gắn lịch tổng hợp sáng 07:55');
+    assert(indexSrc.includes('config.cronNewsDigestEvening'), 'Phải gắn lịch tổng hợp tối 20:00');
+    assert(indexSrc.includes('runScheduledNewsDigest'), 'Phải gọi runScheduledNewsDigest');
+    assert(renderYaml.includes('NEWS_SILENT_COLLECT_ONLY'));
+    assert(renderYaml.includes('55 7 * * *'));
+    assert(renderYaml.includes('0 20 * * *'));
   });
 });

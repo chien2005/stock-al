@@ -33,6 +33,7 @@ const { ShadowTrackerService } = require('./services/shadowTrackerService');
 const contextBridge = require('./services/contextBridge');
 const journalSyncService = require('./services/journalSyncService');
 const notifierService = require('./services/notifierService');
+const newsDigestAgentService = require('./services/newsDigestAgentService');
 const scanService = require('./services/scanService');
 const stockLearning = require('./learning/stockAgentMemoryBridge');
 
@@ -72,6 +73,8 @@ module.exports = {
   contextBridge,
   journalSyncService,
   notifierService,
+  newsDigestAgentService,
+  runScheduledNewsDigest: newsDigestAgentService.runScheduledNewsDigest,
   stockLearning,
   ...scanService,
 };

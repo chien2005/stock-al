@@ -178,13 +178,15 @@ const STOCK_HUNTER_CONFIG = {
     newsAlertMinStrength: parseInt(process.env.NEWS_ALERT_MIN_STRENGTH || '8', 10),
     newsMaxPushAgeGlobalMinutes: parseInt(process.env.NEWS_MAX_PUSH_AGE_GLOBAL_MIN || '45', 10),
     newsMaxPushAgeVnMinutes: parseInt(process.env.NEWS_MAX_PUSH_AGE_VN_MIN || '75', 10),
+    newsSilentCollectOnly: process.env.NEWS_SILENT_COLLECT_ONLY !== 'false', // Mặc định true: lưu ngầm 24/7, chỉ bắn tổng hợp 07:55 & 20:00
+    newsCacheTtlHours: parseInt(process.env.NEWS_CACHE_TTL_HOURS || '24', 10),
   },
 
-  // V4.0/V5.2: Proactive Inflection, ATR-Normalized Patterns & 24/7 Realtime Breaking Catalyst Engine
+  // V4.0/V5.3: Proactive Inflection, ATR-Normalized Patterns & 24/7 Silent News Notes + 2x/Day AI Digest
   proactive: {
     shockPollMinutes: 3,
-    newsPollSeconds: Math.max(30, parseInt(process.env.NEWS_POLL_INTERVAL_SECONDS || '90', 10)),
-    newsPollMinutes: 1.5,
+    newsPollSeconds: Math.max(30, parseInt(process.env.NEWS_POLL_INTERVAL_SECONDS || '120', 10)),
+    newsPollMinutes: 2,
     earlyRadarSlots: ['10:30', '13:45', '14:10'],
     shockBreadthFlipPct: 0.30,       // >= 30% mã bật >= 0.5*ATR trong 15 phút
     shockReboundCountMin: 25,        // hoặc >= 25 mã rút chân >= 1.1*ATR / đảo đỏ->xanh

@@ -24,6 +24,7 @@ const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 
 const DATA_DIR = path.join(__dirname, '..', '..', '..', 'data');
 const CATALYST_FILE = path.join(DATA_DIR, 'sh_news_catalysts.json');
+const NOTES_FILE = path.join(DATA_DIR, 'sh_news_notes.json');
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
   'Accept': 'application/rss+xml, application/xml, text/xml, application/json, */*',
@@ -201,6 +202,7 @@ const CANONICAL_TOPIC_RULES = [
 
 const SEED_SYMBOL_SET = new Set(SEED_INSTRUMENTS.map(i => i.symbol));
 let _catalystMemory = null;
+let _newsNotesMemory = null;
 const _feedHttpCache = new Map(); // url -> { etag, lastModified }
 let _runtimeStats = {
   startedAt: new Date().toISOString(),
@@ -679,14 +681,16 @@ function loadNewsCatalystCache(forceDisk = false) {
         _catalystMemory = {
           updatedAt: parsed.updatedAt || null,
           seenIds: Array.isArray(parsed.seenIds) ? parsed.seenIds : [],
+          seenMap: parsed.seenMap && typeof parsed.seenMap === 'object' ? parsed.seenMap : {},
           pushedHistory: Array.isArray(parsed.pushedHistory) ? parsed.pushedHistory : [],
           catalysts: parsed.catalysts,
+          lastCleanupAt: parsed.lastCleanupAt || null,
         };
         return _catalystMemory;
       }
     }
   } catch (e) { /* fallback */ }
-  _catalystMemory = { updatedAt: null, seenIds: [], pushedHistory: [], catalysts: [] };
+  _catalystMemory = { updatedAt: null, seenIds: [], seenMap: {}, pushedHistory: [], catalysts: [], lastCleanupAt: null };
   return _catalystMemory;
 }
 
@@ -698,6 +702,234 @@ function saveNewsCatalystCache(obj) {
     fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
     fs.renameSync(tmp, CATALYST_FILE);
   } catch (e) { /* ignore */ }
+}
+
+/**
+ * Hệ thống Note Tin Tức lưu ngầm (sh_news_notes.json)
+ * Gom toàn bộ tin tức Global + VN suốt 24h (không bắn lẻ tẻ) để AI Agent tổng hợp lúc 07:55 & 20:00,
+ * sau đó tự động xóa sạch dữ liệu & cache cũ hơn 24h!
+ */
+function loadNewsNotesStore(forceDisk = false) {
+  if (!forceDisk && _newsNotesMemory) return _newsNotesMemory;
+  try {
+    if (fs.existsSync(NOTES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(NOTES_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.notes)) {
+        _newsNotesMemory = {
+          updatedAt: parsed.updatedAt || null,
+          lastCleanupAt: parsed.lastCleanupAt || null,
+          lastDigestBySlot: parsed.lastDigestBySlot && typeof parsed.lastDigestBySlot === 'object' ? parsed.lastDigestBySlot : {},
+          notes: parsed.notes,
+        };
+        return _newsNotesMemory;
+      }
+    }
+  } catch (e) { /* fallback */ }
+  _newsNotesMemory = { updatedAt: null, lastCleanupAt: null, lastDigestBySlot: {}, notes: [] };
+  return _newsNotesMemory;
+}
+
+function saveNewsNotesStore(obj) {
+  _newsNotesMemory = obj;
+  try {
+    ensureDataDir();
+    const tmp = `${NOTES_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf8');
+    fs.renameSync(tmp, NOTES_FILE);
+  } catch (e) { /* ignore */ }
+}
+
+function upsertNewsNotes(items = [], nowMs = Date.now()) {
+  if (!Array.isArray(items) || items.length === 0) return loadNewsNotesStore();
+  const store = loadNewsNotesStore();
+  const ttlHours = STOCK_HUNTER_CONFIG.notifications.newsCacheTtlHours || 24;
+  const cutoffMs = nowMs - ttlHours * 3600 * 1000;
+  const notes = Array.isArray(store.notes) ? [...store.notes] : [];
+  const existingById = new Map(notes.map(n => [n.newsId, n]));
+
+  for (const item of items) {
+    if (!item || item.horizon === 'NOISE' || (item.impactStrength || 0) < 6) continue;
+    const pubMs = Number.isFinite(item.publishedMs) ? item.publishedMs : (item.publishedAt ? Date.parse(item.publishedAt) : nowMs);
+    if (Number.isFinite(pubMs) && pubMs < cutoffMs) continue;
+
+    if (existingById.has(item.newsId)) continue;
+    // Chống trùng ngữ nghĩa ngay trong kho Note (EN -> VI 10h sau chỉ giữ tin gốc hoặc bổ sung nguồn)
+    const dupIdx = notes.findIndex(prev => isSemanticallyDuplicate(item, [prev], { windowMs: 12 * 3600 * 1000, nowMs }));
+    if (dupIdx >= 0) {
+      const prev = notes[dupIdx];
+      prev.corroboratingSources = Array.from(new Set([...(prev.corroboratingSources || [prev.source]), item.source])).slice(0, 6);
+      if ((item.impactStrength || 0) > (prev.impactStrength || 0)) {
+        prev.impactStrength = item.impactStrength;
+      }
+      if (item.region === 'VN' && prev.region === 'GLOBAL' && !prev.titleVi) {
+        prev.titleVi = item.titleVi || item.title;
+      }
+      continue;
+    }
+
+    const note = {
+      newsId: item.newsId,
+      region: item.region || 'VN',
+      source: item.source || 'RSS',
+      corroboratingSources: [item.source || 'RSS'],
+      title: item.title,
+      titleVi: item.titleVi || item.title,
+      link: item.link || '',
+      publishedAt: item.publishedAt || new Date(pubMs).toISOString(),
+      publishedMs: Number.isFinite(pubMs) ? pubMs : nowMs,
+      collectedAt: new Date(nowMs).toISOString(),
+      collectedMs: nowMs,
+      eventKey: item.eventKey || buildSemanticEventKey(`${item.title} ${item.titleVi || ''}`, pubMs || nowMs),
+      impactScope: item.impactScope || 'MACRO',
+      sentiment: item.sentiment || 'NEUTRAL',
+      impactStrength: item.impactStrength || 6,
+      affectedSectors: Array.isArray(item.affectedSectors) ? item.affectedSectors : [],
+      affectedSymbols: Array.isArray(item.affectedSymbols) ? item.affectedSymbols : [],
+      horizon: item.horizon || 'SHORT_TERM_TPLUS',
+      sellTheNewsRisk: Boolean(item.sellTheNewsRisk),
+      oneLineTakeaway: item.oneLineTakeaway || item.titleVi || item.title,
+      digestedSlots: [],
+    };
+    notes.unshift(note);
+    existingById.set(note.newsId, note);
+  }
+
+  const pruned = notes
+    .filter(n => {
+      const t = Number.isFinite(n.publishedMs) ? n.publishedMs : (Number.isFinite(n.collectedMs) ? n.collectedMs : nowMs);
+      return t >= cutoffMs;
+    })
+    .sort((a, b) => (b.impactStrength - a.impactStrength) || ((b.publishedMs || 0) - (a.publishedMs || 0)))
+    .slice(0, 120);
+
+  const nextStore = {
+    updatedAt: new Date(nowMs).toISOString(),
+    lastCleanupAt: store.lastCleanupAt || null,
+    lastDigestBySlot: store.lastDigestBySlot || {},
+    notes: pruned,
+  };
+  saveNewsNotesStore(nextStore);
+  return nextStore;
+}
+
+function getPendingNewsNotes({ slotKey = null, maxAgeHours = 24, includeDigested = false, nowMs = Date.now() } = {}) {
+  const store = loadNewsNotesStore();
+  const cutoffMs = nowMs - maxAgeHours * 3600 * 1000;
+  return (store.notes || [])
+    .filter(n => {
+      const t = Number.isFinite(n.publishedMs) ? n.publishedMs : (Number.isFinite(n.collectedMs) ? n.collectedMs : 0);
+      if (t < cutoffMs) return false;
+      if (!includeDigested && slotKey && Array.isArray(n.digestedSlots) && n.digestedSlots.includes(slotKey)) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => (b.impactStrength - a.impactStrength) || ((b.publishedMs || 0) - (a.publishedMs || 0)));
+}
+
+function markNotesDigested(newsIds = [], slotKey = '', nowMs = Date.now()) {
+  const store = loadNewsNotesStore();
+  const idSet = new Set(newsIds || []);
+  for (const n of store.notes || []) {
+    if (idSet.has(n.newsId)) {
+      if (!Array.isArray(n.digestedSlots)) n.digestedSlots = [];
+      if (slotKey && !n.digestedSlots.includes(slotKey)) {
+        n.digestedSlots.push(slotKey);
+      }
+    }
+  }
+  if (slotKey) {
+    store.lastDigestBySlot = store.lastDigestBySlot || {};
+    store.lastDigestBySlot[slotKey] = new Date(nowMs).toISOString();
+  }
+  store.updatedAt = new Date(nowMs).toISOString();
+  saveNewsNotesStore(store);
+  return store;
+}
+
+/**
+ * Tự động làm sạch toàn bộ cache & data tin tức lưu ngầm sau 24h (hoặc sau khi đã tổng hợp đủ sáng/tối > 24h)
+ * KHÔNG động vào Backtest Ledger (lưu riêng tại sh_news_backtest_ledger.json để thống kê hiệu quả dài hạn).
+ */
+function cleanupExpiredNewsData({ maxAgeHours = STOCK_HUNTER_CONFIG.notifications.newsCacheTtlHours || 24, nowMs = Date.now(), clearHttpCache = true } = {}) {
+  const cutoffMs = nowMs - maxAgeHours * 3600 * 1000;
+
+  // 1. Dọn kho Note lưu ngầm (sh_news_notes.json)
+  const notesStore = loadNewsNotesStore();
+  const beforeNotes = (notesStore.notes || []).length;
+  const keptNotes = (notesStore.notes || []).filter(n => {
+    const t = Number.isFinite(n.publishedMs) ? n.publishedMs : (Number.isFinite(n.collectedMs) ? n.collectedMs : 0);
+    return t >= cutoffMs;
+  });
+  // Dọn bớt lịch sử slot digest cũ > 48h
+  const cleanedSlots = {};
+  for (const [k, iso] of Object.entries(notesStore.lastDigestBySlot || {})) {
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t) || t >= nowMs - 48 * 3600 * 1000) {
+      cleanedSlots[k] = iso;
+    }
+  }
+  saveNewsNotesStore({
+    updatedAt: new Date(nowMs).toISOString(),
+    lastCleanupAt: new Date(nowMs).toISOString(),
+    lastDigestBySlot: cleanedSlots,
+    notes: keptNotes,
+  });
+
+  // 2. Dọn cache catalyst & seenIds cũ > 24h (sh_news_catalysts.json)
+  const catCache = loadNewsCatalystCache();
+  const beforeCats = (catCache.catalysts || []).length;
+  const beforeSeen = (catCache.seenIds || []).length;
+
+  const keptCats = (catCache.catalysts || []).filter(c => {
+    const t = Number.isFinite(c.publishedMs) ? c.publishedMs : (c.publishedAt ? Date.parse(c.publishedAt) : 0);
+    return t >= cutoffMs;
+  });
+
+  const keptPushed = (catCache.pushedHistory || []).filter(h => {
+    const t = Number.isFinite(h.pushedAtMs) ? h.pushedAtMs : 0;
+    return t >= cutoffMs;
+  });
+
+  const oldSeenMap = catCache.seenMap && typeof catCache.seenMap === 'object' ? catCache.seenMap : {};
+  const nextSeenMap = {};
+  for (const [id, ts] of Object.entries(oldSeenMap)) {
+    if (Number.isFinite(ts) && ts >= cutoffMs) {
+      nextSeenMap[id] = ts;
+    }
+  }
+  // Đảm bảo vẫn giữ id của các notes/catalysts còn lại trong 24h để không thu thập lại
+  for (const c of [...keptCats, ...keptNotes]) {
+    if (c?.newsId && !nextSeenMap[c.newsId]) {
+      nextSeenMap[c.newsId] = c.publishedMs || nowMs;
+    }
+  }
+  const nextSeenIds = Object.keys(nextSeenMap).slice(-1200);
+
+  saveNewsCatalystCache({
+    updatedAt: new Date(nowMs).toISOString(),
+    lastCleanupAt: new Date(nowMs).toISOString(),
+    seenIds: nextSeenIds,
+    seenMap: nextSeenMap,
+    pushedHistory: keptPushed,
+    catalysts: keptCats,
+  });
+
+  // 3. Làm sạch ETag/HTTP conditional cache trong RAM
+  if (clearHttpCache) {
+    _feedHttpCache.clear();
+  }
+
+  return {
+    cleanedAt: new Date(nowMs).toISOString(),
+    maxAgeHours,
+    removedNotes: Math.max(0, beforeNotes - keptNotes.length),
+    remainingNotes: keptNotes.length,
+    removedCatalysts: Math.max(0, beforeCats - keptCats.length),
+    remainingCatalysts: keptCats.length,
+    removedSeenIds: Math.max(0, beforeSeen - nextSeenIds.length),
+    remainingSeenIds: nextSeenIds.length,
+  };
 }
 
 /**
@@ -790,13 +1022,17 @@ function resetConditionalFeedCache() {
 
 function getNewsRadarStats() {
   const cache = loadNewsCatalystCache();
+  const notesStore = loadNewsNotesStore();
   return {
     ..._runtimeStats,
+    mode: STOCK_HUNTER_CONFIG.notifications.newsSilentCollectOnly ? 'SILENT_NOTES_2X_DIGEST' : 'REALTIME_PUSH',
     configuredFeeds: RSS_FEEDS.length,
     globalFeeds: RSS_FEEDS.filter(f => f.region === 'GLOBAL').length,
     vnFeeds: RSS_FEEDS.filter(f => f.region === 'VN').length,
+    storedNotes24h: (notesStore.notes || []).length,
     activeCatalysts24h: (cache.catalysts || []).length,
     pushedHistoryCount: (cache.pushedHistory || []).length,
+    lastCleanupAt: notesStore.lastCleanupAt || cache.lastCleanupAt || null,
   };
 }
 
@@ -809,6 +1045,10 @@ async function pollVietnamNewsCatalysts({ useAI = true, feeds = RSS_FEEDS, nowMs
   const existing = loadNewsCatalystCache();
   const isColdBoot = !existing.updatedAt || (existing.seenIds || []).length === 0;
   const seenSet = new Set(existing.seenIds || []);
+  const seenMap = { ...(existing.seenMap || {}) };
+  for (const id of seenSet) {
+    if (!Number.isFinite(seenMap[id])) seenMap[id] = nowMs;
+  }
   const rawItems = [];
 
   let okCount = 0;
@@ -943,9 +1183,25 @@ async function pollVietnamNewsCatalysts({ useAI = true, feeds = RSS_FEEDS, nowMs
   });
   const activeCatalysts = mergedCatalysts.slice(0, 60);
 
+  // Cập nhật seenMap có timestamp để dọn sạch chính xác sau 24h
+  for (const id of seenSet) {
+    if (!Number.isFinite(seenMap[id])) seenMap[id] = nowMs;
+  }
+  const prunedSeenMap = {};
+  for (const [id, ts] of Object.entries(seenMap)) {
+    if (Number.isFinite(ts) && ts >= cutoff24h) {
+      prunedSeenMap[id] = ts;
+    }
+  }
+
+  // Ghi toàn bộ tin quan trọng mới vào kho System News Notes lưu ngầm (cho AI Digest 07:55 & 20:00)
+  const notesStore = upsertNewsNotes(newlyClassified, nowMs);
+
   const updated = {
     updatedAt: new Date(nowMs).toISOString(),
-    seenIds: Array.from(seenSet).slice(-1200),
+    lastCleanupAt: existing.lastCleanupAt || null,
+    seenIds: Object.keys(prunedSeenMap).slice(-1200),
+    seenMap: prunedSeenMap,
     pushedHistory: existing.pushedHistory || [],
     catalysts: activeCatalysts,
   };
@@ -963,6 +1219,7 @@ async function pollVietnamNewsCatalysts({ useAI = true, feeds = RSS_FEEDS, nowMs
     newlyAdded: newlyClassified.filter(c => c.horizon !== 'NOISE' && c.impactStrength >= 7),
     breakingToPush,
     activeCatalysts,
+    storedNotesCount: (notesStore.notes || []).length,
     stats: { durationMs: _runtimeStats.lastPollDurationMs, okCount, notModCount, errCount, rawCount: uniqueRaw.length },
   };
 }
@@ -1068,6 +1325,12 @@ module.exports = {
   getNewsRadarStats,
   loadNewsCatalystCache,
   saveNewsCatalystCache,
+  loadNewsNotesStore,
+  saveNewsNotesStore,
+  upsertNewsNotes,
+  getPendingNewsNotes,
+  markNotesDigested,
+  cleanupExpiredNewsData,
   pollVietnamNewsCatalysts,
   evaluateSymbolCatalyst,
 };
