@@ -418,4 +418,34 @@ describe('Breaking News 24/7 Radar (V5.2)', () => {
     assert(renderYaml.includes('55 7 * * *'));
     assert(renderYaml.includes('0 20 * * *'));
   });
+
+  it('NEWS247-12: E2E runScheduledNewsDigest chạy trọn vẹn cả T7 20:00 & CN 07:55 không lỗi calendar', async () => {
+    const satEvening = new Date('2026-12-19T13:00:00Z'); // 20:00 T7 VN
+    const sunMorning = new Date('2026-12-20T00:55:00Z'); // 07:55 CN VN
+
+    assert.strictEqual(newsDigest.resolveTargetSessionDate('EVENING', satEvening), '2026-12-21');
+    assert.strictEqual(newsDigest.resolveTargetSessionDate('MORNING', sunMorning), '2026-12-21');
+
+    const resEve = await newsDigest.runScheduledNewsDigest({
+      slotType: 'EVENING',
+      sendTelegram: false,
+      useAI: false,
+      skipLivePoll: true,
+      asOf: satEvening,
+    });
+    assert.strictEqual(resEve.slotType, 'EVENING');
+    assert.strictEqual(resEve.targetSessionDate, '2026-12-21');
+    assert(resEve.message.includes('TỔNG HỢP TIN TỨC TỐI &amp; AI AGENT (20:00)'));
+
+    const resMorn = await newsDigest.runScheduledNewsDigest({
+      slotType: 'MORNING',
+      sendTelegram: false,
+      useAI: false,
+      skipLivePoll: true,
+      asOf: sunMorning,
+    });
+    assert.strictEqual(resMorn.slotType, 'MORNING');
+    assert.strictEqual(resMorn.targetSessionDate, '2026-12-21');
+    assert(resMorn.message.includes('TỔNG HỢP TIN TỨC SÁNG &amp; AI AGENT (07:55)'));
+  });
 });

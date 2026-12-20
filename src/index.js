@@ -469,6 +469,7 @@ async function main() {
         universeSize: SEED_INSTRUMENTS.length,
         lastSuccessCount: Object.keys(jobLastSuccess).length,
         lastErrorCount: Object.keys(jobLastError).length,
+        recentJobErrors: jobLastError,
       }));
       return;
     }

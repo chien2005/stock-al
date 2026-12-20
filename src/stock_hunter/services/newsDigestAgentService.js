@@ -16,7 +16,7 @@ const axios = require('axios');
 const { config } = require('../../config');
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { SEED_INSTRUMENTS, SEED_MAP } = require('../config/universeSeed');
-const { toVnComponents, nextTradingDay } = require('../core/calendar');
+const { toVnComponents, addTradingDays } = require('../core/calendar');
 const { loadDailyCache, fetchRealtimeBatch } = require('../data/marketDataProvider');
 const { loadSmartMoneyCache } = require('../data/smartMoneyProvider');
 const {
@@ -100,7 +100,7 @@ function resolveTargetSessionDate(slotType = 'MORNING', asOf = new Date()) {
   if (slotType === 'MORNING' && isTodayTrading && vn.hhmm < 1445) {
     return vn.dateStr;
   }
-  return nextTradingDay(vn.dateStr);
+  return addTradingDays(vn.dateStr, 1);
 }
 
 /**

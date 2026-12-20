@@ -161,6 +161,10 @@ function addTradingDays(dateInput, tradingDaysCount, holidays = STOCK_HUNTER_CON
   return toVnComponents(cursor).dateStr;
 }
 
+function nextTradingDay(dateInput = new Date(), holidays = STOCK_HUNTER_CONFIG.market.holidays) {
+  return addTradingDays(dateInput, 1, holidays);
+}
+
 /**
  * Tính ngày hàng về T+2 theo quy chế VSDC 39/QĐ-HĐTV
  */
@@ -240,6 +244,7 @@ module.exports = {
   isContinuousSession,
   isMarketOpenForOrder,
   addTradingDays,
+  nextTradingDay,
   calculateSettlementDate,
   countTradingSessionsBetween,
   isLotSettledAt,
