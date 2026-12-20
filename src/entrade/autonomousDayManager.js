@@ -21,6 +21,7 @@ const { resolveActiveContracts } = require('../derivatives/data/contractResolver
 const { createOmsStack, OMS_STATES } = require('./oms');
 const { ExitArbiter, EXIT_PRIORITY } = require('../derivatives/execution/exitArbiter');
 const { ExpiryRolloverEngine } = require('../derivatives/intelligence/expiryRolloverEngine');
+const { isTradingDay } = require('../stock_hunter/core/calendar');
 
 class AutonomousDayManager {
   constructor(options = {}) {
@@ -44,6 +45,8 @@ class AutonomousDayManager {
       ? Boolean(options.notifyFillAndCloseOnly)
       : (String(process.env.TRADING_DEMO_NOTIFY_VERBOSE || '').toLowerCase() !== 'true');
     this.suppressMorningErrorAlerts = Boolean(options.suppressMorningErrorAlerts);
+    // Bật ở production (volumeScalper): khóa cứng T7/CN & ngày lễ VN không quét, không login đối soát, không mở lệnh
+    this.enforceTradingDayGuard = Boolean(options.enforceTradingDayGuard);
 
     this.morningRun = null;
     this.lastMorningDate = null;
@@ -178,11 +181,19 @@ class AutonomousDayManager {
     }
   }
 
+  _isTradingDayAllowed(nowMs = this.clock.now()) {
+    if (!this.enforceTradingDayGuard) return true;
+    return isTradingDay(new Date(nowMs));
+  }
+
   /**
    * 08:59 / Boot — Login & Reconcile broker truth silently in background BEFORE resetting daily metrics (O09, A10, A23).
    * Kiểm tra tài khoản đầu ngày: nếu còn cầm lệnh qua đêm -> nhận làm lệnh đầu ngày và quản trị TP/SL bình thường.
    */
   async startMorningRoutine(options = {}) {
+    if (!options?.bypassTradingDayGuard && !this._isTradingDayAllowed()) {
+      return false;
+    }
     const force = Boolean(options?.force);
     const date = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
     if (this.morningRun) return this.morningRun;
@@ -528,6 +539,13 @@ ${resultIcon}${suffix}
    * Returns confirmed position ONLY if broker fill is confirmed (ACK != FILL, zero paper fallback).
    */
   async openPosition(orderPlan = {}, execContext = {}) {
+    if (!execContext?.bypassTradingDayGuard && !this._isTradingDayAllowed()) {
+      this.oms.journal.logEvent('ENTRY_REJECTED', {
+        reasonCode: 'NON_TRADING_DAY_WEEKEND_OR_HOLIDAY',
+        side: orderPlan.side || null,
+      }, this.clock.now());
+      return null;
+    }
     const chartCode = orderPlan.chartCode || 'VN30F1M';
     const hasExplicitSymbol = Boolean(orderPlan.contractId || orderPlan.symbol);
     const explicitSym = orderPlan.contractId || orderPlan.symbol || null;
@@ -755,6 +773,9 @@ ${resultIcon}${suffix}
    * Dời SL khóa lãi & theo dõi vị thế chạy ngầm 100%, KHÔNG bắn Telegram gây spam!
    */
   async onPriceTick(currentPrice, tickMeta = {}) {
+    if (!tickMeta?.bypassTradingDayGuard && !this._isTradingDayAllowed(tickMeta?.observedAt ?? this.clock.now())) {
+      return { action: 'NO_ACTION', reasonCode: 'NON_TRADING_DAY_WEEKEND_OR_HOLIDAY' };
+    }
     // CRITICAL FIX (EXIT_PENDING Deadlock): Phải LUÔN tự đối soát khi OMS đang ở ENTRY_PENDING / EXIT_PENDING / RECONCILING
     // NGAY CẢ KHI this.activePosition != null (trong EXIT_PENDING, activePosition vẫn còn giữ giá trị!).
     // Nếu giá đang vi phạm HardStop trong lúc bị EXIT_PENDING -> ép force=true đối soát tức thì để cắt lỗ phần còn lại ngay!
@@ -1073,6 +1094,7 @@ ${resultIcon}${suffix}
     contractId = null,
   } = {}) {
     if (this.executionMode !== 'DEMO') return null;
+    if (!this._isTradingDayAllowed()) return null;
     const activeRules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
     if (activeRules.demoMinDailyTradesEnabled !== true) return null;
     if (this.omsState !== OMS_STATES.FLAT || this.activePosition || this.isHalted) return null;

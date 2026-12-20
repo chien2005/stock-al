@@ -38,6 +38,7 @@ const { V14ShadowRunner, V14LiveContextAdapter, V14ExecutionBridge } = require('
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
 const { config, isCurrentInstanceActive } = require('../config');
+const { isTradingDay } = require('../stock_hunter/core/calendar');
 
 // Tắt toàn bộ noti theo dõi thị trường liên tục của Scalper để chạy ngầm (chỉ bắn khi khớp mở lệnh & đóng lệnh trên OMS)
 async function sendDerivativesMessage(msg, opts) {
@@ -250,6 +251,7 @@ function getDayManager() {
       stateFilePath: OMS_STATE_FILE_PATH,
       initialOmsState: 'RECONCILING', // Không bao giờ tự coi là FLAT trước khi đối soát thực tế từ sàn Entrade!
       defaultContracts: entradeConfig.riskRules.defaultContracts || 5,
+      enforceTradingDayGuard: true, // Chỉ hoạt động T2-T6 (khóa cứng T7, CN & ngày lễ VN)
     });
   }
   return _dayManager;
@@ -257,6 +259,7 @@ function getDayManager() {
 
 async function _ensureMorningReconciledForToday() {
   if (!config.entradeDemoEnabled) return;
+  if (!isTradingDay()) return;
   const dayMgr = getDayManager();
   const todayStr = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
   const needsMorning = dayMgr.lastMorningDate !== todayStr || dayMgr.omsState === 'RECONCILING';
@@ -1948,7 +1951,7 @@ async function checkMACrossover(allCandles, indicators, oiData) {
 async function fastTickCycle() {
   if (_fastTickInFlight) return;
   if (!isCurrentInstanceActive()) return;
-  if (!dataFetcher.isMarketHours()) return;
+  if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
 
   const currentTime = getVnTimeHHMM();
   if (currentTime < '09:00' || currentTime > '14:35') return;
@@ -2673,7 +2676,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
 async function pollCycle() {
   if (_pollInFlight) return;
   if (!isCurrentInstanceActive()) return;
-  if (!dataFetcher.isMarketHours()) return;
+  if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
 
   const currentTime = getVnTimeHHMM();
   if (currentTime < START_TIME || currentTime > END_TIME) return;
@@ -2845,12 +2848,13 @@ function start() {
   stop();
   console.log(`   🔮 VN30F v8.0 Senior Quant AI Agent: Started (Dominance Classifier, Predictive Entry, Profit Lock Guard, Entrade Demo execution)`);
 
-  // Đối soát ngầm (login + reconcile deals/orders/balance, không bắn noti) ngay cả khi Render deploy/restart giữa phiên (08:45 - 14:45)
+  // Chỉ đối soát & quét vào ngày giao dịch T2-T6 (khóa tuyệt đối T7, CN & ngày lễ VN!)
   const currentHM = getVnTimeHHMM();
-  if (config.entradeDemoEnabled) {
+  const isTodayTrading = isTradingDay();
+  if (config.entradeDemoEnabled && isTodayTrading) {
     _syncStateFromOms();
   }
-  if (config.entradeDemoEnabled && currentHM >= '08:45' && currentHM <= '14:45') {
+  if (config.entradeDemoEnabled && isTodayTrading && currentHM >= '08:45' && currentHM <= '14:45') {
     try {
       getDayManager().startMorningRoutine()
         .then(() => _syncStateFromOms())
@@ -2858,25 +2862,31 @@ function start() {
     } catch (e) {
       console.error('   ⚠️ [Scalper] DayManager init error:', e.message);
     }
+  } else if (!isTodayTrading) {
+    console.log('   🛌 [Scalper] Cuối tuần / Ngày nghỉ lễ VN — Trading Demo tạm nghỉ (không quét, không đối soát, không mở lệnh).');
   }
 
-  // Poll nến 1p & 5p mỗi 60s
+  // Poll nến 1p & 5p mỗi 60s (tự bỏ qua hoàn toàn ngoài T2-T6 & ngoài giờ phiên)
   _state.timer = setInterval(() => {
+    if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
     pollCycle().catch(e => console.error('   ⚠️ [Scalper] cycle error:', e.message));
   }, POLL_INTERVAL_MS);
 
-  // Adaptive Fast Tick: 4 giây/lần khi đang cầm vị thế hoặc pending (nhịp 3-5s), 5 giây/lần khi FLAT
+  // Adaptive Fast Tick: 4s/5s trong giờ phiên T2-T6; ngủ sâu 60s khi T7/CN/ngoài giờ
   const scheduleNextFastTick = () => {
-    const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+    const inTradingHours = isTradingDay() && dataFetcher.isMarketHours();
+    const dayMgr = (config.entradeDemoEnabled && inTradingHours) ? getDayManager() : null;
     const hasActiveOrPending = Boolean(
       dayMgr?.activePosition ||
       (dayMgr && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) ||
       _state.position !== 'NONE'
     );
-    const delayMs = hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS;
+    const delayMs = !inTradingHours ? 60 * 1000 : (hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS);
     _state.fastTimer = setTimeout(async () => {
       try {
-        await fastTickCycle();
+        if (isTradingDay() && dataFetcher.isMarketHours()) {
+          await fastTickCycle();
+        }
       } catch (e) {
         console.error('   ⚠️ [Scalper] fast tick error:', e.message);
       }
@@ -2887,8 +2897,9 @@ function start() {
   };
   scheduleNextFastTick();
 
-  // Chạy ngay lần đầu sau 3s
+  // Chạy ngay lần đầu sau 3s (CHỈ vào ngày giao dịch T2-T6 trong giờ phiên)
   setTimeout(() => {
+    if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
     pollCycle().catch(e => console.error('   ⚠️ [Scalper] initial cycle error:', e.message));
     fastTickCycle().catch(e => console.error('   ⚠️ [Scalper] initial tick error:', e.message));
   }, 3000);

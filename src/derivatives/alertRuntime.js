@@ -13,6 +13,8 @@ const { MarketDataService } = require('./data/marketDataService');
 const { SnapshotAdapter } = require('./data/snapshotAdapter');
 const { CandleAggregator } = require('./data/candleAggregator');
 const { resolveActiveContracts } = require('./data/contractResolver');
+const { isMarketHours } = require('./dataFetcher');
+const { isTradingDay } = require('../stock_hunter/core/calendar');
 
 class AlertRuntime {
   constructor(config = ALERT_CONFIG) {
@@ -47,29 +49,34 @@ class AlertRuntime {
     console.log(`\n🔮 [AlertRuntime V10.0] Khởi động chế độ: ${this.config.mode.toUpperCase()}`);
     console.log(`   🛡️ Alert-Only: ${this.config.alertOnly} | SendOrders: ${this.config.sendOrders}`);
 
-    // Pre-resolve contracts
-    try {
-      const contracts = await resolveActiveContracts(true);
-      if (contracts.resolved) {
-        console.log(`   ✅ Active F1M: ${contracts.f1m?.symbol} (${contracts.f1m?.chartCode}) | F2M: ${contracts.f2m?.symbol || 'N/A'}`);
-      } else {
-        console.warn(`   ⚠️ Không resolve được hợp đồng: ${contracts.error}`);
+    // Pre-resolve contracts (chỉ chạy khi ngày giao dịch T2-T6)
+    if (isTradingDay()) {
+      try {
+        const contracts = await resolveActiveContracts(true);
+        if (contracts.resolved) {
+          console.log(`   ✅ Active F1M: ${contracts.f1m?.symbol} (${contracts.f1m?.chartCode}) | F2M: ${contracts.f2m?.symbol || 'N/A'}`);
+        } else {
+          console.warn(`   ⚠️ Không resolve được hợp đồng: ${contracts.error}`);
+        }
+      } catch (e) {
+        console.warn(`   ⚠️ [AlertRuntime] Lỗi resolve contracts:`, e.message);
       }
-    } catch (e) {
-      console.warn(`   ⚠️ [AlertRuntime] Lỗi resolve contracts:`, e.message);
     }
 
     if (generation !== this.generation) return;
 
-    // Schedule regular polling
+    // Schedule regular polling (CHỈ quét vào ngày giao dịch T2-T6 trong giờ phiên)
     this.pollTimer = setInterval(() => {
+      if (!isTradingDay() || !isMarketHours()) return;
       this.pollCycle().catch(err => {
         console.error('   ❌ [AlertRuntime Poll Error]:', err.message);
       });
     }, this.config.snapshotIntervalMs);
 
-    // Run first cycle immediately
-    this.pollCycle().catch(() => {});
+    // Run first cycle immediately (chỉ trong giờ phiên T2-T6)
+    if (isTradingDay() && isMarketHours()) {
+      this.pollCycle().catch(() => {});
+    }
   }
 
   /**

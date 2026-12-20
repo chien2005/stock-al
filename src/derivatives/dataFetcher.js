@@ -10,6 +10,7 @@
 
 const axios = require('axios');
 const { config } = require('../config');
+const { isTradingDay } = require('../stock_hunter/core/calendar');
 const { getLiveVN30Components } = require('../vn30Resolver');
 
 // ─── DATA SOURCES ────────────────────────────────────────────
@@ -74,8 +75,9 @@ function getVnTime() {
   return new Date(now.toLocaleString('en-US', { timeZone: config.timezone }));
 }
 
-function isMarketHours() {
-  const vnTime = getVnTime();
+function isMarketHours(nowInput = new Date()) {
+  if (!isTradingDay(nowInput)) return false;
+  const vnTime = new Date(nowInput.toLocaleString('en-US', { timeZone: config.timezone }));
   const day = vnTime.getDay();
   if (day < 1 || day > 5) return false;
   const t = vnTime.getHours() * 100 + vnTime.getMinutes();

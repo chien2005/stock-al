@@ -1852,3 +1852,44 @@ test('Execution Optimization: Milestone tolerance (±0.2đ) for TP1/TP2/TP3 + MO
     { orderType: 'LO', price: 1764.1 },
   ]);
 });
+
+test('Trading Demo strictly runs Mon-Fri only (blocks Saturday, Sunday, and VN Holidays from scanning, login & opening orders)', async (t) => {
+  const dataFetcher = require('../../../src/derivatives/dataFetcher');
+  const satMorning = new Date('2026-12-19T03:00:00Z'); // 10:00 T7 VN
+  const sunMorning = new Date('2026-12-20T03:00:00Z'); // 10:00 CN VN
+  const vnHoliday = new Date('2026-09-02T03:00:00Z');  // 10:00 Quốc khánh 2/9 VN
+  const monMorning = new Date('2026-12-21T03:00:00Z'); // 10:00 T2 VN
+
+  assert.equal(dataFetcher.isMarketHours(satMorning), false, 'Thứ 7 phải khóa isMarketHours');
+  assert.equal(dataFetcher.isMarketHours(sunMorning), false, 'Chủ nhật phải khóa isMarketHours');
+  assert.equal(dataFetcher.isMarketHours(vnHoliday), false, 'Ngày nghỉ lễ VN phải khóa isMarketHours');
+  assert.equal(dataFetcher.isMarketHours(monMorning), true, 'Thứ 2 10:00 phải mở isMarketHours');
+
+  let clockNow = sunMorning.getTime();
+  const mgr = new AutonomousDayManager({
+    env: 'DEMO',
+    executionMode: 'DEMO',
+    enforceTradingDayGuard: true,
+    clock: { now: () => clockNow },
+  });
+  const loginMock = t.mock.method(mgr.client, 'login', async () => ({ success: true }));
+  const orderMock = t.mock.method(mgr.client, 'placeOrder', async () => ({ success: true, orderId: 'SHOULD_NOT_FIRE' }));
+  const notiMock = t.mock.method(mgr, 'sendNoti', async () => true);
+
+  // Chủ nhật: khóa đối soát sáng, khóa mở lệnh, khóa tick, 0 login, 0 noti
+  assert.equal(await mgr.startMorningRoutine({ force: true }), false);
+  const sunPos = await mgr.openPosition({ contractId: '41I1GC000', side: 'LONG', quantity: 5, entryPrice: 1750, hardStop: 1745 });
+  assert.equal(sunPos, null);
+  const tickRes = await mgr.onPriceTick(1750);
+  assert.equal(tickRes.reasonCode, 'NON_TRADING_DAY_WEEKEND_OR_HOLIDAY');
+  assert.equal(loginMock.mock.callCount(), 0, 'Chủ nhật tuyệt đối không được gọi Entrade login');
+  assert.equal(orderMock.mock.callCount(), 0, 'Chủ nhật tuyệt đối không được đặt lệnh');
+  assert.equal(notiMock.mock.callCount(), 0, 'Chủ nhật tuyệt đối không được bắn noti Trading Demo');
+
+  // Thứ 7 cũng khóa hoàn toàn
+  clockNow = satMorning.getTime();
+  assert.equal(await mgr.startMorningRoutine({ force: true }), false);
+  assert.equal(await mgr.openPosition({ contractId: '41I1GC000', side: 'SHORT', quantity: 5, entryPrice: 1750, hardStop: 1755 }), null);
+  assert.equal(loginMock.mock.callCount(), 0);
+  assert.equal(orderMock.mock.callCount(), 0);
+});
