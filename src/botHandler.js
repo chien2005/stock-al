@@ -1094,6 +1094,19 @@ async function handleEntradeDemoCommand(msg, match) {
     if (dm?.lastCloseError) {
       lines.push(`• ⚠️ <b>Lỗi đóng lệnh gần nhất:</b> <code>${String(dm.lastCloseError).slice(0, 140)}</code>`);
     }
+    if (dm?.lastEntryRejectReason) {
+      lines.push(`• ⚠️ <b>Từ chối mở lệnh gần nhất:</b> <code>${String(dm.lastEntryRejectReason).slice(0, 140)}</code>`);
+    }
+    try {
+      const scalperMod = require('./derivatives/volumeScalper');
+      const diag = typeof scalperMod.getDiagnostics === 'function' ? scalperMod.getDiagnostics() : null;
+      if (diag) {
+        lines.push(
+          `• <b>Engine Scalper:</b> Timer ${diag.timerActive && diag.fastTimerActive ? '🟢 RUNNING' : '🔴 STOPPED'} | Nến hôm nay: <b>${diag.bars1mProcessedToday}</b> (1M: ${diag.last1mBarTime || '--:--'}) / <b>${diag.bars5mProcessedToday}</b> (5M: ${diag.last5mBarTime || '--:--'})`,
+          `• <b>Tín hiệu hôm nay:</b> Ứng viên <b>${diag.candidateSignalsToday}</b> | Gửi mở <b>${diag.openAttemptsToday}</b> | Khớp mở <b>${diag.openSuccessToday}</b> | Regime: <code>${diag.dominanceDayType || 'SIDEWAY'}</code>`
+        );
+      }
+    } catch (_) { /* optional diagnostics */ }
     const svcName = process.env.RENDER_SERVICE_NAME || 'local';
     lines.push(`• <i>Service: ${svcName} | Build: ${rev} | Dùng <code>/demo sync</code> để đối soát lại ngay</i>`);
 

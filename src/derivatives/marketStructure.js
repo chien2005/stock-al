@@ -198,26 +198,37 @@ function buildPriceMap(input, rawVN30 = null, raw5m = null) {
 
   // ─── Today Range ──────────────────────────────────
   let todayRange = { high: null, low: null, open: null };
+  let priorTodayRange = { high: null, low: null };
+  let todayBarIndices = [];
   if (intradayF1M && intradayF1M.c && intradayF1M.c.length > 0) {
     const todayStart = _getTodayStartTs(intradayF1M.t);
-    const todayBars = [];
 
     for (let i = 0; i < intradayF1M.c.length; i++) {
       if (intradayF1M.t && intradayF1M.t[i] >= todayStart) {
-        todayBars.push(i);
+        todayBarIndices.push(i);
       }
     }
 
-    if (todayBars.length > 0) {
-      const first = todayBars[0];
-      const highs = todayBars.map(i => intradayF1M.h ? intradayF1M.h[i] : intradayF1M.c[i]);
-      const lows = todayBars.map(i => intradayF1M.l ? intradayF1M.l[i] : intradayF1M.c[i]);
+    if (todayBarIndices.length > 0) {
+      const first = todayBarIndices[0];
+      const highs = todayBarIndices.map(i => intradayF1M.h ? intradayF1M.h[i] : intradayF1M.c[i]);
+      const lows = todayBarIndices.map(i => intradayF1M.l ? intradayF1M.l[i] : intradayF1M.c[i]);
 
       todayRange = {
         high: Math.max(...highs),
         low: Math.min(...lows),
         open: intradayF1M.o ? intradayF1M.o[first] : intradayF1M.c[first],
       };
+
+      if (todayBarIndices.length >= 6) {
+        const priorSliceEnd = Math.max(3, todayBarIndices.length - 3);
+        const priorHighs = highs.slice(0, priorSliceEnd);
+        const priorLows = lows.slice(0, priorSliceEnd);
+        priorTodayRange = {
+          high: Math.max(...priorHighs),
+          low: Math.min(...priorLows),
+        };
+      }
 
       levels.push({ price: todayRange.high, type: 'RESISTANCE', label: 'Đỉnh hôm nay', strength: 'MEDIUM' });
       levels.push({ price: todayRange.low, type: 'SUPPORT', label: 'Đáy hôm nay', strength: 'MEDIUM' });
@@ -398,11 +409,48 @@ function buildPriceMap(input, rawVN30 = null, raw5m = null) {
     }
   }
 
-  // Breakdown detection (thủng VAH sau khi vượt đỉnh)
+  // Breakdown / Breakout detection (cả Failed Breakout/Breakdown lẫn Confirmed Breakdown/Breakout thực chất!)
   let structuralBreak = null;
-  if (todayRange.high && volumeProfile.vah && currentPrice) {
-    if (todayRange.high >= volumeProfile.vah + 3 && currentPrice <= volumeProfile.vah - 1) {
-      structuralBreak = 'FAILED_BREAKOUT_BEARISH';
+  if (todayRange.high && volumeProfile.vah && currentPrice && todayRange.high >= volumeProfile.vah + 3 && currentPrice <= volumeProfile.vah - 1) {
+    structuralBreak = 'FAILED_BREAKOUT_BEARISH';
+  } else if (todayRange.low && volumeProfile.val && currentPrice && todayRange.low <= volumeProfile.val - 3 && currentPrice >= volumeProfile.val + 1) {
+    structuralBreak = 'FAILED_BREAKDOWN_BULLISH';
+  } else if (currentPrice && intradayF1M && intradayF1M.c && todayBarIndices.length >= 10) {
+    const lastIdx = intradayF1M.c.length - 1;
+    const lastOpen = intradayF1M.o ? intradayF1M.o[lastIdx] : currentPrice;
+    const lastHigh = intradayF1M.h ? intradayF1M.h[lastIdx] : Math.max(lastOpen, currentPrice);
+    const lastLow = intradayF1M.l ? intradayF1M.l[lastIdx] : Math.min(lastOpen, currentPrice);
+    const body = Math.abs(currentPrice - lastOpen);
+    const lowerWick = Math.min(lastOpen, currentPrice) - lastLow;
+    const upperWick = lastHigh - Math.max(lastOpen, currentPrice);
+
+    const priorSwingLow = swings.swingLows.length > 0 ? swings.swingLows[swings.swingLows.length - 1].price : null;
+    const priorSwingHigh = swings.swingHighs.length > 0 ? swings.swingHighs[swings.swingHighs.length - 1].price : null;
+    const refFloor = Number.isFinite(priorTodayRange.low)
+      ? (Number.isFinite(priorSwingLow) ? Math.max(priorTodayRange.low, priorSwingLow) : priorTodayRange.low)
+      : priorSwingLow;
+    const refCeiling = Number.isFinite(priorTodayRange.high)
+      ? (Number.isFinite(priorSwingHigh) ? Math.min(priorTodayRange.high, priorSwingHigh) : priorTodayRange.high)
+      : priorSwingHigh;
+
+    if (
+      Number.isFinite(refFloor) &&
+      currentPrice <= refFloor - 0.2 &&
+      currentPrice < lastOpen &&
+      lowerWick <= Math.max(0.5, body * 1.1) &&
+      (!vwap || currentPrice <= vwap - 1.0) &&
+      (!ema20 || currentPrice <= ema20 - 0.4)
+    ) {
+      structuralBreak = 'CONFIRMED_BREAKDOWN';
+    } else if (
+      Number.isFinite(refCeiling) &&
+      currentPrice >= refCeiling + 0.2 &&
+      currentPrice > lastOpen &&
+      upperWick <= Math.max(0.5, body * 1.1) &&
+      (!vwap || currentPrice >= vwap + 1.0) &&
+      (!ema20 || currentPrice >= ema20 + 0.4)
+    ) {
+      structuralBreak = 'CONFIRMED_BREAKOUT';
     }
   }
 
@@ -459,7 +507,10 @@ function buildPriceMap(input, rawVN30 = null, raw5m = null) {
     vah: volumeProfile.vah,
     val: volumeProfile.val,
     todayRange,
+    priorTodayRange,
     previousDay,
+    prevDayHigh: previousDay.high,
+    prevDayLow: previousDay.low,
     gap,
     swingHighs: swings.swingHighs.map(s => s.price),
     swingLows: swings.swingLows.map(s => s.price),

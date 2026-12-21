@@ -1893,3 +1893,182 @@ test('Trading Demo strictly runs Mon-Fri only (blocks Saturday, Sunday, and VN H
   assert.equal(loginMock.mock.callCount(), 0);
   assert.equal(orderMock.mock.callCount(), 0);
 });
+
+test('Regression 21/12/2026: Single-pillar pump (VJC +3.62% while 4 pillars red) blocks LONG only and NEVER blocks textbook SHORT', async (t) => {
+  const pillarMonitor = require('../../../src/derivatives/pillarMonitor');
+  const tradeDecision = require('../../../src/derivatives/tradeDecision');
+
+  // Exact 21/12/2026 pillar snapshot: VJC +3.62%, MCH +0.71%, VIC +0.21% vs VHM -3.61%, VCB -3.00%, VPL -2.42%, GAS -1.28%
+  t.mock.method(pillarMonitor, 'fetchPillarData', async () => [
+    { sym: 'VIC', lastPrice: '243.5', r: '243.0', lot: '139370' },
+    { sym: 'VPL', lastPrice: '88.8', r: '91.0', lot: '39810' },
+    { sym: 'VHM', lastPrice: '53.4', r: '55.4', lot: '564160' },
+    { sym: 'MCH', lastPrice: '114.2', r: '113.4', lot: '17140' },
+    { sym: 'VCB', lastPrice: '45.3', r: '46.7', lot: '783990' },
+    { sym: 'GAS', lastPrice: '69.6', r: '70.5', lot: '36000' },
+    { sym: 'VJC', lastPrice: '137.5', r: '132.7', lot: '120650' },
+  ]);
+
+  const pa = await pillarMonitor.analyzePillars(null, true);
+  assert.equal(pa.bias, 'BEARISH', '4 red heavyweights (-40 score) must yield BEARISH bias');
+  assert.ok(pa.manipulationTrap, 'Must detect single-pillar pump manipulation trap');
+  assert.equal(pa.manipulationTrap.type, 'BULL_TRAP_SINGLE_PUMP');
+  assert.equal(pa.manipulationTrap.blocksDirection, 'LONG', 'Single-pillar pump is a BULL TRAP that blocks LONG only');
+
+  const shortCandle = {
+    timestamp: 1797820000,
+    time: '09:44',
+    open: 1738.0,
+    high: 1738.2,
+    low: 1736.9,
+    close: 1737.1,
+    volume: 1450,
+    isGreen: false,
+    body: 0.9,
+    upperWick: 0.2,
+    lowerWick: 0.2,
+  };
+  const history = Array.from({ length: 15 }, (_, idx) => ({
+    timestamp: 1797819000 + idx * 60,
+    time: '09:30',
+    open: 1740 - idx * 0.15,
+    high: 1740.3 - idx * 0.15,
+    low: 1735.3,
+    close: 1739.8 - idx * 0.15,
+    volume: 1100,
+    isGreen: false,
+    body: 0.6,
+    upperWick: 0.2,
+    lowerWick: 0.2,
+  })).concat([shortCandle]);
+
+  const msData = {
+    vwap: 1739.2,
+    ema20: 1738.5,
+    currentZone: 'BETWEEN',
+    waveStructure: 'LOWER_HIGHS_LOWER_LOWS',
+    trendBias: 'BEARISH',
+    todayRange: { high: 1744.8, low: 1735.3, open: 1744.7 },
+    nearestSupport: { price: 1735.3, type: 'SUPPORT' },
+    nearestResistance: { price: 1739.2, type: 'VWAP' },
+  };
+  const indicators = {
+    ema9: 1737.8,
+    ema21: 1738.9,
+    ema50: 1740.5,
+    ma9_26Analysis: { isDowntrend: true, isUptrend: false },
+    macdAnalysis: { curM: { macd: -0.8, signal: -0.4 }, isSlopeUp: false },
+    rsiAnalysis: { curRSI: 41.0, isSlopeUp: false },
+    mtfContext: { trend5m: 'BEAR', atr5m: 2.8 },
+  };
+
+  // 1. SHORT pullback (+1.8đ above Day Low 1735.3 in STRONG_BEAR) MUST NOT be poisoned by VJC Bull-Trap warning or 3.5đ Day-Low deadlock!
+  const shortDec = tradeDecision.calculateConfidence({
+    candle: shortCandle,
+    allCandles: history,
+    direction: 'SHORT',
+    indicators,
+    marketContext: { isOptimalTime: true },
+    volRatio: 1.25,
+    marketStructureData: msData,
+    flowData: { delta: { trend: 'BEARISH' } },
+    pillarAnalysis: pa,
+    setupInfo: { type: 'TREND_PULLBACK', label: 'Pullback Bear' },
+    dominanceResult: { dayType: 'STRONG_BEAR', lockDirection: 'SHORT_ONLY', dominantSide: 'BEAR', confidence: 84 },
+  });
+
+  assert.equal(shortDec.criticalWarnings.length, 0, 'Bull-trap pillar warning must NEVER appear in SHORT criticalWarnings');
+  assert.equal(shortDec.hardBlock, false, `Expected no hardBlock on SHORT pullback, got: ${shortDec.hardBlockReason}`);
+  assert.equal(shortDec.shouldTrade, true, `SHORT setup must be allowed to trade (conf=${shortDec.confidence})`);
+
+  // 2. Conversely, a LONG attempt under the exact same single-pillar pump MUST receive the critical Bull-Trap veto!
+  const longDec = tradeDecision.calculateConfidence({
+    candle: { ...shortCandle, isGreen: true, open: 1737.0, close: 1738.1 },
+    allCandles: history,
+    direction: 'LONG',
+    indicators: { ...indicators, ma9_26Analysis: { isUptrend: true, isDowntrend: false }, mtfContext: { trend5m: 'BULL' } },
+    marketContext: { isOptimalTime: true },
+    volRatio: 1.25,
+    marketStructureData: { ...msData, vwap: 1736.5, waveStructure: 'HIGHER_HIGHS_HIGHER_LOWS', trendBias: 'BULLISH' },
+    pillarAnalysis: pa,
+    setupInfo: { type: 'TREND_PULLBACK', label: 'Pullback Bull' },
+  });
+  assert.ok(longDec.criticalWarnings.some(w => /BẪY KÉO TRỤ/.test(w)), 'LONG must be blocked by single-pillar pump Bull Trap');
+  assert.equal(longDec.shouldTrade, false);
+});
+
+test('Regression FillLedger: TP1 partial profit + residual -0.3R stop (net position profit > 0) resets consecutiveLosses to 0; partial 50% SL + final SL counts as 1 loss', () => {
+  const { FillLedger } = require('../../../src/entrade/oms');
+  const ledger = new FillLedger({ multiplier: 100000, defaultFeePtsPerContract: 0.6 });
+
+  // Position 1 (POS_WIN_NET): 5 HĐ SHORT @ 1730.0 -> TP1 closes 2 HĐ @ 1725.5 (+4.5đ gross -> +780k net) -> residual 3 HĐ stops @ 1731.2 (-1.2đ gross -> -540k net). Total net = +240k > 0!
+  ledger.recordEntryFill({ fillId: 'E1', positionId: 'POS_WIN_NET', contractId: '41I1H1000', side: 'SHORT', matchedQty: 5, fillPrice: 1730.0, fillTs: 1000 });
+  ledger.recordExitFill({ fillId: 'X1_TP1', positionId: 'POS_WIN_NET', contractId: '41I1H1000', closeSide: 'LONG', matchedQty: 2, fillPrice: 1725.5, fillTs: 2000, reason: 'TP1' });
+  const r1Final = ledger.recordExitFill({ fillId: 'X1_RES', positionId: 'POS_WIN_NET', contractId: '41I1H1000', closeSide: 'LONG', matchedQty: 3, fillPrice: 1731.2, fillTs: 3000, reason: 'SL -0.3R' });
+
+  assert.equal(r1Final.residualQty, 0);
+  assert.ok(ledger.dailyRealizedNetVnd > 0, 'Overall position made positive net profit (+240,000 VND)');
+  assert.equal(ledger.consecutiveLosses, 0, 'Net-profitable position MUST NOT increment consecutiveLosses on residual leg');
+
+  // Position 2 (POS_PARTIAL_LOSS): 5 HĐ SHORT @ 1730.0 -> 50% SL cuts 3 HĐ @ 1732.5 -> final SL cuts 2 HĐ @ 1735.0 -> counts as 1 loss (NOT 2!)
+  ledger.recordEntryFill({ fillId: 'E2', positionId: 'POS_PARTIAL_LOSS', contractId: '41I1H1000', side: 'SHORT', matchedQty: 5, fillPrice: 1730.0, fillTs: 4000 });
+  ledger.recordExitFill({ fillId: 'X2_HALF', positionId: 'POS_PARTIAL_LOSS', contractId: '41I1H1000', closeSide: 'LONG', matchedQty: 3, fillPrice: 1732.5, fillTs: 5000, reason: '50% SL' });
+  assert.equal(ledger.consecutiveLosses, 0, 'Must wait for position completion before incrementing loss streak');
+  ledger.recordExitFill({ fillId: 'X2_FULL', positionId: 'POS_PARTIAL_LOSS', contractId: '41I1H1000', closeSide: 'LONG', matchedQty: 2, fillPrice: 1735.0, fillTs: 6000, reason: '100% SL' });
+  assert.equal(ledger.consecutiveLosses, 1, '2-leg stop-out on 1 position must count as exactly 1 consecutive loss');
+});
+
+test('Regression MarketStructure & Scalper Diagnostics: detects CONFIRMED_BREAKDOWN and exposes getDiagnostics + lastEntryRejectReason', async () => {
+  const marketStructure = require('../../../src/derivatives/marketStructure');
+  const volumeScalper = require('../../../src/derivatives/volumeScalper');
+
+  const baseTs = Date.parse('2026-12-21T02:15:00Z') / 1000;
+  const closes = [1742.0, 1741.5, 1740.8, 1740.2, 1739.5, 1739.8, 1740.1, 1739.7, 1739.3, 1738.9, 1738.5, 1736.2];
+  const opens =  [1742.5, 1742.0, 1741.5, 1740.8, 1740.2, 1739.5, 1739.8, 1740.1, 1739.7, 1739.3, 1738.9, 1738.5];
+  const raw1m = {
+    t: closes.map((_, i) => baseTs + i * 60),
+    o: opens,
+    h: opens.map((o, i) => Math.max(o, closes[i]) + 0.2),
+    l: closes.map((c, i) => Math.min(opens[i], c) - 0.1),
+    c: closes,
+    v: closes.map((_, i) => (i === closes.length - 1 ? 2400 : 900)),
+  };
+  const pm = marketStructure.buildPriceMap({ intradayF1M: raw1m });
+  assert.equal(pm.structuralBreak, 'CONFIRMED_BREAKDOWN');
+
+  volumeScalper.reset();
+  const diag = volumeScalper.getDiagnostics();
+  assert.equal(typeof diag.bars1mProcessedToday, 'number');
+  assert.equal(typeof diag.openAttemptsToday, 'number');
+  assert.ok(Array.isArray(diag.topBlocks));
+
+  const mgr = new AutonomousDayManager({ env: 'DEMO', executionMode: 'DEMO', initialEquity: 100000000 });
+  const rejected = await mgr.openPosition({ contractId: 'VN30F1M', side: 'SHORT', quantity: 5, entryPrice: 1730, hardStop: 1735 });
+  assert.equal(rejected, null);
+  assert.match(String(mgr.lastEntryRejectReason), /INVALID_CONTRACT_SYMBOL/);
+  assert.equal(mgr.entryRejectCountToday, 1);
+
+  // S08/S06 Runner Causality: Mid-bar TP2 stop-tighten (13:34:36 -> hardStop 1726.2) must NOT stop out on pre-TP2 bar opening high (1727.6 at 13:34:00)!
+  const { createOmsStack, OMS_STATES } = require('../../../src/entrade/oms');
+  const { ExitArbiter } = require('../../../src/derivatives/execution/exitArbiter');
+  const oms = createOmsStack({ executionMode: 'DEMO', initialState: OMS_STATES.ENTRY_PENDING });
+  const barOpen = 1797834840000; // 13:34:00
+  oms.positionStore.confirmOpenPosition({
+    contractId: '41I1H1000',
+    side: 'SHORT',
+    confirmedQty: 2,
+    avgEntryPrice: 1730.2,
+    hardStop: 1735.9,
+    softStop: 1734.1,
+    fillTs: barOpen - 5 * 60000,
+  });
+  // Mid-bar at 13:34:36 TP2 hits @ 1722.0 and tightens hardStop to 1726.2 (stopEffectiveFromTs = barOpen + 36000 > barOpen)
+  oms.positionStore.updateStop({ newHardStop: 1726.2, newSoftStop: 1726.2, observedAt: barOpen + 36000 });
+  const arbiter = new ExitArbiter({ positionStore: oms.positionStore });
+  const closedBarDecision = arbiter.arbitrateClosedBar({
+    timeframe: '1M',
+    bar: { openTs: barOpen, closeTs: barOpen + 60000, open: 1727.6, high: 1727.6, low: 1722.0, close: 1723.3 },
+  });
+  assert.equal(closedBarDecision.action, 'HOLD', 'Pre-tighten bar opening high 1727.6 must NEVER trigger newly tightened 1726.2 runner stop');
+});
+

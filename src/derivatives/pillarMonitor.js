@@ -170,13 +170,13 @@ async function analyzePillars(f1mDirection = null, forceRefresh = false) {
   if (bullishCount >= 5 && bearishCount === 0) {
     consensus = 'STRONG_LONG';
     consensusLabel = '🟢 ĐỒNG THUẬN TĂNG RẤT MẠNH';
-  } else if (bullishCount >= 4 && bearishCount <= 1) {
+  } else if (bullishCount >= 4 && (bearishCount <= 1 || (strongBullCount >= 2 && pillarScore >= 32 && bearishCount <= 2))) {
     consensus = 'LONG';
     consensusLabel = '🟢 ĐỒNG THUẬN TĂNG';
   } else if (bearishCount >= 5 && bullishCount === 0) {
     consensus = 'STRONG_SHORT';
     consensusLabel = '🔴 ĐỒNG THUẬN GIẢM RẤT MẠNH';
-  } else if (bearishCount >= 4 && bullishCount <= 1) {
+  } else if (bearishCount >= 4 && (bullishCount <= 1 || (strongBearCount >= 2 && pillarScore <= -32 && bullishCount <= 2))) {
     consensus = 'SHORT';
     consensusLabel = '🔴 ĐỒNG THUẬN GIẢM';
   } else if (bullishCount >= 3 && bearishCount >= 3) {
@@ -184,36 +184,64 @@ async function analyzePillars(f1mDirection = null, forceRefresh = false) {
     consensusLabel = '⚡ GIẰNG CO TRỤ (Kéo con này xả con kia)';
   }
 
-  // Phát hiện bẫy kéo trụ đơn lẻ (Single Pillar Manipulation)
-  // Điển hình: 1 mã như VIC hoặc VHM kéo > 2.5%, các mã khác đứng yên hoặc đỏ
-  const manipulationWarnings = [];
-  const singlePillarPump = TRACKED_PILLARS.find(s => pillars[s].changePct >= 2.5);
-  const singlePillarDump = TRACKED_PILLARS.find(s => pillars[s].changePct <= -2.5);
+  const bias = (consensus === 'STRONG_LONG' || consensus === 'LONG' || pillarScore >= 24)
+    ? 'BULLISH'
+    : ((consensus === 'STRONG_SHORT' || consensus === 'SHORT' || pillarScore <= -24) ? 'BEARISH' : 'NEUTRAL');
 
-  if (singlePillarPump && bearishCount >= 2) {
-    manipulationWarnings.push(
-      `🚨 BẪY KÉO TRỤ ĐIỀU TIẾT: Kéo thốc ${singlePillarPump} (+${pillars[singlePillarPump].changePct}%) để giữ chỉ số ảo trong khi ${bearishCount} trụ khác đỏ!`
-    );
-  } else if (singlePillarDump && bullishCount >= 2) {
-    manipulationWarnings.push(
-      `🚨 BẪY ĐẠP TRỤ ÉP PHÁI SINH: Đạp thốc ${singlePillarDump} (${pillars[singlePillarDump].changePct}%) trong khi ${bullishCount} trụ khác xanh!`
-    );
+  // Phát hiện bẫy kéo/đạp trụ ĐƠN LẺ thực sự (Single Pillar Manipulation — chỉ 1 mã kéo/đạp thốc ngược đa số trụ còn lại):
+  // - Kéo thốc 1 trụ đơn lẻ (>= +2.5%, strongBullCount === 1) trong khi >= 3 trụ khác ĐỎ -> BẪY DỤ LONG (CHỈ chặn LONG, KHÔNG chặn SHORT!)
+  // - Đạp thốc 1 trụ đơn lẻ (<= -2.5%, strongBearCount === 1) trong khi >= 3 trụ khác XANH -> BẪY DỤ SHORT (CHỈ chặn SHORT, KHÔNG chặn LONG!)
+  const manipulationWarnings = [];
+  let manipulationTrap = null;
+  const pumpingPillars = TRACKED_PILLARS.filter(s => pillars[s].changePct >= 2.5);
+  const dumpingPillars = TRACKED_PILLARS.filter(s => pillars[s].changePct <= -2.5);
+
+  if (pumpingPillars.length === 1 && strongBullCount <= 1 && bearishCount >= 3) {
+    const pumpSym = pumpingPillars[0];
+    const warnText = `🚨 BẪY KÉO TRỤ ĐIỀU TIẾT: Kéo thốc ${pumpSym} (+${pillars[pumpSym].changePct}%) để giữ chỉ số ảo trong khi ${bearishCount} trụ khác đỏ!`;
+    manipulationTrap = {
+      type: 'BULL_TRAP_SINGLE_PUMP',
+      blocksDirection: 'LONG',
+      favorsDirection: 'SHORT',
+      pillar: pumpSym,
+      changePct: pillars[pumpSym].changePct,
+      opposingCount: bearishCount,
+      warning: warnText,
+    };
+    if (!f1mDirection || f1mDirection === 'LONG') {
+      manipulationWarnings.push(warnText);
+    }
+  } else if (dumpingPillars.length === 1 && strongBearCount <= 1 && bullishCount >= 3) {
+    const dumpSym = dumpingPillars[0];
+    const warnText = `🚨 BẪY ĐẠP TRỤ ÉP PHÁI SINH: Đạp thốc ${dumpSym} (${pillars[dumpSym].changePct}%) trong khi ${bullishCount} trụ khác xanh!`;
+    manipulationTrap = {
+      type: 'BEAR_TRAP_SINGLE_DUMP',
+      blocksDirection: 'SHORT',
+      favorsDirection: 'LONG',
+      pillar: dumpSym,
+      changePct: pillars[dumpSym].changePct,
+      opposingCount: bullishCount,
+      warning: warnText,
+    };
+    if (!f1mDirection || f1mDirection === 'SHORT') {
+      manipulationWarnings.push(warnText);
+    }
   }
 
-  // Phát hiện phân kỳ F1 vs Trụ
+  // Phát hiện phân kỳ F1 vs Trụ (chỉ cảnh báo đúng chiều đang định mở/giữ)
   let divergenceWithF1 = null;
   if (f1mDirection === 'LONG') {
-    if (bearishCount >= 4) {
+    if (bearishCount >= 4 && bullishCount <= 2) {
       divergenceWithF1 = 'BEARISH_DIVERGENCE';
       manipulationWarnings.push(
-        `🚨 PHÂN KỲ NGUY HIỂM: F1 muốn Long nhưng 4/7 trụ đang ĐỎ (${bearishCount} mã giảm) → Khả năng Bull Trap rất cao!`
+        `🚨 PHÂN KỲ NGUY HIỂM: F1 muốn Long nhưng ${bearishCount}/7 trụ đang ĐỎ → Khả năng Bull Trap rất cao!`
       );
     }
   } else if (f1mDirection === 'SHORT') {
-    if (bullishCount >= 4) {
+    if (bullishCount >= 4 && bearishCount <= 2) {
       divergenceWithF1 = 'BULLISH_DIVERGENCE';
       manipulationWarnings.push(
-        `🚨 PHÂN KỲ NGUY HIỂM: F1 muốn Short nhưng 4/7 trụ đang XANH (${bullishCount} mã tăng) → Khả năng Bear Trap rất cao!`
+        `🚨 PHÂN KỲ NGUY HIỂM: F1 muốn Short nhưng ${bullishCount}/7 trụ đang XANH → Khả năng Bear Trap rất cao!`
       );
     }
   }
@@ -227,12 +255,14 @@ async function analyzePillars(f1mDirection = null, forceRefresh = false) {
     strongBullCount,
     strongBearCount,
     pillarScore,
+    bias,
     consensus,
     consensusLabel,
+    manipulationTrap,
     manipulationWarnings,
     divergenceWithF1,
-    isAlignedWithLong: (consensus === 'LONG' || consensus === 'STRONG_LONG') && manipulationWarnings.length === 0,
-    isAlignedWithShort: (consensus === 'SHORT' || consensus === 'STRONG_SHORT') && manipulationWarnings.length === 0,
+    isAlignedWithLong: (consensus === 'LONG' || consensus === 'STRONG_LONG') && manipulationTrap?.blocksDirection !== 'LONG',
+    isAlignedWithShort: (consensus === 'SHORT' || consensus === 'STRONG_SHORT') && manipulationTrap?.blocksDirection !== 'SHORT',
   };
 }
 

@@ -352,13 +352,73 @@ async function main() {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
-      const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
+      const { getDayManager, syncStateFromOms, flushV14ShadowDigest } = require('./derivatives/volumeScalper');
       const dataFetcher = require('./derivatives/dataFetcher');
       const latest = await dataFetcher.fetchRealtimeFuturesPrice().catch(() => null);
       await getDayManager().endOfDayReport(latest?.price || null);
       syncStateFromOms();
+      await flushV14ShadowDigest().catch((e) => console.warn('⚠️ [14:28 V14 Shadow Flush]:', e.message));
     } catch (err) {
+      jobLastError['entradeEod1428'] = { time: Date.now(), message: err.message };
       console.error('🏁 [Entrade Demo 14:28] Lỗi:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  // ─── 6B. SELF-HEALING WATCHDOG (MỖI 5 PHÚT TRONG PHIÊN T2–T6) — CHỐNG HỆ THỐNG TỊT NGẦM ──
+  let lastWatchdogAlertDate = null;
+  cron.schedule('*/5 9-14 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    const calendar = require('./stock_hunter/core/calendar');
+    if (!calendar.isTradingDay()) return;
+    const vnNow = calendar.toVnComponents(new Date());
+    const hhmm = vnNow.hhmm;
+    const inContinuous = (hhmm >= 905 && hhmm <= 1128) || (hhmm >= 1305 && hhmm <= 1425);
+    if (!inContinuous) return;
+
+    try {
+      const scalper = require('./derivatives/volumeScalper');
+      const dataFetcher = require('./derivatives/dataFetcher');
+      const diag = scalper.getDiagnostics();
+      const dm = scalper.getDayManager();
+
+      // 1. Tự hồi sinh timer nếu bị dừng bất ngờ sau 09:00 reset hoặc lỗi ngoại lệ
+      if (!diag.timerActive || !diag.fastTimerActive) {
+        console.warn('🛠️ [Watchdog] Phát hiện VolumeScalper timer bị ngắt trong giờ phiên -> Tự động khởi động lại ngay!');
+        scalper.start();
+        scalper.syncStateFromOms();
+      }
+
+      // 2. Tự đối soát bù nếu 08:59 chưa hoàn tất hoặc OMS kẹt RECONCILING
+      if (config.entradeDemoEnabled && dm) {
+        const todayVi = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone });
+        if (dm.lastMorningDate !== todayVi || dm.omsState === 'RECONCILING') {
+          await dm.startMorningRoutine({ force: false });
+          scalper.syncStateFromOms();
+        }
+      }
+
+      // 3. Tự dọn cache & ép pollCycle nếu sau 09:20 vẫn chưa đọc được nến 1M nào hoặc luồng poll treo > 180s
+      const pollStale = diag.lastPollAgeSec === null || diag.lastPollAgeSec > 180;
+      const zeroBarsAfterOpen = hhmm >= 920 && diag.bars1mProcessedToday === 0;
+      if (pollStale || zeroBarsAfterOpen) {
+        console.warn(`🛠️ [Watchdog] Data/Poll chậm (pollAge=${diag.lastPollAgeSec}s, bars1m=${diag.bars1mProcessedToday}) -> Flush cache & ép pollCycle!`);
+        dataFetcher.resetDailyCache();
+        await scalper.pollCycle();
+        const afterDiag = scalper.getDiagnostics();
+        if (hhmm >= 925 && afterDiag.bars1mProcessedToday === 0 && lastWatchdogAlertDate !== vnNow.dateStr && dm) {
+          lastWatchdogAlertDate = vnNow.dateStr;
+          dm._dispatchNotiNonBlocking(
+            `🚨 <b>[WATCHDOG CẢNH BÁO — LUỒNG NẾN VN30F1M ĐANG TRỐNG]</b>\n` +
+            `• Thời gian: <b>${vnNow.timeLabel} (${vnNow.dateStr})</b>\n` +
+            `• Số nến 1M xử lý: <b>0</b> | Lỗi gần nhất: <code>${afterDiag.lastPollError || 'Không nhận được nến mới từ nguồn VPS/VNDirect/Entrade'}</code>\n` +
+            `• Hệ thống đang tiếp tục tự phục hồi mỗi 60s. Gõ <code>/demo</code> để kiểm tra trạng thái.`
+          );
+        }
+      }
+      jobLastSuccess['tradingDemoWatchdog'] = Date.now();
+    } catch (err) {
+      jobLastError['tradingDemoWatchdog'] = { time: Date.now(), message: err.message };
+      console.error('⚠️ [TradingDemo Watchdog]:', err.message);
     }
   }, { scheduled: true, timezone: config.timezone });
 
@@ -422,7 +482,10 @@ async function main() {
     const uptime = Math.floor((Date.now() - startedAt.getTime()) / 1000);
     if (req.url === '/health') {
       let entradeDemo = null;
+      let scalperRuntime = null;
       try {
+        const scalperMod = require('./derivatives/volumeScalper');
+        scalperRuntime = typeof scalperMod.getDiagnostics === 'function' ? scalperMod.getDiagnostics() : null;
         const dm = getDayManager();
         const activePos = dm?.activePosition || null;
         entradeDemo = {
@@ -430,6 +493,10 @@ async function main() {
           isHalted: Boolean(dm?.isHalted),
           haltReason: dm?.haltReason || null,
           defaultContracts: dm?.defaultContracts || null,
+          dailyOpenedCount: dm?.dailyOpenedCount ?? 0,
+          closedTradesToday: Array.isArray(dm?.closedTrades) ? dm.closedTrades.length : 0,
+          entryRejectCountToday: dm?.entryRejectCountToday ?? 0,
+          lastEntryRejectReason: dm?.lastEntryRejectReason || null,
           lastMorningDate: dm?.lastMorningDate || null,
           lastMorningError: dm?.lastMorningError || null,
           lastCloseError: dm?.lastCloseError || null,
@@ -462,6 +529,7 @@ async function main() {
         aiTradingNotifyFillCloseOnly: config.aiTradingNotifyFillCloseOnly,
         disablePsGroupNotifications: config.telegram.disablePsGroupNotifications,
         entradeDemo,
+        scalperRuntime,
         breakingNews247: vnNewsRadarService.getNewsRadarStats(),
         v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),
@@ -479,11 +547,11 @@ async function main() {
 
   // ─── 8. KEEP-ALIVE 24/24 (Chống Render Free Tier ngủ đông sau 15p) ──
   const explicitRenderUrl = process.env.RENDER_EXTERNAL_URL || process.env.RENDER_SERVICE_URL || process.env.PING_URL || '';
-  const RENDER_URL = explicitRenderUrl || 'https://vn-stock-bot.onrender.com';
+  const RENDER_URL = explicitRenderUrl || 'https://stock-al-2wki.onrender.com';
   const pingUrl = `${RENDER_URL.replace(/\/+$/, '')}/health`;
   if (process.env.RENDER || process.env.NODE_ENV === 'production' || explicitRenderUrl) {
     if (!explicitRenderUrl) {
-      console.warn('⚠️ [Keep-Alive] Chưa có RENDER_EXTERNAL_URL / PING_URL! Đang fallback về https://vn-stock-bot.onrender.com — nếu không phải URL thật của dịch vụ này, Render Free Tier sẽ ngủ đông sau 15 phút!');
+      console.warn('⚠️ [Keep-Alive] Chưa có RENDER_EXTERNAL_URL / PING_URL! Đang fallback về https://stock-al-2wki.onrender.com/health');
     }
     const axios = require('axios');
     setInterval(() => {

@@ -54,6 +54,8 @@ class AutonomousDayManager {
     this.lastMorningFailureDate = null;
     this.lastMorningError = null;
     this.lastCloseError = null;
+    this.lastEntryRejectReason = null;
+    this.entryRejectCountToday = 0;
     this.dailyOpenedCount = 0;
     this.dailyProbeDate = null;
     this.dailyProbeAttempts = 0;
@@ -211,6 +213,8 @@ class AutonomousDayManager {
     if (this.dateStr !== date) {
       this.dailyOpenedCount = 0;
       this.dailyProbeAttempts = 0;
+      this.entryRejectCountToday = 0;
+      this.lastEntryRejectReason = null;
     }
     this.dateStr = date;
     // Làm mới bảng hợp đồng F1M/F2M đầu ngày (đặc biệt quan trọng sau ngày đáo hạn Thứ 5 tuần thứ 3 để chuyển pha F1 mới trơn tru)
@@ -551,6 +555,8 @@ ${resultIcon}${suffix}
     const explicitSym = orderPlan.contractId || orderPlan.symbol || null;
 
     if (hasExplicitSymbol && !entradeConfig.isBrokerVerifiedContractSymbol(explicitSym)) {
+      this.entryRejectCountToday += 1;
+      this.lastEntryRejectReason = `INVALID_CONTRACT_SYMBOL:${explicitSym}`;
       this.oms.journal.logEvent('ENTRY_REJECTED', {
         reasonCode: 'INVALID_CONTRACT_SYMBOL',
         attemptedSymbol: explicitSym,
@@ -563,6 +569,8 @@ ${resultIcon}${suffix}
       : await this._resolveOrderSymbol(chartCode);
 
     if (!resolvedSymbol || !entradeConfig.isBrokerVerifiedContractSymbol(resolvedSymbol)) {
+      this.entryRejectCountToday += 1;
+      this.lastEntryRejectReason = `INVALID_CONTRACT_SYMBOL:${explicitSym || chartCode}`;
       this.oms.journal.logEvent('ENTRY_REJECTED', {
         reasonCode: 'INVALID_CONTRACT_SYMBOL',
         attemptedSymbol: explicitSym || chartCode,
@@ -631,6 +639,8 @@ ${resultIcon}${suffix}
 
     // 1. Rejected by RiskGate or Broker -> FLAT, NO paper fallback (O02, S10)
     if (!res.accepted) {
+      this.entryRejectCountToday += 1;
+      this.lastEntryRejectReason = `${res.reasonCode || 'ENTRY_REJECTED'}${res.error ? ` (${res.error})` : ''}`;
       return null;
     }
 
@@ -1156,7 +1166,7 @@ ${resultIcon}${suffix}
     }
 
     if (pillarAnalysis) {
-      const pScore = Number(pillarAnalysis.score ?? pillarAnalysis.netScore ?? 0);
+      const pScore = Number(pillarAnalysis.pillarScore ?? pillarAnalysis.score ?? pillarAnalysis.netScore ?? 0);
       if (pScore > 0) { biasScore += 2; reasons.push('Trụ VN30 nghiêng kéo'); }
       else if (pScore < 0) { biasScore -= 2; reasons.push('Trụ VN30 nghiêng xả'); }
     }

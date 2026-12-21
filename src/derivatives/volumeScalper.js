@@ -36,6 +36,7 @@ const orderFlowTracker = require('./orderFlowTracker');
 const googleSheetService = require('./googleSheetService');
 const { V14ShadowRunner, V14LiveContextAdapter, V14ExecutionBridge } = require('./v14');
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
+const { resolveRegimeMaxStopPoints } = require('./execution/stopGeometry');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
 const { config, isCurrentInstanceActive } = require('../config');
 const { isTradingDay } = require('../stock_hunter/core/calendar');
@@ -490,7 +491,59 @@ const _state = {
   lastPredictiveAnalysis: null,  // Tín hiệu đón đầu thanh khoản (Spring, Upthrust, Quiet Accumulation...)
   consecutiveLosses: 0,          // Số lệnh lỗ liên tiếp
   circuitBreakerUntil: 0,        // Timestamp hết cúp cầu dao 30p
+  // Runtime Watchdog & Funnel Diagnostics (chống lỗi ngầm tịt lệnh cả phiên)
+  diagnostics: {
+    lastPollAt: 0,
+    lastFastTickAt: 0,
+    lastPollError: null,
+    bars1mProcessedToday: 0,
+    bars5mProcessedToday: 0,
+    last1mBarTime: null,
+    last5mBarTime: null,
+    candidateSignalsToday: 0,
+    openAttemptsToday: 0,
+    openSuccessToday: 0,
+    lastOpenRejectReason: null,
+    blockCounts: {},
+  },
 };
+
+function _recordDiagBlock(code) {
+  if (!code) return;
+  const key = String(code).slice(0, 64);
+  _state.diagnostics.blockCounts[key] = (_state.diagnostics.blockCounts[key] || 0) + 1;
+}
+
+function _resolveValidSlAnchor(direction, entryPrice, rawAnchor) {
+  if (!Number.isFinite(rawAnchor) || rawAnchor <= 0 || !Number.isFinite(entryPrice)) return null;
+  return direction === 'LONG'
+    ? (rawAnchor < entryPrice ? rawAnchor : null)
+    : (rawAnchor > entryPrice ? rawAnchor : null);
+}
+
+function _resolveAdaptiveLiveMaxSl(dominanceResult = null, timeframe = '1M') {
+  const dayType = dominanceResult?.dayType || _state.lastDominanceResult?.dayType || null;
+  if (dayType === 'STRONG_BULL' || dayType === 'STRONG_BEAR') {
+    return resolveRegimeMaxStopPoints('VOLATILE_TWO_SIDED', 11.5);
+  }
+  if (timeframe === '5M' || dayType === 'MILD_BULL' || dayType === 'MILD_BEAR') {
+    return resolveRegimeMaxStopPoints('TRANSITION', 10.5);
+  }
+  return resolveRegimeMaxStopPoints('TREND_DOWN', 9.5);
+}
+
+function _computeAdaptiveContractQty(stopPoints, dayMgr = null) {
+  const defaultQty = dayMgr?.defaultContracts || entradeConfig.riskRules.defaultContracts || 5;
+  const maxQty = entradeConfig.riskRules.maxContracts || defaultQty;
+  const baseMaxSl = entradeConfig.riskRules.maxInitialSL || 5.8;
+  if (!Number.isFinite(stopPoints) || stopPoints <= baseMaxSl || defaultQty <= 1) {
+    return Math.min(defaultQty, maxQty);
+  }
+  const feeAndSlip = (entradeConfig.riskRules.expectedAdverseSlippagePts ?? 0.3) + (entradeConfig.riskRules.taxFeePerContract ?? 0.6);
+  const targetRiskPtsTotal = defaultQty * (baseMaxSl + feeAndSlip);
+  const scaledQty = Math.floor(targetRiskPtsTotal / (stopPoints + feeAndSlip));
+  return Math.max(1, Math.min(maxQty, scaledQty));
+}
 
 // ─── HELPERS ─────────────────────────────────────────────────
 function getVnTimeStr() {
@@ -876,8 +929,9 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   const ema50Val = ema50_1m.length ? Number(ema50_1m[ema50_1m.length - 1].toFixed(2)) : null;
   const indicators = { ma9, ma26, ma20, ma50, ema9: ema9Val, ema21: ema21Val, ema50: ema50Val, bb, ma9_26Analysis, macdAnalysis, rsiAnalysis, atr, mtfContext };
 
-  // 2. Tính Vol tương đối vs MA20
-  const volMA20 = calcSMA(allCandles.map(c => c.volume), 20) || 2000;
+  // 2. Tính Vol tương đối vs MA20 (áp sàn baseline 550 HĐ để cuối phiên sáng thanh khoản cạn không phóng đại nhầm nến 150 HĐ thành vol chuẩn!)
+  const rawVolMA20 = calcSMA(allCandles.map(c => c.volume), 20) || 2000;
+  const volMA20 = Math.max(550, rawVolMA20);
   const volRatio = volMA20 > 0 ? parseFloat((candle.volume / volMA20).toFixed(2)) : 1.0;
 
   // 3. Lấy thông tin thanh khoản thị trường & ngưỡng Dynamic Vol
@@ -1363,9 +1417,18 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       return;
     }
 
-    // Cấm mở giờ tử thần hoặc ATO
+    // Cấm mở giờ tử thần, ATO hoặc sát giờ nghỉ trưa thanh khoản kiệt (< 600 HĐ lúc 11:18-11:30 tránh kẹt bẫy qua trưa)
     if (context && context.shouldBlockEntry) {
+      _recordDiagBlock('SESSION_BLOCK');
       console.log(`   🚧 [Session] Khung giờ ${context.session?.id || 'UNKNOWN'} — Cấm mở vị thế`);
+      return;
+    }
+    if (candle.time >= '11:05' && candle.time <= '11:30' && candle.volume < 650) {
+      _recordDiagBlock('PRE_LUNCH_THIN_VOL');
+      return;
+    }
+    if (candle.volume < 260) {
+      _recordDiagBlock('ULTRA_THIN_BAR_VOL');
       return;
     }
 
@@ -1489,21 +1552,32 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // D. Lọc Đồng thuận Trụ: Không vào Long khi trụ đang đồng thuận Short, và ngược lại
+    // D. Lọc Đồng thuận Trụ & Bẫy kéo/đạp trụ ĐÚNG CHIỀU:
+    // - Không vào LONG khi trụ đồng thuận SHORT hoặc đang kéo thốc 1 trụ ảo (BULL_TRAP_SINGLE_PUMP)
+    // - Không vào SHORT khi trụ đồng thuận LONG hoặc đang đạp thốc 1 trụ ảo (BEAR_TRAP_SINGLE_DUMP)
     if (pillarAnalysis) {
-      if (proposedDirection === 'LONG' && pillarAnalysis.isAlignedWithShort) {
-        console.log(`   🚫 [Scalper] Chặn LONG ${candle.time}: 7 Trụ đang đồng thuận ĐỎ (${pillarAnalysis.bearishCount}/7 mã)`);
+      if (proposedDirection === 'LONG' && (pillarAnalysis.isAlignedWithShort || pillarAnalysis.manipulationTrap?.blocksDirection === 'LONG')) {
+        _recordDiagBlock('PILLAR_BLOCK_LONG');
+        console.log(`   🚫 [Scalper] Chặn LONG ${candle.time}: Trụ VN30 ngược chiều / Bẫy kéo trụ đơn lẻ (${pillarAnalysis.bearishCount}/7 mã đỏ)`);
         return;
       }
-      if (proposedDirection === 'SHORT' && pillarAnalysis.isAlignedWithLong) {
-        console.log(`   🚫 [Scalper] Chặn SHORT ${candle.time}: 7 Trụ đang đồng thuận XANH (${pillarAnalysis.bullishCount}/7 mã)`);
+      if (proposedDirection === 'SHORT' && (pillarAnalysis.isAlignedWithLong || pillarAnalysis.manipulationTrap?.blocksDirection === 'SHORT')) {
+        _recordDiagBlock('PILLAR_BLOCK_SHORT');
+        console.log(`   🚫 [Scalper] Chặn SHORT ${candle.time}: Trụ VN30 ngược chiều / Bẫy đạp trụ đơn lẻ (${pillarAnalysis.bullishCount}/7 mã xanh)`);
         return;
       }
     }
 
     // E. ĐIỀU KIỆN QUYẾT ĐỊNH: ĐỦ ĐỘ TIN CẬY (shouldTrade đã tự áp minConfReq 56/60/68 theo setup) + STOP GEOMETRY HỢP LỆ + KHÔNG RETROACTIVE ENTRY
     if (decision.shouldTrade && !decision.hardBlock && !_state.preventRetroactiveEntry) {
-      // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy 5M-1M (không clamp SL qua anchor!)
+      _state.diagnostics.candidateSignalsToday += 1;
+      const swingAnchor1m = marketStructureData?.swingPattern?.direction === proposedDirection
+        ? marketStructureData.swingPattern.slAnchor
+        : null;
+      const validSlAnchor1m = _resolveValidSlAnchor(proposedDirection, candle.close, setupInfo?.slAnchor ?? swingAnchor1m);
+      const adaptiveMaxSl1m = _resolveAdaptiveLiveMaxSl(dominanceResult);
+
+      // Tạo Kế hoạch Giao dịch theo Vùng S/R, Fibo & Đỉnh/Đáy 5M-1M (không clamp SL qua anchor, dùng V15 adaptive ceiling + hạ size HĐ tương ứng!)
       const plan = tradeDecision.generateTradePlan(candle.close, proposedDirection, '1M', {
         atr,
         atr5m: mtfContext?.atr5m,
@@ -1513,7 +1587,8 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         swingHighs5m: marketStructureData?.swingHighs5m,
         swingLows5m: marketStructureData?.swingLows5m,
         fiboZones: marketStructureData?.fiboZones,
-        slAnchor: setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
+        slAnchor: validSlAnchor1m,
+        maxSlPoints: adaptiveMaxSl1m,
         liquidityMode: liquidityInfo?.mode,
         setupType: setupInfo.type,
         slDistance: predictiveAnalysis?.signal?.slDistance || null,
@@ -1521,6 +1596,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       });
 
       if (!plan || plan.valid === false) {
+        _recordDiagBlock(`GEOMETRY_${plan?.reasonCode || 'INVALID'}`);
         _state.position = 'NONE';
         _state.marketState = 'STAND_ASIDE';
         _state.standAsideReason = plan?.status || 'NO_TRADE_RISK_GEOMETRY';
@@ -1538,6 +1614,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         candle,
       }, _v14ShadowRunner?.lastDecision || null);
       if (!v14Gate1m.allowed) {
+        _recordDiagBlock(`V14_VETO_${v14Gate1m.reasonCode}`);
         _state.position = 'NONE';
         _state.marketState = 'STAND_ASIDE';
         _state.standAsideReason = v14Gate1m.reasonCode;
@@ -1557,12 +1634,14 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       if (config.entradeDemoEnabled) {
         try {
           const dayMgr = getDayManager();
+          const adaptiveQty = _computeAdaptiveContractQty(plan.slDistance, dayMgr);
           const freshQuote = (_state.lastQuote && (Date.now() - _state.lastQuote.ts) <= 15000)
             ? { bid: _state.lastQuote.bid, ask: _state.lastQuote.ask }
             : null;
+          _state.diagnostics.openAttemptsToday += 1;
           const confirmedPos = await dayMgr.openPosition({
             side: proposedDirection,
-            quantity: entradeConfig.riskRules.defaultContracts || 5,
+            quantity: adaptiveQty,
             entryPrice: candle.close,
             signalPrice: candle.close,
             decisionQuote: freshQuote,
@@ -1572,7 +1651,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
             tp1: tp1Price,
             tp2: tp2Price,
             tp3: tp3Price,
-            tpTarget: `TP1 ${tp1Price} (+${tp1Pts}đ, 60%) | TP2 ${tp2Price} (+${tp2Pts}đ, 20%) | TP3 ${tp3Price} (20%)`,
+            tpTarget: `TP1 ${tp1Price} (+${tp1Pts}đ, 40%) | TP2 ${tp2Price} (+${tp2Pts}đ, 20%) | TP3 ${tp3Price} (20%)`,
             reason: `${setupInfo.label || 'Tín hiệu 5 lớp'} (Conf: ${decision.confidence}%)`,
             confidence: decision.confidence,
             timeframe: '1M',
@@ -1581,9 +1660,14 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
           entryOpened = Boolean(confirmedPos);
           if (confirmedPos) {
             actualEntryPrice = confirmedPos.avgEntryPrice;
+            _state.diagnostics.openSuccessToday += 1;
+          } else {
+            _state.diagnostics.lastOpenRejectReason = dayMgr.lastEntryRejectReason || 'OMS_OR_BROKER_REJECTED';
+            _recordDiagBlock(`OMS_${_state.diagnostics.lastOpenRejectReason}`);
           }
         } catch (err) {
           entryOpened = false;
+          _state.diagnostics.lastOpenRejectReason = err.message;
           console.error('   ⚠️ [Scalper Entrade] Lỗi mở lệnh:', err.message);
         }
       }
@@ -1644,8 +1728,9 @@ function checkLongExit(candle, allCandles, currentPlan = null, pillarAnalysis = 
   const vt = dynamicThresholds || { exitOppositeMin: 2000, exitOppositeMax: 3200, climax: 3200 };
   const hardBuf = 1.2;
 
-  // 1. Cắt lỗ MTL theo kế hoạch: Emergency Hard Stop ngay khi râu vượt quá SL + 2.5đ, hoặc xác nhận ĐÓNG NẾN phá SL cấu trúc
-  if (currentPlan && currentPlan.sl) {
+  // 1. Cắt lỗ MTL theo kế hoạch (khi V11_EXIT bật trên OMS, ExitArbiter chịu trách nhiệm 100% Hard/Soft Stop với kiểm tra nhân quả thời gian S06/A08, tránh dùng high/low đầu nến quét nhầm SL vừa mới dời ở TP2!)
+  const omsOwnsStops = Boolean(config.entradeDemoEnabled && entradeConfig.isFlagEnabled('V11_EXIT') && getDayManager()?.activePosition);
+  if (!omsOwnsStops && currentPlan && currentPlan.sl) {
     if (candle.low <= currentPlan.sl - hardBuf) {
       const hardExit = parseFloat((currentPlan.sl - hardBuf).toFixed(1));
       return { exitPrice: hardExit, reason: `🚨 Hard Stop khẩn cấp (vượt SL ${currentPlan.sl.toFixed(1)} -> ${hardExit.toFixed(1)})`, shouldReverse: false };
@@ -1718,8 +1803,9 @@ function checkShortExit(candle, allCandles, currentPlan = null, pillarAnalysis =
   const vt = dynamicThresholds || { exitOppositeMin: 2000, exitOppositeMax: 3200, climax: 3200 };
   const hardBuf = 1.2;
 
-  // 1. Cắt lỗ MTL theo kế hoạch: Emergency Hard Stop ngay khi râu vượt quá SL + 2.5đ, hoặc xác nhận ĐÓNG NẾN phá SL cấu trúc
-  if (currentPlan && currentPlan.sl) {
+  // 1. Cắt lỗ MTL theo kế hoạch (khi V11_EXIT bật trên OMS, ExitArbiter chịu trách nhiệm 100% Hard/Soft Stop với kiểm tra nhân quả thời gian S06/A08, tránh dùng high/low đầu nến quét nhầm SL vừa mới dời ở TP2!)
+  const omsOwnsShortStops = Boolean(config.entradeDemoEnabled && entradeConfig.isFlagEnabled('V11_EXIT') && getDayManager()?.activePosition);
+  if (!omsOwnsShortStops && currentPlan && currentPlan.sl) {
     if (candle.high >= currentPlan.sl + hardBuf) {
       const hardExit = parseFloat((currentPlan.sl + hardBuf).toFixed(1));
       return { exitPrice: hardExit, reason: `🚨 Hard Stop khẩn cấp (vượt SL ${currentPlan.sl.toFixed(1)} -> ${hardExit.toFixed(1)})`, shouldReverse: false };
@@ -1958,6 +2044,7 @@ async function fastTickCycle() {
 
   _fastTickInFlight = true;
   try {
+    _state.diagnostics.lastFastTickAt = Date.now();
     // Luôn bảo đảm đã đối soát đầu ngày / đồng bộ lệnh tồn trước khi đọc tick (tránh bỏ sót 08:59 khi VPS snapshot tạm lỗi!)
     if (config.entradeDemoEnabled) {
       try {
@@ -2519,6 +2606,11 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
     console.log(`   🚀 [5M Engine] RULE 1 BREAKOUT 5M: ${candle5m.time} | ${dir} | Vol ${candle5m.volume} (${(volRatioAvg * 100).toFixed(0)}% MA)`);
 
     const entry = candle5m.close;
+    const raw5mAnchor = _state.lastMarketStructure?.swingPattern?.direction === dir
+      ? _state.lastMarketStructure.swingPattern.slAnchor
+      : null;
+    const validSlAnchor5m = _resolveValidSlAnchor(dir, entry, raw5mAnchor);
+    const adaptiveMaxSl5m = _resolveAdaptiveLiveMaxSl(_state.lastDominanceResult, '5M');
     const plan = tradeDecision.generateTradePlan(entry, dir, '5M', {
       atr: 2.5,
       keyLevels: _state.lastMarketStructure?.levels,
@@ -2527,11 +2619,13 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       swingHighs5m: _state.lastMarketStructure?.swingHighs5m,
       swingLows5m: _state.lastMarketStructure?.swingLows5m,
       fiboZones: _state.lastMarketStructure?.fiboZones,
-      slAnchor: _state.lastMarketStructure?.swingPattern?.slAnchor ?? null,
+      slAnchor: validSlAnchor5m,
+      maxSlPoints: adaptiveMaxSl5m,
       liquidityMode: _state.lastLiquidityInfo?.mode,
     });
 
     if (!plan || plan.valid === false) {
+      _recordDiagBlock(`5M_GEOM_${plan?.reasonCode || 'INVALID'}`);
       console.log(`   🚫 [5M Engine] Bỏ qua Breakout 5M ${dir}: ${plan?.status} (${plan?.reasonCode || ''})`);
       return;
     }
@@ -2544,10 +2638,12 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       marketContext: _state.lastMarketContext,
       marketStructureData: _state.lastMarketStructure,
       pillarAnalysis: _state.lastPillarAnalysis,
+      dominanceResult: _state.lastDominanceResult,
       liquidityInfo: _state.lastLiquidityInfo,
     });
 
     if (decision.shouldTrade && decision.confidence >= 60 && !decision.hardBlock) {
+      _state.diagnostics.candidateSignalsToday += 1;
       if (_state.position === 'NONE') {
         const v14Gate5m = getV14ExecutionBridge().evaluateLegacyEntry({
           source: '5M_BREAKOUT',
@@ -2558,6 +2654,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
           candle: candle5m,
         }, _v14ShadowRunner?.lastDecision || null);
         if (!v14Gate5m.allowed) {
+          _recordDiagBlock(`5M_V14_VETO_${v14Gate5m.reasonCode}`);
           console.log(`   🛡️ [V14 ExecutionBridge] Blocked 5M Breakout ${dir} @ ${entry}: ${v14Gate5m.reasonCode}`);
           return;
         }
@@ -2572,9 +2669,11 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
         if (config.entradeDemoEnabled) {
           try {
             const dayMgr = getDayManager();
+            const adaptiveQty5m = _computeAdaptiveContractQty(plan.slDistance, dayMgr);
+            _state.diagnostics.openAttemptsToday += 1;
             const confirmedPos = await dayMgr.openPosition({
               side: dir,
-              quantity: entradeConfig.riskRules.defaultContracts || 5,
+              quantity: adaptiveQty5m,
               entryPrice: entry,
               signalPrice: entry,
               slPrice: plan.hardStop ?? plan.sl,
@@ -2583,16 +2682,23 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
               tp1: tp1Price5m,
               tp2: tp2Price5m,
               tp3: tp3Price5m,
-              tpTarget: `TP1 ${tp1Price5m} (+${tp1Pts5m}đ, 60%) | TP2 ${tp2Price5m} (+${tp2Pts5m}đ, 20%) | TP3 ${tp3Price5m} (20%)`,
+              tpTarget: `TP1 ${tp1Price5m} (+${tp1Pts5m}đ, 40%) | TP2 ${tp2Price5m} (+${tp2Pts5m}đ, 20%) | TP3 ${tp3Price5m} (20%)`,
               reason: `Breakout 5M bùng nổ (${(volRatioAvg * 100).toFixed(0)}% MA Vol, Conf: ${decision.confidence}%)`,
               confidence: decision.confidence,
               timeframe: '5M',
               orderTime: candle5m.time,
             }, { enforceReentryCooldown: true });
             entry5mOpened = Boolean(confirmedPos);
-            if (confirmedPos) actualEntry5m = confirmedPos.avgEntryPrice;
+            if (confirmedPos) {
+              actualEntry5m = confirmedPos.avgEntryPrice;
+              _state.diagnostics.openSuccessToday += 1;
+            } else {
+              _state.diagnostics.lastOpenRejectReason = dayMgr.lastEntryRejectReason || 'OMS_OR_BROKER_REJECTED';
+              _recordDiagBlock(`OMS_${_state.diagnostics.lastOpenRejectReason}`);
+            }
           } catch (err) {
             entry5mOpened = false;
+            _state.diagnostics.lastOpenRejectReason = err.message;
             console.error('   ⚠️ [Scalper Entrade] Lỗi mở lệnh 5M:', err.message);
           }
         }
@@ -2683,6 +2789,7 @@ async function pollCycle() {
 
   _pollInFlight = true;
   try {
+    _state.diagnostics.lastPollAt = Date.now();
     await _ensureMorningReconciledForToday();
     _syncStateFromOms();
 
@@ -2753,6 +2860,9 @@ async function pollCycle() {
             console.log(`   🔮 [Scalper 1M] Nến đóng: ${target1m.time} (${getVnTimeHHMMSS()}) | ${target1m.isGreen ? 'XANH' : 'ĐỎ'} | Vol:${target1m.volume} | C:${target1m.close.toFixed(1)}`);
             _state.processedCandles = closed1m;
             _state.lastProcessedTimestamp = target1m.timestamp;
+            _state.diagnostics.bars1mProcessedToday += 1;
+            _state.diagnostics.last1mBarTime = target1m.time;
+            _state.diagnostics.lastPollError = null;
 
             await processNewCandle(target1m, closed1m, oiData, {
               rawIntraday1m: closed1mRaw,
@@ -2812,6 +2922,8 @@ async function pollCycle() {
         console.log(`   ⏱️ [Scalper 5M] Nến mới đóng: ${target5m.time} (${getVnTimeHHMMSS()}) | ${target5m.isGreen ? 'XANH' : 'ĐỎ'} | Vol:${target5m.volume} | C:${target5m.close.toFixed(1)}`);
         _state.processed5mCandles = closed5m;
         _state.lastProcessed5mTimestamp = target5m.timestamp;
+        _state.diagnostics.bars5mProcessedToday += 1;
+        _state.diagnostics.last5mBarTime = target5m.time;
         await processNew5mCandle(target5m, closed5m, oiData);
       }
     }
@@ -2836,6 +2948,7 @@ async function pollCycle() {
       }
     }
   } catch (e) {
+    _state.diagnostics.lastPollError = `${new Date().toISOString()}: ${e.message}`;
     console.error(`   ⚠️ [Scalper] Poll error: ${e.message}`);
   } finally {
     _state.preventRetroactiveEntry = false;
@@ -2966,8 +3079,51 @@ function reset() {
   _state.lastPredictiveAnalysis = null;
   _state.consecutiveLosses = 0;
   _state.circuitBreakerUntil = 0;
+  _state.diagnostics = {
+    lastPollAt: 0,
+    lastFastTickAt: 0,
+    lastPollError: null,
+    bars1mProcessedToday: 0,
+    bars5mProcessedToday: 0,
+    last1mBarTime: null,
+    last5mBarTime: null,
+    candidateSignalsToday: 0,
+    openAttemptsToday: 0,
+    openSuccessToday: 0,
+    lastOpenRejectReason: null,
+    blockCounts: {},
+  };
   tapeAccelerationEngine.reset();
   console.log('   🔄 Volume Scalper v8.0: State reset');
+}
+
+function getDiagnostics() {
+  const topBlocks = Object.entries(_state.diagnostics.blockCounts || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([code, count]) => ({ code, count }));
+  return {
+    timerActive: Boolean(_state.timer),
+    fastTimerActive: Boolean(_state.fastTimer),
+    marketState: _state.marketState,
+    standAsideReason: _state.standAsideReason || null,
+    dominanceDayType: _state.lastDominanceResult?.dayType || null,
+    pillarBias: _state.lastPillarAnalysis?.bias || null,
+    pillarTrapBlocks: _state.lastPillarAnalysis?.manipulationTrap?.blocksDirection || null,
+    lastPollAt: _state.diagnostics.lastPollAt ? new Date(_state.diagnostics.lastPollAt).toISOString() : null,
+    lastFastTickAt: _state.diagnostics.lastFastTickAt ? new Date(_state.diagnostics.lastFastTickAt).toISOString() : null,
+    lastPollAgeSec: _state.diagnostics.lastPollAt ? Math.round((Date.now() - _state.diagnostics.lastPollAt) / 1000) : null,
+    lastPollError: _state.diagnostics.lastPollError || null,
+    bars1mProcessedToday: _state.diagnostics.bars1mProcessedToday,
+    bars5mProcessedToday: _state.diagnostics.bars5mProcessedToday,
+    last1mBarTime: _state.diagnostics.last1mBarTime,
+    last5mBarTime: _state.diagnostics.last5mBarTime,
+    candidateSignalsToday: _state.diagnostics.candidateSignalsToday,
+    openAttemptsToday: _state.diagnostics.openAttemptsToday,
+    openSuccessToday: _state.diagnostics.openSuccessToday,
+    lastOpenRejectReason: _state.diagnostics.lastOpenRejectReason,
+    topBlocks,
+  };
 }
 
 function getState() {
@@ -2983,6 +3139,7 @@ module.exports = {
   stop,
   reset,
   getState,
+  getDiagnostics,
   getDayManager,
   getV14ShadowRunner,
   getV14ShadowSummary,

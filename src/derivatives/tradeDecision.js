@@ -689,19 +689,39 @@ function calculateConfidence(params) {
   if (marketStructureData) {
     const supportPrice = marketStructureData.nearestSupport?.price ?? marketStructureData.val ?? marketStructureData.todayRange?.low;
     const resistPrice = marketStructureData.nearestResistance?.price ?? marketStructureData.vah ?? marketStructureData.todayRange?.high;
+    const isConfirmedBreakdown = marketStructureData.structuralBreak === 'CONFIRMED_BREAKDOWN';
+    const isConfirmedBreakout = marketStructureData.structuralBreak === 'CONFIRMED_BREAKOUT';
+    const distSup = supportPrice ? Math.abs(candle.close - supportPrice) : 999;
+    const distRes = resistPrice ? Math.abs(candle.close - resistPrice) : 999;
+    const isStructuredContinuation = ['TREND_PULLBACK', 'EARLY_DOMINANCE', 'TREND_CONTINUATION', 'BREAKOUT_RETEST'].includes(setupInfo?.type) ||
+      Boolean(setupInfo?.type?.startsWith('SWING_'));
 
-    if (isLong && (currentZone === 'AT_SUPPORT' || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'SPRING'))) {
+    if (isLong && (currentZone === 'AT_SUPPORT' || isConfirmedBreakout || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'SPRING'))) {
       layer2Score += 8;
-      reasons.push(`Vị thế thuận vùng cấu trúc/Fibo/Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'VAL'})`);
-    } else if (!isLong && (currentZone === 'AT_RESISTANCE' || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'UPTHRUST'))) {
+      reasons.push(isConfirmedBreakout
+        ? `Phá cản cấu trúc xác nhận (Breakout @ ${candle.close.toFixed(1)})`
+        : `Vị thế thuận vùng cấu trúc/Fibo/Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'VAL'})`);
+    } else if (!isLong && (currentZone === 'AT_RESISTANCE' || isConfirmedBreakdown || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'UPTHRUST'))) {
       layer2Score += 8;
-      reasons.push(`Vị thế thuận vùng cấu trúc/Fibo/Kháng cự (${resistPrice ? resistPrice.toFixed(1) : 'VAH'})`);
-    } else if (isLong && (currentZone === 'AT_RESISTANCE' || (resistPrice && Math.abs(candle.close - resistPrice) <= 1.5))) {
-      layer2Score -= 8;
-      warnings.push(`🚨 Mở LONG ngay sát Cản (${resistPrice ? resistPrice.toFixed(1) : 'Đỉnh'}) — Dễ dính cản dội lại!`);
-    } else if (!isLong && (currentZone === 'AT_SUPPORT' || (supportPrice && Math.abs(candle.close - supportPrice) <= 1.5))) {
-      layer2Score -= 8;
-      warnings.push(`🚨 Mở SHORT ngay sát Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'Đáy'}) — Dễ dính hỗ trợ bật lên!`);
+      reasons.push(isConfirmedBreakdown
+        ? `Phá đáy/nền cấu trúc xác nhận (Breakdown @ ${candle.close.toFixed(1)})`
+        : `Vị thế thuận vùng cấu trúc/Fibo/Kháng cự (${resistPrice ? resistPrice.toFixed(1) : 'VAH'})`);
+    } else if (isLong && !isConfirmedBreakout && (currentZone === 'AT_RESISTANCE' || distRes <= 1.5)) {
+      if (distRes <= 1.3 && !isStructuredContinuation) {
+        layer2Score -= 8;
+        warnings.push(`🚨 Mở LONG ngay sát Cản (${resistPrice ? resistPrice.toFixed(1) : 'Đỉnh'}) — Dễ dính cản dội lại!`);
+      } else {
+        layer2Score -= 4;
+        warnings.push(`⚠️ Gần vùng cản ngắn hạn (${resistPrice ? resistPrice.toFixed(1) : 'Đỉnh'})`);
+      }
+    } else if (!isLong && !isConfirmedBreakdown && (currentZone === 'AT_SUPPORT' || distSup <= 1.5)) {
+      if (distSup <= 1.3 && !isStructuredContinuation) {
+        layer2Score -= 8;
+        warnings.push(`🚨 Mở SHORT ngay sát Hỗ trợ (${supportPrice ? supportPrice.toFixed(1) : 'Đáy'}) — Dễ dính hỗ trợ bật lên!`);
+      } else {
+        layer2Score -= 4;
+        warnings.push(`⚠️ Gần vùng hỗ trợ ngắn hạn (${supportPrice ? supportPrice.toFixed(1) : 'Đáy'})`);
+      }
     } else {
       layer2Score += 5;
     }
@@ -858,32 +878,60 @@ function calculateConfidence(params) {
     }
   }
 
-  // B. Giám Sát 7 Mã Trụ: VIC, VPL, VHM, MCH, VCB, GAS, VJC (10đ)
+  // B. Giám Sát 7 Mã Trụ: VIC, VPL, VHM, MCH, VCB, GAS, VJC (10đ) — Đánh giá ĐÚNG CHIỀU vị thế (LONG vs SHORT)!
   if (pillarAnalysis) {
-    const { consensus, manipulationWarnings, divergenceWithF1 } = pillarAnalysis;
+    const { consensus, manipulationTrap, manipulationWarnings, divergenceWithF1 } = pillarAnalysis;
+    const bCount = Number(pillarAnalysis.bullishCount || 0);
+    const rCount = Number(pillarAnalysis.bearishCount || 0);
+    const pScore = Number(pillarAnalysis.pillarScore || 0);
 
     if (isLong && (consensus === 'LONG' || consensus === 'STRONG_LONG')) {
       layer5Score += 10;
-      reasons.push(`🏛️ 7 Trụ đồng thuận XANH (${pillarAnalysis.bullishCount}/7 mã) — Hậu thuẫn Long vững`);
+      reasons.push(`🏛️ 7 Trụ đồng thuận XANH (${bCount}/7 mã) — Hậu thuẫn Long vững`);
     } else if (!isLong && (consensus === 'SHORT' || consensus === 'STRONG_SHORT')) {
       layer5Score += 10;
-      reasons.push(`🏛️ 7 Trụ đồng thuận ĐỎ (${pillarAnalysis.bearishCount}/7 mã) — Hậu thuẫn Short vững`);
+      reasons.push(`🏛️ 7 Trụ đồng thuận ĐỎ (${rCount}/7 mã) — Hậu thuẫn Short vững`);
+    } else if (isLong && bCount >= 4 && pScore >= 20) {
+      layer5Score += 7;
+      reasons.push(`🏛️ Đa số trụ nghiêng XANH (${bCount}/7 mã, score +${pScore})`);
+    } else if (!isLong && rCount >= 4 && pScore <= -20) {
+      layer5Score += 7;
+      reasons.push(`🏛️ Đa số trụ nghiêng ĐỎ (${rCount}/7 mã, score ${pScore}) — Hỗ trợ phe Short`);
     } else if (consensus === 'CONFLICT') {
       layer5Score -= 3;
       warnings.push('⚡ Nhóm trụ điều tiết giằng co — Thị trường có hiện tượng giữ con này đạp con kia');
     }
 
-    // Phạt nặng nếu phát hiện bẫy kéo trụ ảo hoặc phân kỳ với F1
-    if (manipulationWarnings && manipulationWarnings.length > 0) {
-      layer5Score -= 12;
+    // Phạt ĐÚNG CHIỀU khi phát hiện bẫy kéo/đạp trụ đơn lẻ:
+    // - Kéo thốc 1 trụ xanh giữ chỉ số ảo trong khi đa số trụ đỏ = BẪY DỤ LONG -> CHỈ chặn/phạt LONG, KHÔNG chặn SHORT!
+    // - Đạp thốc 1 trụ đỏ ép chỉ số ảo trong khi đa số trụ xanh = BẪY DỤ SHORT -> CHỈ chặn/phạt SHORT, KHÔNG chặn LONG!
+    if (manipulationTrap && manipulationTrap.blocksDirection) {
+      const blocksThisSide = (isLong && manipulationTrap.blocksDirection === 'LONG') ||
+        (!isLong && manipulationTrap.blocksDirection === 'SHORT');
+      if (blocksThisSide) {
+        layer5Score -= 12;
+        if (manipulationTrap.warning) warnings.push(manipulationTrap.warning);
+      }
+    } else if (Array.isArray(manipulationWarnings) && manipulationWarnings.length > 0) {
       for (const mw of manipulationWarnings.slice(0, 2)) {
-        warnings.push(mw);
+        const isLongTrapOnly = /BẪY KÉO TRỤ|F1 muốn Long/i.test(mw);
+        const isShortTrapOnly = /BẪY ĐẠP TRỤ|F1 muốn Short/i.test(mw);
+        const appliesToSide = isLongTrapOnly ? isLong : (isShortTrapOnly ? !isLong : true);
+        if (appliesToSide) {
+          layer5Score -= 12;
+          warnings.push(mw);
+        }
       }
     }
 
-    if (divergenceWithF1) {
+    // Phân kỳ F1 vs 7 mã trụ (kiểm tra chuẩn theo chiều đang xét ngay cả khi pillarAnalysis được gọi ở trạng thái FLAT)
+    const effectiveDivergence = (
+      (isLong && (divergenceWithF1 === 'BEARISH_DIVERGENCE' || (rCount >= 5 && bCount <= 1))) ||
+      (!isLong && (divergenceWithF1 === 'BULLISH_DIVERGENCE' || (bCount >= 5 && rCount <= 1)))
+    );
+    if (effectiveDivergence) {
       layer5Score -= 15;
-      warnings.push('🚨 CẢNH BÁO BẪY: F1 đang chạy ngược chiều với phần lớn 7 mã trụ!');
+      warnings.push(`🚨 CẢNH BÁO BẪY: F1 định ${direction} nhưng ${isLong ? `${rCount}/7 trụ đang ĐỎ` : `${bCount}/7 trụ đang XANH`} ngược chiều!`);
     }
   }
 
@@ -915,23 +963,44 @@ function calculateConfidence(params) {
     const resistPrice = marketStructureData.nearestResistance?.price ?? marketStructureData.vah ?? marketStructureData.todayRange?.high;
     const isBreakdown = marketStructureData.structuralBreak === 'CONFIRMED_BREAKDOWN';
     const isBreakout = marketStructureData.structuralBreak === 'CONFIRMED_BREAKOUT';
+    const isStructuredTrendSetup = [
+      'TREND_PULLBACK',
+      'EARLY_DOMINANCE',
+      'TREND_CONTINUATION',
+      'BREAKOUT_RETEST',
+      'FAILED_BREAKOUT',
+    ].includes(setupInfo?.type) || Boolean(setupInfo?.type?.startsWith('SWING_'));
+    const isAlignedBearDominance = !isLong && (
+      dominanceResult?.dayType === 'STRONG_BEAR' ||
+      (indicators?.mtfContext?.trend5m === 'BEAR' && marketStructureData.vwap && price <= marketStructureData.vwap - 1.5)
+    );
+    const isAlignedBullDominance = isLong && (
+      dominanceResult?.dayType === 'STRONG_BULL' ||
+      (indicators?.mtfContext?.trend5m === 'BULL' && marketStructureData.vwap && price >= marketStructureData.vwap + 1.5)
+    );
 
-    // A. Chặn SHORT ngay sát hỗ trợ / Đáy ngày (tránh bán đúng đáy rút chân)
+    // A. Chặn SHORT ngay sát hỗ trợ / Đáy ngày (tránh bán đuổi sát đáy khi CHƯA thủng nền; nhưng KHÔNG khóa nhầm nhịp Pullback/Lower-High thuận Trend Bear!)
     if (!isLong && supportPrice) {
       const distToSupport = price - supportPrice;
       const dayLowDist = marketStructureData.todayRange?.low ? (price - marketStructureData.todayRange.low) : 99;
-      const minClearance = (setupInfo?.type === 'TREND_PULLBACK' || setupInfo?.type === 'TREND_FOLLOWING') ? 3.5 : 2.2;
-      if ((distToSupport >= -0.3 && distToSupport <= 2.2 && !isBreakdown) || (dayLowDist >= 0 && dayLowDist <= minClearance && !isBreakdown)) {
+      const minSupportClearance = (isStructuredTrendSetup && isAlignedBearDominance) ? 1.4 : 2.2;
+      const minDayLowClearance = (isStructuredTrendSetup && isAlignedBearDominance)
+        ? 1.5
+        : (setupInfo?.type === 'TREND_FOLLOWING' ? 2.5 : 2.2);
+      if ((distToSupport >= -0.3 && distToSupport <= minSupportClearance && !isBreakdown) || (dayLowDist >= 0 && dayLowDist <= minDayLowClearance && !isBreakdown)) {
         hardBlockReason = `🚨 CẤM MỞ SHORT NGAY SÁT HỖ TRỢ/ĐÁY NGÀY (${Math.min(supportPrice, marketStructureData.todayRange?.low || supportPrice).toFixed(1)}) — Giá ${price.toFixed(1)} thiếu dư địa giảm! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
       }
     }
 
-    // B. Chặn LONG ngay sát kháng cự / Đỉnh ngày
+    // B. Chặn LONG ngay sát kháng cự / Đỉnh ngày (đối xứng 100% với chiều SHORT)
     if (isLong && resistPrice) {
       const distToResist = resistPrice - price;
       const dayHighDist = marketStructureData.todayRange?.high ? (marketStructureData.todayRange.high - price) : 99;
-      const minClearance = (setupInfo?.type === 'TREND_PULLBACK' || setupInfo?.type === 'TREND_FOLLOWING') ? 3.5 : 2.2;
-      if ((distToResist >= -0.3 && distToResist <= 2.2 && !isBreakout) || (dayHighDist >= 0 && dayHighDist <= minClearance && !isBreakout)) {
+      const minResistClearance = (isStructuredTrendSetup && isAlignedBullDominance) ? 1.4 : 2.2;
+      const minDayHighClearance = (isStructuredTrendSetup && isAlignedBullDominance)
+        ? 1.5
+        : (setupInfo?.type === 'TREND_FOLLOWING' ? 2.5 : 2.2);
+      if ((distToResist >= -0.3 && distToResist <= minResistClearance && !isBreakout) || (dayHighDist >= 0 && dayHighDist <= minDayHighClearance && !isBreakout)) {
         hardBlockReason = `🚨 CẤM MỞ LONG NGAY SÁT KHÁNG CỰ/ĐỈNH NGÀY (${Math.max(resistPrice, marketStructureData.todayRange?.high || resistPrice).toFixed(1)}) — Giá ${price.toFixed(1)} thiếu dư địa tăng! Vị thế: ĐỨNG NGOÀI QUAN SÁT.`;
       }
     }
@@ -1066,7 +1135,7 @@ function calculateConfidence(params) {
 
   // Xác định rõ lý do đứng ngoài quan sát
   const standAsideReason = !shouldTrade
-    ? (hardBlockReason || (criticalWarnings.length > 0 ? criticalWarnings[0] : (confidence < 60 ? `Độ tin cậy ${confidence}% chưa đạt ngưỡng chuẩn 60% — Kiên nhẫn chờ setup rõ ràng` : 'Chưa đủ điều kiện xác nhận 5 lớp')))
+    ? (hardBlockReason || (criticalWarnings.length > 0 ? criticalWarnings[0] : (confidence < minConfReq ? `Độ tin cậy ${confidence}% chưa đạt ngưỡng chuẩn ${minConfReq}% — Kiên nhẫn chờ setup rõ ràng` : 'Chưa đủ điều kiện xác nhận 5 lớp')))
     : null;
 
   return {

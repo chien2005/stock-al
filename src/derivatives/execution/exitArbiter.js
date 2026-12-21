@@ -205,8 +205,10 @@ class ExitArbiter {
 
     const proposals = [];
 
-    // P0: Hard stop check on bar close (and post-fill bar extreme if entire bar was strictly after fill)
-    const postFillAdverseExtreme = !barOpenedBeforeFill
+    // P0: Hard stop check on bar close (and post-fill bar extreme ONLY if entire bar opened at/after both firstFillTs AND stopEffectiveFromTs — S06 & S08!)
+    const barOpenedBeforeCurrentStop = barOpenedBeforeFill ||
+      (Number.isFinite(position.stopEffectiveFromTs) && barOpenTs < position.stopEffectiveFromTs);
+    const postFillAdverseExtreme = !barOpenedBeforeCurrentStop
       ? (isLong ? bar.low : bar.high)
       : bar.close;
 

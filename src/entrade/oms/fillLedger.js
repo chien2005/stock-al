@@ -275,17 +275,26 @@ class FillLedger {
       this.maxDrawdownVnd = currentDrawdown;
     }
 
-    if (netVnd <= 0) {
-      this.consecutiveLosses += 1;
-    } else {
-      this.consecutiveLosses = 0;
+    // Update consecutiveLosses strictly ONCE per completed position (residualQty === 0) using aggregate net PnL across all legs of that position:
+    // - Prevents a single trade with partial 50% SL + final SL from double-counting as 2 consecutive losses!
+    // - Prevents a net-winning trade (e.g. TP1 +4.5pt partial win + residual -0.3R stop, total net > 0) from counting as a loss!
+    if (residualQty === 0) {
+      const positionTrades = positionId
+        ? this.closedTrades.filter(t => t.positionId === positionId)
+        : this.closedTrades.filter(t => t.contractId === contractId && t.openTs === firstEntryTs);
+      const aggregatePositionNetVnd = positionTrades.length > 0
+        ? positionTrades.reduce((sum, t) => sum + Number(t.netMoney || 0), 0)
+        : netVnd;
+      if (aggregatePositionNetVnd <= 0) {
+        this.consecutiveLosses += 1;
+      } else {
+        this.consecutiveLosses = 0;
+      }
+      this.lastFullCloseTs = ts;
+      this.journal?.logEvent('POSITION_CLOSED', { ...tradeRecord, aggregatePositionNetVnd }, ts);
     }
 
     this.journal?.logEvent('FILL', exitFillRecord, ts);
-    if (residualQty === 0) {
-      this.lastFullCloseTs = ts;
-      this.journal?.logEvent('POSITION_CLOSED', tradeRecord, ts);
-    }
 
     return { duplicate: false, fill: exitFillRecord, trade: tradeRecord, residualQty };
   }
