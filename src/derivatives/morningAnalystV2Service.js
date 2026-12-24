@@ -158,9 +158,10 @@ function computeTimeframeIndicators(bars, tfLabel) {
 }
 
 /**
- * Computes Pivot (P, R1, R2, S1, S2) and short-term Fibonacci retracements from real daily bars.
+ * Computes Pivot (P, R1, R2, S1, S2), 10-session Fibonacci retracements, short-term 15m swing Fibo,
+ * and deterministic projected LONG/SHORT entry zones from real market bars.
  */
-function computePivotAndFibo(dailyBars) {
+function computePivotAndFibo(dailyBars, bars15m = []) {
   if (!Array.isArray(dailyBars) || dailyBars.length < 2) return null;
   const last = dailyBars[dailyBars.length - 1];
   const P = (last.high + last.low + last.close) / 3;
@@ -199,7 +200,102 @@ function computePivotAndFibo(dailyBars) {
     f786_fromHigh: round1(hi - diff * 0.786),
   };
 
-  return { pivot, fibo };
+  // Tighter short-term swing Fibo from recent 15m bars (2-3 sessions) or fallback last 3 daily bars
+  let shortSwingFibo = null;
+  const shortSrc = (Array.isArray(bars15m) && bars15m.length >= 8)
+    ? bars15m.slice(-36)
+    : dailyBars.slice(-3);
+  if (shortSrc.length >= 2) {
+    let sHi = -Infinity;
+    let sLo = Infinity;
+    for (const b of shortSrc) {
+      if (Number.isFinite(b.high) && b.high > sHi) sHi = b.high;
+      if (Number.isFinite(b.low) && b.low < sLo) sLo = b.low;
+    }
+    if (sHi > sLo && Number.isFinite(sHi) && Number.isFinite(sLo)) {
+      const sDiff = Math.max(0.1, sHi - sLo);
+      shortSwingFibo = {
+        source: (Array.isArray(bars15m) && bars15m.length >= 8) ? '15M_RECENT' : 'DAILY_3D',
+        swingHigh: round1(sHi),
+        swingLow: round1(sLo),
+        spanPts: round1(sDiff),
+        f236_fromHigh: round1(sHi - sDiff * 0.236),
+        f382_fromHigh: round1(sHi - sDiff * 0.382),
+        f500: round1(sHi - sDiff * 0.5),
+        f618_fromHigh: round1(sHi - sDiff * 0.618),
+        f786_fromHigh: round1(sHi - sDiff * 0.786),
+      };
+    }
+  }
+
+  return { pivot, fibo, shortSwingFibo };
+}
+
+/**
+ * Builds deterministic Fibo + Pivot/S/R projected LONG/SHORT reference entry plans
+ * so both the Gemini prompt and fallback report always provide concrete zones.
+ */
+function buildProjectedFiboEntryPlan(levels, latestClose = null, atr = null) {
+  const piv = levels?.pivot;
+  const fib = levels?.shortSwingFibo || levels?.fibo;
+  if (!piv && !fib) return null;
+
+  const refPx = Number.isFinite(latestClose) ? latestClose : (piv?.C ?? piv?.P ?? fib?.f500);
+  if (!Number.isFinite(refPx)) return null;
+
+  const slPad = Math.max(2.5, Math.min(5.0, Number.isFinite(atr) ? round1(atr * 0.25) : 3.5));
+
+  // LONG zone: confluence of support / Fibo 61.8%-50% / S1 below or near price
+  const longCandidates = [
+    fib?.f618_fromHigh,
+    fib?.f500,
+    fib?.f786_fromHigh,
+    piv?.S1,
+    piv?.P,
+  ].filter(v => Number.isFinite(v) && v <= refPx + 2.0)
+    .sort((a, b) => Math.abs(refPx - a) - Math.abs(refPx - b));
+  const longAnchor = longCandidates[0] ?? round1(piv?.S1 ?? (refPx - 4.0));
+  const longLow = round1(Math.min(longAnchor - 1.0, fib?.f618_fromHigh && fib.f618_fromHigh <= longAnchor ? Math.max(longAnchor - 2.5, fib.f618_fromHigh) : longAnchor - 1.0));
+  const longHigh = round1(longAnchor + 1.0);
+  const longMid = round1((longLow + longHigh) / 2);
+  const longSl = round1(Math.min(longLow - slPad, Number.isFinite(piv?.S2) && piv.S2 < longLow && longLow - piv.S2 <= 7 ? piv.S2 - 0.8 : longLow - slPad));
+  const longTp1 = round1(Math.max(longHigh + 4.5, Number.isFinite(piv?.P) && piv.P > longHigh + 3 ? piv.P : (Number.isFinite(piv?.R1) && piv.R1 > longHigh + 3 ? piv.R1 : longHigh + 5.0)));
+  const longTp2 = round1(Math.max(longTp1 + 4.0, Number.isFinite(piv?.R1) && piv.R1 > longTp1 + 2 ? piv.R1 : (Number.isFinite(fib?.swingHigh) && fib.swingHigh > longTp1 + 2 ? fib.swingHigh : longTp1 + 5.5)));
+
+  // SHORT zone: confluence of resistance / Fibo 38.2%-50%-23.6% / R1 above or near price
+  const shortCandidates = [
+    fib?.f382_fromHigh,
+    fib?.f236_fromHigh,
+    fib?.f500,
+    piv?.R1,
+    piv?.P,
+  ].filter(v => Number.isFinite(v) && v >= refPx - 2.0)
+    .sort((a, b) => Math.abs(a - refPx) - Math.abs(b - refPx));
+  const shortAnchor = shortCandidates[0] ?? round1(piv?.R1 ?? (refPx + 4.0));
+  const shortLow = round1(shortAnchor - 1.0);
+  const shortHigh = round1(Math.max(shortAnchor + 1.0, fib?.f236_fromHigh && fib.f236_fromHigh >= shortAnchor ? Math.min(shortAnchor + 2.5, fib.f236_fromHigh) : shortAnchor + 1.0));
+  const shortMid = round1((shortLow + shortHigh) / 2);
+  const shortSl = round1(Math.max(shortHigh + slPad, Number.isFinite(piv?.R2) && piv.R2 > shortHigh && piv.R2 - shortHigh <= 7 ? piv.R2 + 0.8 : shortHigh + slPad));
+  const shortTp1 = round1(Math.min(shortLow - 4.5, Number.isFinite(piv?.P) && piv.P < shortLow - 3 ? piv.P : (Number.isFinite(piv?.S1) && piv.S1 < shortLow - 3 ? piv.S1 : shortLow - 5.0)));
+  const shortTp2 = round1(Math.min(shortTp1 - 4.0, Number.isFinite(piv?.S1) && piv.S1 < shortTp1 - 2 ? piv.S1 : (Number.isFinite(fib?.swingLow) && fib.swingLow < shortTp1 - 2 ? fib.swingLow : shortTp1 - 5.5)));
+
+  return {
+    fiboBasis: fib === levels?.shortSwingFibo ? (fib?.source || '15M_RECENT') : 'DAILY_10D',
+    long: {
+      entryZone: `${longLow}–${longHigh}`,
+      entryMid: longMid,
+      sl: longSl,
+      tp1: longTp1,
+      tp2: longTp2,
+    },
+    short: {
+      entryZone: `${shortLow}–${shortHigh}`,
+      entryMid: shortMid,
+      sl: shortSl,
+      tp1: shortTp1,
+      tp2: shortTp2,
+    },
+  };
 }
 
 /**
@@ -382,7 +478,10 @@ async function collectMorningResearchBundle() {
     m15: computeTimeframeIndicators(f115m, '15m'),
     m5: computeTimeframeIndicators(f15m, '5m'),
   };
-  const levels = computePivotAndFibo(f1Daily);
+  const levels = computePivotAndFibo(f1Daily, f115m);
+  if (levels) {
+    levels.projectedPlan = buildProjectedFiboEntryPlan(levels, lastF1?.close ?? null, indicators.daily?.atr14 ?? null);
+  }
   const gapStats = computeAtoAtcGapStatistics(f1Daily, f15m);
   const prevReport = loadPreviousMorningReport();
 
@@ -453,11 +552,19 @@ DỮ LIỆU THỰC TẾ HỆ THỐNG ĐÃ THU THẬP LÚC ${bundle.generatedAt.f
 ${compactJson}
 \`\`\`
 
-HƯỚNG DẪN XUẤT BÁO CÁO CHO TELEGRAM:
-- Viết trọn vẹn ĐỦ 15 PHẦN (PHẦN 01 → PHẦN 15), hướng tới 2.500–3.500 từ tiếng Việt chuyên sâu, thực chiến.
-- ĐẶC BIỆT nhấn mạnh PHẦN 03 (Tin tức tài chính Mỹ & các quốc gia mới nhất sáng nay), PHẦN 09 (Bản đồ giá ASCII), PHẦN 10 (Dự báo đường giá & Ma trận thích ứng GAP ATO/ATC), PHẦN 11 (Timeline 8 khung giờ trong phiên), PHẦN 12 (Setup Long/Short kèm Re-Anchor nếu mở GAP bất ngờ), và PHẦN 15 (Final Trading Plan + 3 mốc giá sinh tử).
-- Mọi bảng biểu, bản đồ giá, biểu đồ nến/đường giá dùng khối code \`\`\`text ... \`\`\` để hiển thị thẳng cột trên Telegram.
-- Không hỏi lại người dùng, xuất thẳng toàn bộ báo cáo hoàn chỉnh ngay bây giờ.`;
+HƯỚNG DẪN XUẤT BÁO CÁO CHO TELEGRAM (BẮT BUỘC NGẮN GỌN TỐI ĐA 18 DÒNG):
+- Hãy tự thực hiện đầy đủ phân tích 15 phần theo chuẩn V2.0 ở bên trong suy luận (dữ liệu Mỹ/Châu Á, tin tức sáng nay, 7 trụ, OI/NN/TD, đa khung, thống kê GAP ATO/ATC).
+- NHƯNG ĐẦU RA GỬI TELEGRAM **CHỈ XUẤT BẢN PLAN NGẮN GỌN 15–18 DÒNG** (tuyệt đối KHÔNG quá 19 dòng trước chữ ký, KHÔNG chèn dòng trống, KHÔNG dùng khối code \`\`\`text hoặc biểu đồ ASCII nhiều dòng, KHÔNG viết bài luận 15 phần):
+  • Dòng 1: Tiêu đề **🌅 PLAN PS ĐẦU NGÀY — [MÃ HĐ] ([NGÀY])**
+  • Dòng 2: F1M đóng cửa, VN30, Basis, ATR14, RSI/MACD ngắn gọn
+  • Dòng 3: Bối cảnh Mỹ/Châu Á & dự báo GAP ATO (1 dòng) + Xu hướng ưu tiên (LONG / SHORT / SIDEWAY 2 CHIỀU)
+  • Kháng cự chính (R1, R2, Swing High / vùng Cung chính)
+  • Trục cân bằng Pivot P & Hỗ trợ chính (S1, S2, Swing Low / vùng Cầu chính)
+  • Vùng Fibonacci trọng yếu: 23.6%, 38.2%, 50%, 61.8% (Golden), 78.6% (ghi rõ biên Swing Low–High)
+  • Chiều MUA (LONG) dự kiến: vùng Fibo/Hỗ trợ canh vào + điều kiện xác nhận cung–cầu (chờ hồi kiểm định cung yếu rồi bật lại), SL, TP1, TP2
+  • Chiều BÁN (SHORT) dự kiến: vùng Fibo/Kháng cự canh vào + điều kiện xác nhận (chờ hồi cầu yếu / đỉnh sau thấp hơn quay đầu xuống), SL, TP1, TP2
+  • Kỷ luật GAP ATO (1 dòng ngắn: GAP ≥ 3đ không đuổi 09h00–09h15, chờ xác nhận cung–cầu)
+- Dùng Markdown gọn (\`**đậm**\`, \`mã\`), KHÔNG dùng thẻ HTML thô, không hỏi lại người dùng, xuất thẳng đúng 15–18 dòng cô đọng ngay bây giờ. Không bịa số liệu!`;
 }
 
 /**
@@ -516,7 +623,7 @@ async function generateReportWithLatestGemini(promptText, options = {}) {
           const model = genAI.getGenerativeModel(modelOpts);
           const result = await model.generateContent(promptText);
           const text = result?.response?.text?.() || '';
-          if (text.trim().length >= 400) {
+          if (text.trim().length >= 160) {
             return {
               success: true,
               text: text.trim(),
@@ -631,48 +738,113 @@ function splitTelegramHtmlReport(htmlText, maxLen = 3800) {
 }
 
 /**
- * Deterministic structured fallback report if Gemini API is temporarily unreachable.
+ * Deterministic concise fallback morning PS plan (<= 18 lines, zero blank lines)
+ * with Pivot S/R, Fibonacci retracements, and projected LONG/SHORT entry zones.
  */
 function buildDeterministicFallbackReport(bundle, errorSummary = '') {
-  const f1 = bundle.vn30f1m?.latestBar;
-  const piv = bundle.levels?.pivot;
-  const fib = bundle.levels?.fibo;
-  const gap = bundle.gapStats;
-  const usIndices = (bundle.globalMarkets?.indices || []).filter(i => /Mỹ|S&P|NASDAQ|Dow/i.test(`${i.region} ${i.name}`)).slice(0, 4);
-  const asiaIndices = (bundle.globalMarkets?.indices || []).filter(i => /Nhật|Trung|Hồng|Hàn|Singapore/i.test(`${i.region} ${i.name}`)).slice(0, 4);
-  const headlines = (bundle.newsRss || []).flatMap(f => (f.items || []).slice(0, 2).map(it => `• [${f.region}] ${it.title}`));
+  const f1 = bundle?.vn30f1m?.latestBar;
+  const piv = bundle?.levels?.pivot;
+  const fib = bundle?.levels?.shortSwingFibo || bundle?.levels?.fibo;
+  const proj = bundle?.levels?.projectedPlan || buildProjectedFiboEntryPlan(
+    bundle?.levels,
+    f1?.close ?? null,
+    bundle?.indicators?.daily?.atr14 ?? null
+  );
+  const gap = bundle?.gapStats;
+  const usTop = (bundle?.globalMarkets?.indices || []).filter(i => /Mỹ|S&P|NASDAQ|Dow/i.test(`${i.region} ${i.name}`)).slice(0, 2);
+  const asiaTop = (bundle?.globalMarkets?.indices || []).filter(i => /Nhật|Hàn|Hồng|Trung|Nikkei|Hang/i.test(`${i.region} ${i.name}`)).slice(0, 1);
+  const macroParts = [...usTop, ...asiaTop].map(i => `${i.name} ${i.changePercent || i.changePct || i.price || ''}`.trim());
+  const rsi = bundle?.indicators?.daily?.rsi14;
+  const macdH = bundle?.indicators?.daily?.macd?.histogram;
+  const atr = bundle?.indicators?.daily?.atr14;
+  const f1Close = f1 && Number.isFinite(f1.close) ? round1(f1.close) : null;
+  const bias = Number.isFinite(f1Close) && Number.isFinite(piv?.P)
+    ? (f1Close > piv.P + 1.5 ? 'ƯU TIÊN LONG THEO CẤU TRÚC' : (f1Close < piv.P - 1.5 ? 'ƯU TIÊN SHORT THEO CẤU TRÚC' : 'SIDEWAY 2 CHIỀU QUANH PIVOT'))
+    : 'THEO DÕI 2 CHIỀU';
+  const dateShort = bundle?.generatedAt?.dateStr || '';
+  const contractSym = bundle?.contract?.f1mSymbol || 'VN30F1M';
 
-  return [
-    `🌅 <b>TRADING ANALYST V2.0 (FALLBACK DỮ LIỆU THẬT) — VN30F1M</b>`,
-    `📅 <b>Thời điểm:</b> ${bundle.generatedAt.full}`,
-    `⚠️ <i>Lưu ý: Gemini API tạm thời không phản hồi (${escapeHtml(errorSummary.slice(0, 140))}), hệ thống xuất bản kế hoạch định lượng từ dữ liệu thật.</i>`,
-    ``,
-    `<b>PHẦN 01 — DASHBOARD TỔNG QUAN</b>`,
-    `• Hợp đồng: <code>${bundle.contract.f1mSymbol}</code> (Đáo hạn: ${bundle.contract.f1mMatureDate || 'N/A'})`,
-    `• F1M đóng cửa: <b>${f1 ? round1(f1.close) : 'N/A'}</b> | Basis: <b>${bundle.indices?.basis ?? 'N/A'}đ</b> | VN30: <b>${bundle.indices?.vn30 ? round1(bundle.indices.vn30.close) : 'N/A'}</b> | VNINDEX: <b>${bundle.indices?.vnindex ? round1(bundle.indices.vnindex.close) : 'N/A'}</b>`,
-    `• Kỹ thuật (Daily): RSI14=<b>${bundle.indicators?.daily?.rsi14 ?? 'N/A'}</b> | MACD Hist=<b>${bundle.indicators?.daily?.macd?.histogram ?? 'N/A'}</b> | ATR14=<b>${bundle.indicators?.daily?.atr14 ?? 'N/A'}đ</b>`,
-    ``,
-    `<b>PHẦN 03 — THỊ TRƯỜNG TOÀN CẦU & TIN TỨC 24H</b>`,
-    ...(usIndices.length ? usIndices.map(i => `• 🇺🇸 ${i.name}: ${i.price} (${i.changePercent || i.changePct || 'N/A'})`) : ['• Chưa lấy được chỉ số Mỹ']),
-    ...(asiaIndices.length ? asiaIndices.map(i => `• 🌏 ${i.name}: ${i.price} (${i.changePercent || i.changePct || 'N/A'})`) : []),
-    ...(headlines.length ? headlines.slice(0, 6) : []),
-    ``,
-    `<b>PHẦN 08 & 09 — PIVOT, FIBONACCI & THÍCH ỨNG GAP ATO/ATC</b>`,
-    piv ? `• Pivot: P=<b>${piv.P}</b> | R1=<b>${piv.R1}</b> | R2=<b>${piv.R2}</b> | S1=<b>${piv.S1}</b> | S2=<b>${piv.S2}</b>` : '• Pivot: N/A',
-    fib ? `• Fibo (${fib.swingLow}–${fib.swingHigh}): 38.2%=<b>${fib.f382_fromHigh}</b> | 50%=<b>${fib.f500}</b> | 61.8%=<b>${fib.f618_fromHigh}</b>` : '• Fibo: N/A',
-    gap ? `• Thống kê GAP ATO (${gap.sessionsAnalyzed} phiên): TB <b>${gap.avgAbsGapPts}đ</b> | Max <b>${gap.maxAbsGapPts}đ</b> | ≥3đ: <b>${gap.countGapGe3}</b> phiên (tỉ lệ lấp gap: <b>${gap.gapFillRateGe3Pct ?? 'N/A'}%</b>)` : '',
-    gap?.lastSessionAtcJump ? `• Giật ATC phiên trước: 14h25 <code>${gap.lastSessionAtcJump.preAtcPrice}</code> ➔ ATC <code>${gap.lastSessionAtcJump.atcClosePrice}</code> (${gap.lastSessionAtcJump.atcDeltaPts >= 0 ? '+' : ''}${gap.lastSessionAtcJump.atcDeltaPts}đ)` : '',
-    ``,
-    `<b>PHẦN 10 & 12 — QUY TẮC THÍCH ỨNG GAP ATO (08h45–09h15)</b>`,
-    `• GAP &lt; 3đ: Giao dịch theo bản đồ Pivot/Fibo bình thường.`,
-    `• GAP 3–8đ: CẤM đuổi 09h00–09h15, chờ Opening Range 15p xác nhận Gap-Fill vs Gap-Acceptance.`,
-    `• GAP &gt; 8đ: Re-Anchor toàn bộ điểm vào & SL ra ngoài cực trị 15p đầu, giảm số HĐ giữ nguyên rủi ro.`,
-  ].filter(Boolean).join('\n');
+  const lines = [
+    `🌅 <b>PLAN PS ĐẦU NGÀY — ${escapeHtml(contractSym)} (${escapeHtml(dateShort)})</b>`,
+    `📊 F1M: <b>${f1Close ?? 'N/A'}</b> | VN30: <b>${bundle?.indices?.vn30 ? round1(bundle.indices.vn30.close) : 'N/A'}</b> | Basis: <b>${bundle?.indices?.basis ?? 'N/A'}đ</b> | ATR14: <b>${atr ?? 'N/A'}đ</b>`,
+    `📈 KT Ngày: RSI14 <b>${rsi ?? 'N/A'}</b> | MACD Hist <b>${macdH ?? 'N/A'}</b> | Xu hướng: <b>${bias}</b>`,
+    macroParts.length
+      ? `🌍 Quốc tế: ${escapeHtml(macroParts.join(' | '))}`
+      : `🌍 Quốc tế: Dữ liệu đang đồng bộ${errorSummary ? ' (fallback định lượng)' : ''}`,
+    `━━━━━━━━━━━━━━━━━━━━━━`,
+    `🔴 <b>Kháng cự chính:</b> R1 <b>${piv?.R1 ?? 'N/A'}</b> | R2 <b>${piv?.R2 ?? 'N/A'}</b>${fib ? ` | Đỉnh biên <b>${fib.swingHigh}</b>` : ''}`,
+    `🟡 <b>Cân bằng (Pivot P):</b> <b>${piv?.P ?? 'N/A'}</b>`,
+    `🟢 <b>Hỗ trợ chính:</b> S1 <b>${piv?.S1 ?? 'N/A'}</b> | S2 <b>${piv?.S2 ?? 'N/A'}</b>${fib ? ` | Đáy biên <b>${fib.swingLow}</b>` : ''}`,
+    fib
+      ? `🌀 <b>Fibo (${fib.swingLow}–${fib.swingHigh}):</b> 23.6% <code>${fib.f236_fromHigh}</code> | 38.2% <code>${fib.f382_fromHigh}</code> | 50% <code>${fib.f500}</code>`
+      : `🌀 <b>Fibo:</b> Chưa đủ dữ liệu nến`,
+    fib
+      ? `🎯 <b>Golden Pocket:</b> 61.8% <code>${fib.f618_fromHigh}</code> | 78.6% <code>${fib.f786_fromHigh}</code>`
+      : null,
+    `🟢 <b>MUA (LONG) dự kiến:</b> Vùng <code>${proj?.long?.entryZone || 'S1/Fibo 61.8%'}</code> (chờ hồi cung yếu / rút chân bật lên)`,
+    `  └ SL: <code>${proj?.long?.sl ?? 'Dưới S1/Fibo'}</code> | TP1: <code>${proj?.long?.tp1 ?? 'Pivot/R1'}</code> | TP2: <code>${proj?.long?.tp2 ?? 'R1/Đỉnh biên'}</code>`,
+    `🔴 <b>BÁN (SHORT) dự kiến:</b> Vùng <code>${proj?.short?.entryZone || 'R1/Fibo 38.2%'}</code> (chờ hồi cầu yếu / đỉnh 2 thấp hơn quay đầu)`,
+    `  └ SL: <code>${proj?.short?.sl ?? 'Trên R1/Fibo'}</code> | TP1: <code>${proj?.short?.tp1 ?? 'Pivot/S1'}</code> | TP2: <code>${proj?.short?.tp2 ?? 'S1/Đáy biên'}</code>`,
+    gap
+      ? `⚠️ <b>GAP ATO:</b> TB ${gap.avgAbsGapPts}đ (lấp ${gap.gapFillRateGe3Pct ?? 'N/A'}%) — GAP ≥3đ không đuổi 09h00–09h15, chờ 15s–2p xác nhận.`
+      : `⚠️ <b>GAP ATO:</b> GAP ≥3đ không đuổi 09h00–09h15, chờ xác nhận cung–cầu 15s–2p rồi mới vào lệnh.`,
+  ];
+
+  return lines.filter(Boolean).slice(0, 18).join('\n');
+}
+
+/**
+ * Guarantees the delivered morning PS plan stays strictly <= maxLines (default 20),
+ * strips verbose <pre> ASCII blocks & blank lines, and ensures Fibo, S/R, and LONG/SHORT plans exist.
+ */
+function enforceCompactMorningPlanHtml(bodyHtml, bundle, footerLine = '', maxLines = 20) {
+  const maxBodyLines = Math.max(1, maxLines - (footerLine ? 1 : 0));
+  const cleaned = String(bodyHtml || '')
+    .replace(/<pre>[\s\S]*?<\/pre>/gi, '')
+    .replace(/\r\n/g, '\n');
+
+  let lines = cleaned
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => l.length > 0 && !/^━+$/.test(l) && !/^📑\s*<b>\[VN30F/i.test(l));
+
+  const joined = lines.join('\n');
+  const hasFibo = /fibo|61\.8|38\.2|50%/i.test(joined);
+  const hasSR = /hỗ trợ|kháng cự|\bR1\b|\bS1\b|pivot/i.test(joined);
+  const hasLong = /\bLONG\b|\bMUA\b/i.test(joined);
+  const hasShort = /\bSHORT\b|\bBÁN\b/i.test(joined);
+
+  if (lines.length < 4 || !hasFibo || !hasSR || !hasLong || !hasShort) {
+    lines = buildDeterministicFallbackReport(bundle).split('\n').filter(Boolean);
+  }
+
+  if (lines.length > maxBodyLines) {
+    const priorityRe = /PLAN PS|🌅|F1M:|Kháng cự|Hỗ trợ|Pivot|Cân bằng|Fibo|Golden|61\.8|38\.2|MUA|LONG|BÁN|SHORT|SL:|TP1|GAP ATO/i;
+    const priority = [];
+    const others = [];
+    lines.forEach((ln, idx) => {
+      if (idx === 0 || priorityRe.test(ln)) {
+        priority.push({ idx, ln });
+      } else {
+        others.push({ idx, ln });
+      }
+    });
+    const selected = priority.slice(0, maxBodyLines);
+    const remainingSlots = maxBodyLines - selected.length;
+    if (remainingSlots > 0) {
+      selected.push(...others.slice(0, remainingSlots));
+    }
+    selected.sort((a, b) => a.idx - b.idx);
+    lines = selected.map(x => x.ln);
+  }
+
+  const finalLines = footerLine ? [...lines.slice(0, maxBodyLines), footerLine] : lines.slice(0, maxBodyLines);
+  return finalLines.join('\n');
 }
 
 /**
  * Main entry point: runs at 08:05 AM Mon-Fri (or on-demand via /morningplan) and delivers
- * the full V2.0 strategy plan to Telegram.
+ * a concise <=20-line V2.0 strategy plan (Fibo, S/R, projected LONG/SHORT entries) to Telegram.
  */
 async function runMorningAnalystV2Job(options = {}) {
   const sendTelegram = options.sendTelegram !== false;
@@ -686,15 +858,21 @@ async function runMorningAnalystV2Job(options = {}) {
   let htmlReport = '';
   let rawMarkdown = '';
 
+  const modelTag = aiRes.success && aiRes.modelUsed ? aiRes.modelUsed : 'FALLBACK';
+  const groundingTag = aiRes.success && aiRes.groundingUsed ? ' + Live Search' : '';
+  const timeShort = bundle?.generatedAt?.timeStr || '';
+  const footerLine = `<i>🤖 Trading Analyst V2.0 | ${escapeHtml(modelTag)}${groundingTag}${timeShort ? ` • ${escapeHtml(timeShort)}` : ''}</i>`;
+
   if (aiRes.success && aiRes.text) {
     rawMarkdown = aiRes.text;
-    const footer = `\n\n━━━━━━━━━━━━━━━━━━━━━━\n<i>🤖 Trading Analyst V2.0 | Model: <code>${escapeHtml(aiRes.modelUsed)}</code>${aiRes.groundingUsed ? ' + Google Search Live' : ''} | ${escapeHtml(bundle.generatedAt.full)}</i>`;
-    htmlReport = markdownToTelegramHtml(aiRes.text) + footer;
-    console.log(`   ✅ [MorningAnalystV2] Gemini hoàn tất (${aiRes.modelUsed}, grounding=${aiRes.groundingUsed}, ${aiRes.text.length} ký tự)`);
+    const bodyHtml = markdownToTelegramHtml(aiRes.text);
+    htmlReport = enforceCompactMorningPlanHtml(bodyHtml, bundle, footerLine, 20);
+    console.log(`   ✅ [MorningAnalystV2] Gemini hoàn tất (${aiRes.modelUsed}, grounding=${aiRes.groundingUsed}, ${htmlReport.split('\n').length} dòng)`);
   } else {
     const errSummary = (aiRes.errors || []).slice(0, 2).join('; ') || 'NO_GEMINI_KEY';
     console.warn(`   ⚠️ [MorningAnalystV2] Gemini failover thất bại (${errSummary}) -> dùng fallback dữ liệu thật`);
-    htmlReport = buildDeterministicFallbackReport(bundle, errSummary);
+    const fallbackBody = buildDeterministicFallbackReport(bundle, errSummary);
+    htmlReport = enforceCompactMorningPlanHtml(fallbackBody, bundle, footerLine, 20);
     rawMarkdown = htmlReport.replace(/<[^>]+>/g, '');
   }
 
@@ -745,6 +923,7 @@ async function runMorningAnalystV2Job(options = {}) {
     usedAi: Boolean(aiRes.success),
     modelUsed: aiRes.modelUsed || 'FALLBACK_DETERMINISTIC',
     groundingUsed: Boolean(aiRes.groundingUsed),
+    lineCount: htmlReport.split('\n').length,
     chunksCount: chunks.length,
     charLength: htmlReport.length,
     delivered,
@@ -760,6 +939,9 @@ module.exports = {
   generateReportWithLatestGemini,
   computeTimeframeIndicators,
   computePivotAndFibo,
+  buildProjectedFiboEntryPlan,
+  enforceCompactMorningPlanHtml,
+  buildDeterministicFallbackReport,
   computeAtoAtcGapStatistics,
   fetchLatestFinancialNewsRss,
   markdownToTelegramHtml,
