@@ -1101,9 +1101,13 @@ async function handleEntradeDemoCommand(msg, match) {
       const scalperMod = require('./derivatives/volumeScalper');
       const diag = typeof scalperMod.getDiagnostics === 'function' ? scalperMod.getDiagnostics() : null;
       if (diag) {
+        const retestLine = diag.pendingRetestWatch
+          ? `• <b>Kiểm định 15s–2p:</b> ⏳ Đang chờ <b>${diag.pendingRetestWatch.direction} (${diag.pendingRetestWatch.timeframe})</b> @ ${diag.pendingRetestWatch.triggerPrice} (${diag.pendingRetestWatch.elapsedSec}s | ${diag.pendingRetestWatch.barsObserved}p${diag.pendingRetestWatch.isFirstTradeOfDay ? ' | Lệnh #1' : ''})`
+          : `• <b>Kiểm định 15s–2p:</b> Canh <b>${diag.retestWatchesArmedToday ?? 0}</b> | Khớp <b>${diag.retestConfirmedToday ?? 0}</b> | Veto ≥90% <b>${diag.retestTrapVetoesToday ?? 0}</b> | Hết hạn <b>${diag.retestTimeoutsToday ?? 0}</b>`;
         lines.push(
           `• <b>Engine Scalper:</b> Timer ${diag.timerActive && diag.fastTimerActive ? '🟢 RUNNING' : '🔴 STOPPED'} | Nến hôm nay: <b>${diag.bars1mProcessedToday}</b> (1M: ${diag.last1mBarTime || '--:--'}) / <b>${diag.bars5mProcessedToday}</b> (5M: ${diag.last5mBarTime || '--:--'})`,
-          `• <b>Tín hiệu hôm nay:</b> Ứng viên <b>${diag.candidateSignalsToday}</b> | Gửi mở <b>${diag.openAttemptsToday}</b> | Khớp mở <b>${diag.openSuccessToday}</b> | Regime: <code>${diag.dominanceDayType || 'SIDEWAY'}</code>`
+          `• <b>Tín hiệu hôm nay:</b> Ứng viên <b>${diag.candidateSignalsToday}</b> | Gửi mở <b>${diag.openAttemptsToday}</b> | Khớp mở <b>${diag.openSuccessToday}</b> | Regime: <code>${diag.dominanceDayType || 'SIDEWAY'}</code>`,
+          retestLine
         );
       }
     } catch (_) { /* optional diagnostics */ }
@@ -1216,7 +1220,7 @@ async function handleMorningPlanV2Command(msg) {
   try {
     await bot.sendMessage(
       chatId,
-      '🌅 Đang thu thập dữ liệu VN30F1M + Chứng khoán Mỹ/Châu Á/Tin tức thế giới & chạy <b>Trading Analyst V2.0 (Gemini)</b>... (30–60 giây)',
+      '🌅 Đang tổng hợp VN30F1M + vĩ mô thế giới & lập <b>Plan PS đầu ngày ngắn gọn (≤ 20 dòng: Fibo, S/R, điểm vào MUA/BÁN)</b>...',
       { parse_mode: 'HTML' }
     );
     const { runMorningAnalystV2Job } = require('./derivatives/morningAnalystV2Service');

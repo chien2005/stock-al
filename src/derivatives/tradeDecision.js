@@ -1364,10 +1364,574 @@ function buildSeniorReasoning(decision, candle, indicators, marketStructureData)
   return reasons.slice(0, 3);
 }
 
+// ═══════════════════════════════════════════════════════════════════════
+// FLEXIBLE RETEST / PULLBACK CONFIRMATION ENGINE (15s–60s–2p)
+// Chống dính SL lệnh đầu ngày & bẫy giật đỉnh 2 / đáy 2 (Lower High / Higher Low)
+// Mô phỏng linh động 4 kịch bản thực chiến (cả SHORT và LONG đối xứng):
+//   A (~30%): Tiếp diễn ngay (hồi rất nông <=28%, vol đối ứng <=38%)
+//   B (~25%): Hồi yếu (15%–65%, vol <=65%) rồi quay đầu theo sóng
+//   C (~25%): Hồi lên đỉnh 2 thấp hơn / đáy 2 cao hơn (50%–88%) rồi từ chối quay đầu
+//   D (~20%): Hồi mạnh >=90% giá hoặc khối lượng (85%–86% lệnh đầu ngày) -> HỦY/THEO DÕI TIẾP
+// ═══════════════════════════════════════════════════════════════════════
+
+const RETEST_SCENARIO_LABELS = Object.freeze({
+  SCENARIO_A_IMMEDIATE_CONTINUATION: 'Tiếp diễn xác nhận',
+  SCENARIO_B_WEAK_PULLBACK_ROLLOVER: 'Retest hồi yếu quay đầu',
+  SCENARIO_C_SECOND_PEAK_RETEST: 'Đỉnh 2 LH / Đáy 2 HL quay đầu',
+  SCENARIO_D_TRAP_VETO: 'Veto bẫy hồi mạnh ≥90%',
+  WATCH_TIMEOUT_REASSESS: 'Hết hạn theo dõi 2p — đánh giá lại',
+});
+
+function _round1(n) {
+  return Number.isFinite(n) ? Number(Number(n).toFixed(1)) : null;
+}
+
+function _round2(n) {
+  return Number.isFinite(n) ? Number(Number(n).toFixed(2)) : null;
+}
+
+function _barHigh(bar) {
+  return Number.isFinite(Number(bar?.high)) ? Number(bar.high) : Number(bar?.close ?? 0);
+}
+
+function _barLow(bar) {
+  return Number.isFinite(Number(bar?.low)) ? Number(bar.low) : Number(bar?.close ?? 0);
+}
+
+function _barOpen(bar) {
+  return Number.isFinite(Number(bar?.open)) ? Number(bar.open) : Number(bar?.close ?? 0);
+}
+
+function _barClose(bar) {
+  return Number(bar?.close ?? 0);
+}
+
+function _barIsGreen(bar) {
+  if (typeof bar?.isGreen === 'boolean') return bar.isGreen;
+  return _barClose(bar) >= _barOpen(bar);
+}
+
+/**
+ * Measures the breakdown (SHORT) or breakout (LONG) impulse leg over the last 3-5 bars ending at `candle`.
+ */
+function measureBreakImpulseLeg({ candle, allCandles = [], direction }) {
+  const isShort = direction === 'SHORT';
+  const cur = candle || (Array.isArray(allCandles) && allCandles.length ? allCandles[allCandles.length - 1] : null);
+  const tail = Array.isArray(allCandles) && allCandles.length > 0
+    ? allCandles.slice(-5)
+    : (cur ? [cur] : []);
+  if (cur && tail[tail.length - 1] !== cur) {
+    const last = tail[tail.length - 1];
+    if (!last || last.timestamp !== cur.timestamp || last.close !== cur.close) {
+      tail.push(cur);
+      if (tail.length > 5) tail.shift();
+    }
+  }
+
+  const curClose = _barClose(cur);
+  const curHigh = _barHigh(cur);
+  const curLow = _barLow(cur);
+  const curOpen = _barOpen(cur);
+  const curVol = Math.max(0, Number(cur?.volume || 0));
+
+  let anchorExtreme;
+  let breakExtreme;
+  if (isShort) {
+    anchorExtreme = Math.max(curOpen, curHigh, ...tail.map(b => Math.max(_barOpen(b), _barHigh(b))));
+    breakExtreme = Math.min(curLow, curClose);
+  } else {
+    anchorExtreme = Math.min(curOpen, curLow, ...tail.map(b => Math.min(_barOpen(b), _barLow(b))));
+    breakExtreme = Math.max(curHigh, curClose);
+  }
+
+  const impulseRangePts = Math.max(1.0, Number(Math.abs(isShort ? (anchorExtreme - breakExtreme) : (breakExtreme - anchorExtreme)).toFixed(2)));
+
+  // Include 0.6x previous bar volume if contiguous same-color impulse bar
+  const prevBar = tail.length >= 2 ? tail[tail.length - 2] : null;
+  const prevContiguous = prevBar && (_barIsGreen(prevBar) === !isShort);
+  const impulseVolume = Math.max(
+    300,
+    Math.round(curVol + (prevContiguous ? Math.max(0, Number(prevBar.volume || 0)) * 0.6 : 0))
+  );
+
+  return {
+    direction,
+    anchorExtreme: _round1(anchorExtreme),
+    breakExtreme: _round1(breakExtreme),
+    triggerPrice: _round1(curClose),
+    impulseRangePts,
+    impulseVolume,
+    barsUsed: tail.length,
+  };
+}
+
+/**
+ * Checks whether a fresh signal should be staged into a 15s-2p retest watch instead of entering immediately.
+ * Avoids double-waiting when recent candles already completed [Impulse -> Weak Counter-Bounce -> Turn-Back].
+ */
+function shouldStageRetestConfirmation({
+  candle,
+  allCandles = [],
+  direction,
+  setupInfo = null,
+  isFirstTradeOfDay = false,
+} = {}) {
+  const isShort = direction === 'SHORT';
+  const impulse = measureBreakImpulseLeg({ candle, allCandles, direction });
+  const cur = candle || (Array.isArray(allCandles) && allCandles.length ? allCandles[allCandles.length - 1] : null);
+
+  // Always stage the 15s-60s-2p observation window on Trade #1 of the day to avoid opening-range SL traps
+  if (isFirstTradeOfDay) {
+    return {
+      shouldStage: true,
+      reason: 'STAGE_FIRST_TRADE_RETEST',
+      impulse,
+    };
+  }
+
+  // Detect already-completed multi-bar retest across the last 3-5 closed candles (Trade #2+)
+  const tail = Array.isArray(allCandles) ? allCandles.slice(-6) : [];
+  if (cur && tail.length >= 3 && Number(cur.volume || 0) >= 500) {
+    const curClose = _barClose(cur);
+    const curHigh = _barHigh(cur);
+    const curLow = _barLow(cur);
+    const curUpperWick = Number.isFinite(Number(cur.upperWick)) ? Number(cur.upperWick) : (curHigh - Math.max(_barOpen(cur), curClose));
+    const curLowerWick = Number.isFinite(Number(cur.lowerWick)) ? Number(cur.lowerWick) : (Math.min(_barOpen(cur), curClose) - curLow);
+    const priorBars = tail.slice(0, -1); // bars strictly before current candle
+
+    for (let k = 0; k < priorBars.length - 1; k++) {
+      const impBar = priorBars[k];
+      const impVol = Math.max(1, Number(impBar.volume || 0));
+      const midSlice = priorBars.slice(k + 1);
+      if (midSlice.length === 0) continue;
+
+      if (isShort) {
+        const peak1 = Math.max(_barOpen(impBar), _barHigh(impBar));
+        const dropLow = Math.min(_barLow(impBar), _barClose(impBar));
+        const legPts = peak1 - dropLow;
+        if (legPts < 1.5 || _barIsGreen(impBar)) continue;
+
+        const peak2 = Math.max(...midSlice.map(_barHigh));
+        const bouncePts = peak2 - dropLow;
+        const retraceRatio = bouncePts / Math.max(0.1, legPts);
+        const bounceVol = Math.max(...midSlice.map(b => Number(b.volume || 0)));
+        const turnedDown = (!_barIsGreen(cur) || curUpperWick >= 0.8) && curClose <= peak2 - 0.4 && curClose >= dropLow - 0.3;
+
+        if (peak2 < peak1 - 0.1 && retraceRatio >= 0.20 && retraceRatio <= 0.85 && bounceVol < impVol * 0.80 && turnedDown) {
+          return {
+            shouldStage: false,
+            reason: 'ALREADY_RETESTED_MULTI_BAR',
+            anchorExtreme: _round1(peak1),
+            retestExtreme: _round1(peak2),
+            impulse,
+          };
+        }
+      } else {
+        const trough1 = Math.min(_barOpen(impBar), _barLow(impBar));
+        const surgeHigh = Math.max(_barHigh(impBar), _barClose(impBar));
+        const legPts = surgeHigh - trough1;
+        if (legPts < 1.5 || !_barIsGreen(impBar)) continue;
+
+        const trough2 = Math.min(...midSlice.map(_barLow));
+        const dipPts = surgeHigh - trough2;
+        const retraceRatio = dipPts / Math.max(0.1, legPts);
+        const dipVol = Math.max(...midSlice.map(b => Number(b.volume || 0)));
+        const turnedUp = (_barIsGreen(cur) || curLowerWick >= 0.8) && curClose >= trough2 + 0.4 && curClose <= surgeHigh + 0.3;
+
+        if (trough2 > trough1 + 0.1 && retraceRatio >= 0.20 && retraceRatio <= 0.85 && dipVol < impVol * 0.80 && turnedUp) {
+          return {
+            shouldStage: false,
+            reason: 'ALREADY_RETESTED_MULTI_BAR',
+            anchorExtreme: _round1(trough1),
+            retestExtreme: _round1(trough2),
+            impulse,
+          };
+        }
+      }
+    }
+  }
+
+  // Non-first-trade Wyckoff sweep wicks already absorbed & reclaimed do not need another wait
+  const setupType = String(setupInfo?.type || '').toUpperCase();
+  if (!isFirstTradeOfDay && (setupType === 'SPRING' || setupType === 'UPTHRUST') && cur) {
+    const body = Math.max(0.1, Number.isFinite(Number(cur.body)) ? Number(cur.body) : Math.abs(_barClose(cur) - _barOpen(cur)));
+    const sweepWick = isShort
+      ? (Number.isFinite(Number(cur.upperWick)) ? Number(cur.upperWick) : (_barHigh(cur) - Math.max(_barOpen(cur), _barClose(cur))))
+      : (Number.isFinite(Number(cur.lowerWick)) ? Number(cur.lowerWick) : (Math.min(_barOpen(cur), _barClose(cur)) - _barLow(cur)));
+    if (sweepWick >= body * 1.8 && sweepWick >= 1.2) {
+      return {
+        shouldStage: false,
+        reason: 'WYCKOFF_SWEEP_ALREADY_RECLAIMED',
+        anchorExtreme: impulse.anchorExtreme,
+        impulse,
+      };
+    }
+  }
+
+  return {
+    shouldStage: true,
+    reason: isFirstTradeOfDay ? 'STAGE_FIRST_TRADE_RETEST' : 'STAGE_BREAK_RETEST',
+    impulse,
+  };
+}
+
+/**
+ * Creates a pending retest confirmation watch (15s - 60s - 2p) with non-double-counted tick/bar volume tracking.
+ */
+function createPendingRetestWatch({
+  direction,
+  timeframe = '1M',
+  candle,
+  allCandles = [],
+  setupInfo = null,
+  decision = null,
+  isFirstTradeOfDay = false,
+  nowMs = Date.now(),
+  currentLot = null,
+  extraContext = {},
+} = {}) {
+  const impulse = measureBreakImpulseLeg({ candle, allCandles, direction });
+  const triggerPrice = _round1(_barClose(candle) || impulse.triggerPrice);
+  const startLot = Number.isFinite(Number(currentLot)) && Number(currentLot) > 0 ? Number(currentLot) : null;
+
+  return {
+    id: `RETEST_${direction}_${nowMs}`,
+    direction,
+    timeframe,
+    armedAtMs: nowMs,
+    lastUpdatedAtMs: nowMs,
+    triggerBarTimestamp: Number(candle?.timestamp || 0),
+    triggerBarTime: candle?.time || null,
+    triggerPrice,
+    anchorExtreme: impulse.anchorExtreme,
+    breakExtreme: impulse.breakExtreme,
+    reboundExtreme: triggerPrice,
+    favorableExtreme: impulse.breakExtreme,
+    impulseRangePts: impulse.impulseRangePts,
+    impulseVolume: impulse.impulseVolume,
+    isFirstTradeOfDay: Boolean(isFirstTradeOfDay),
+    minPullbackWaitMs: 15_000,
+    minContinuationWaitMs: isFirstTradeOfDay ? 45_000 : 25_000,
+    maxWaitMs: 125_000,
+    barsObserved: 0,
+    lastObservedBarTs: Number(candle?.timestamp || 0),
+    lastTickPrice: triggerPrice,
+    lastTickLot: startLot,
+    tickReboundVol: 0,
+    tickContinuationVol: 0,
+    barReboundVol: 0,
+    barContinuationVol: 0,
+    setupInfo: setupInfo || null,
+    decision: decision || null,
+    extraContext: extraContext || {},
+  };
+}
+
+/**
+ * Updates a pending retest watch using a 5s live snapshot tick (price + cumulative lot delta + orderbook).
+ */
+function updateRetestWatchOnTick(watch, { price, lot = null, orderbook = null, nowMs = Date.now() } = {}) {
+  if (!watch || !Number.isFinite(Number(price)) || Number(price) <= 0) return watch;
+  const px = Number(price);
+  const isShort = watch.direction === 'SHORT';
+
+  if (isShort) {
+    if (px > watch.reboundExtreme) watch.reboundExtreme = _round1(px);
+    if (px < watch.favorableExtreme) watch.favorableExtreme = _round1(px);
+  } else {
+    if (px < watch.reboundExtreme) watch.reboundExtreme = _round1(px);
+    if (px > watch.favorableExtreme) watch.favorableExtreme = _round1(px);
+  }
+
+  const parsedLot = Number.isFinite(Number(lot)) && Number(lot) > 0 ? Number(lot) : null;
+  if (parsedLot !== null) {
+    if (watch.lastTickLot !== null && parsedLot >= watch.lastTickLot) {
+      const deltaLot = parsedLot - watch.lastTickLot;
+      if (deltaLot > 0) {
+        const deltaPx = px - Number(watch.lastTickPrice ?? watch.triggerPrice);
+        if (deltaPx > 0) {
+          if (isShort) watch.tickReboundVol += deltaLot;
+          else watch.tickContinuationVol += deltaLot;
+        } else if (deltaPx < 0) {
+          if (isShort) watch.tickContinuationVol += deltaLot;
+          else watch.tickReboundVol += deltaLot;
+        } else if (orderbook) {
+          const bestAsk = Number(orderbook.bestAsk || 0);
+          const bestBid = Number(orderbook.bestBid || 0);
+          if (bestAsk > 0 && px >= bestAsk) {
+            if (isShort) watch.tickReboundVol += deltaLot;
+            else watch.tickContinuationVol += deltaLot;
+          } else if (bestBid > 0 && px <= bestBid) {
+            if (isShort) watch.tickContinuationVol += deltaLot;
+            else watch.tickReboundVol += deltaLot;
+          }
+        }
+      }
+    }
+    watch.lastTickLot = parsedLot;
+  }
+
+  watch.lastTickPrice = _round1(px);
+  watch.lastUpdatedAtMs = nowMs;
+  return watch;
+}
+
+/**
+ * Updates a pending retest watch using a newly closed 1M bar (OHLC path volume decomposition).
+ * Stored separately from tick volume so ticks & bars never double-count.
+ */
+function updateRetestWatchOnBar(watch, bar, { nowMs = Date.now() } = {}) {
+  if (!watch || !bar) return watch;
+  const ts = Number(bar.timestamp || 0);
+  if (ts > 0 && ts <= Number(watch.lastObservedBarTs || 0)) return watch;
+
+  const isShort = watch.direction === 'SHORT';
+  const o = _barOpen(bar);
+  const h = _barHigh(bar);
+  const l = _barLow(bar);
+  const c = _barClose(bar);
+  const v = Math.max(0, Number(bar.volume || 0));
+
+  if (isShort) {
+    if (h > watch.reboundExtreme) watch.reboundExtreme = _round1(h);
+    if (l < watch.favorableExtreme) watch.favorableExtreme = _round1(l);
+  } else {
+    if (l < watch.reboundExtreme) watch.reboundExtreme = _round1(l);
+    if (h > watch.favorableExtreme) watch.favorableExtreme = _round1(h);
+  }
+
+  // Decompose bar volume along OHLC path (green: O->L->H->C; red: O->H->L->C)
+  let upMove;
+  let downMove;
+  if (_barIsGreen(bar)) {
+    upMove = Math.max(0, h - l);
+    downMove = Math.max(0, o - l) + Math.max(0, h - c);
+  } else {
+    downMove = Math.max(0, h - l);
+    upMove = Math.max(0, h - o) + Math.max(0, c - l);
+  }
+  const pathSum = upMove + downMove;
+  const upShare = pathSum > 0 ? (upMove / pathSum) : (_barIsGreen(bar) ? 0.8 : 0.2);
+  const upVol = Math.round(v * upShare);
+  const downVol = Math.max(0, Math.round(v - upVol));
+
+  if (isShort) {
+    watch.barReboundVol += upVol;
+    watch.barContinuationVol += downVol;
+  } else {
+    watch.barReboundVol += downVol;
+    watch.barContinuationVol += upVol;
+  }
+
+  watch.barsObserved += 1;
+  if (ts > 0) watch.lastObservedBarTs = ts;
+  watch.lastTickPrice = _round1(c);
+  watch.lastUpdatedAtMs = nowMs;
+  return watch;
+}
+
+/**
+ * Evaluates a pending retest watch against all 4 empirical trader scenarios symmetrically for SHORT and LONG.
+ */
+function evaluatePendingRetestWatch(watch, {
+  currentPrice,
+  nowMs = Date.now(),
+  orderbook = null,
+  latestBar = null,
+  dominanceDayType = null,
+  pillarAligned = false,
+} = {}) {
+  if (!watch || !Number.isFinite(Number(currentPrice))) {
+    return { action: 'CANCEL', scenario: 'WATCH_TIMEOUT_REASSESS', reasonCode: 'INVALID_WATCH' };
+  }
+
+  const px = Number(currentPrice);
+  const isShort = watch.direction === 'SHORT';
+  const elapsedMs = Math.max(0, nowMs - Number(watch.armedAtMs || nowMs));
+  const impulseRangePts = Math.max(1.0, Number(watch.impulseRangePts || 1.0));
+  const impulseVol = Math.max(300, Number(watch.impulseVolume || 300));
+
+  const effectiveReboundVol = Math.max(Number(watch.tickReboundVol || 0), Number(watch.barReboundVol || 0));
+  const effectiveContVol = Math.max(Number(watch.tickContinuationVol || 0), Number(watch.barContinuationVol || 0));
+  const volRecoveryRatio = Number((effectiveReboundVol / impulseVol).toFixed(3));
+
+  const reboundFromBreak = isShort
+    ? Math.max(0, Number(watch.reboundExtreme) - Number(watch.breakExtreme))
+    : Math.max(0, Number(watch.breakExtreme) - Number(watch.reboundExtreme));
+  const priceRetraceRatio = Number((reboundFromBreak / impulseRangePts).toFixed(3));
+
+  const turnBackPts = isShort
+    ? Number((Number(watch.reboundExtreme) - px).toFixed(2))
+    : Number((px - Number(watch.reboundExtreme)).toFixed(2));
+
+  const maxPriceRetrace = watch.isFirstTradeOfDay ? 0.86 : 0.90;
+  const maxVolRecovery = watch.isFirstTradeOfDay ? 0.85 : 0.90;
+
+  const stats = {
+    elapsedSec: Math.round(elapsedMs / 1000),
+    barsObserved: watch.barsObserved,
+    priceRetraceRatio,
+    volRecoveryRatio,
+    turnBackPts,
+    reboundExtreme: watch.reboundExtreme,
+    anchorExtreme: watch.anchorExtreme,
+    breakExtreme: watch.breakExtreme,
+    effectiveReboundVol,
+    effectiveContVol,
+  };
+
+  // Scenario D (~20%): Strong V-recovery trap veto (>=90%, or >=85-86% on Trade #1)
+  const breachedAnchor = isShort ? (px >= watch.anchorExtreme) : (px <= watch.anchorExtreme);
+  const priceTrapVeto = priceRetraceRatio >= maxPriceRetrace || breachedAnchor;
+  const volTrapVeto = volRecoveryRatio >= maxVolRecovery && (
+    priceRetraceRatio >= 0.45 ||
+    (isShort ? (px - watch.triggerPrice) >= 0.5 : (watch.triggerPrice - px) >= 0.5)
+  );
+  if (priceTrapVeto || volTrapVeto) {
+    return {
+      action: 'CANCEL',
+      scenario: 'SCENARIO_D_TRAP_VETO',
+      reasonCode: priceTrapVeto ? 'TRAP_VETO_PRICE_RECOVERY_90' : 'TRAP_VETO_VOL_RECOVERY_90',
+      reasonLabel: RETEST_SCENARIO_LABELS.SCENARIO_D_TRAP_VETO,
+      stats,
+    };
+  }
+
+  // Minimum wait gate (15s on live ticks or >=1 closed bar in backtest)
+  if (elapsedMs < watch.minPullbackWaitMs && watch.barsObserved === 0) {
+    return { action: 'WAIT', reasonCode: 'WAITING_15S_CONFIRMATION', stats };
+  }
+
+  // Orderbook opposing wall veto check (live only; null in backtest)
+  const opposingBookHeavy = orderbook && (
+    isShort
+      ? Number(orderbook.bidPct || 0) > 64 && Number(orderbook.totalPending || 0) > 0
+      : Number(orderbook.askPct || 0) > 64 && Number(orderbook.totalPending || 0) > 0
+  );
+
+  // Closed bar turn confirmation helper
+  const barConfirmsTurn = (minWick) => {
+    if (!latestBar) return true;
+    const isGreen = _barIsGreen(latestBar);
+    const wick = isShort
+      ? (Number.isFinite(Number(latestBar.upperWick)) ? Number(latestBar.upperWick) : (_barHigh(latestBar) - Math.max(_barOpen(latestBar), _barClose(latestBar))))
+      : (Number.isFinite(Number(latestBar.lowerWick)) ? Number(latestBar.lowerWick) : (Math.min(_barOpen(latestBar), _barClose(latestBar)) - _barLow(latestBar)));
+    return isShort ? (!isGreen || wick >= minWick) : (isGreen || wick >= minWick);
+  };
+
+  // Scenario B (~25%): Weak pullback (15%-65% price, <=65% vol) + roll-over turn
+  const reqTurnB = Math.max(0.35, Math.min(0.85, Number((impulseRangePts * 0.18).toFixed(2))));
+  const reboundFromTrigger = isShort
+    ? Number((Number(watch.reboundExtreme) - Number(watch.triggerPrice)).toFixed(2))
+    : Number((Number(watch.triggerPrice) - Number(watch.reboundExtreme)).toFixed(2));
+  const minPullbackFromTrigger = Math.max(0.35, Number((impulseRangePts * 0.12).toFixed(2)));
+  const notChasingPastTrigger = isShort
+    ? (px >= Number(watch.triggerPrice) - 0.4)
+    : (px <= Number(watch.triggerPrice) + 0.4);
+  if (
+    priceRetraceRatio >= 0.15 &&
+    priceRetraceRatio <= 0.65 &&
+    reboundFromTrigger >= minPullbackFromTrigger &&
+    notChasingPastTrigger &&
+    volRecoveryRatio <= 0.65 &&
+    turnBackPts >= reqTurnB &&
+    barConfirmsTurn(0.5) &&
+    !opposingBookHeavy
+  ) {
+    const slAnchor = isShort
+      ? Math.max(watch.reboundExtreme, watch.anchorExtreme - 0.5 <= watch.reboundExtreme ? watch.anchorExtreme : watch.reboundExtreme)
+      : Math.min(watch.reboundExtreme, watch.anchorExtreme + 0.5 >= watch.reboundExtreme ? watch.anchorExtreme : watch.reboundExtreme);
+    return {
+      action: 'ENTER',
+      scenario: 'SCENARIO_B_WEAK_PULLBACK_ROLLOVER',
+      reasonCode: 'RETEST_WEAK_PULLBACK_CONFIRMED',
+      reasonLabel: RETEST_SCENARIO_LABELS.SCENARIO_B_WEAK_PULLBACK_ROLLOVER,
+      entryPrice: _round1(px),
+      updatedSlAnchor: _round1(slAnchor),
+      stats,
+    };
+  }
+
+  // Scenario C (~25%): Peak-2 Lower High / Trough-2 Higher Low (50%-88/90%) + rejection turn
+  const reqTurnC = Math.max(0.45, Math.min(1.0, Number((impulseRangePts * 0.22).toFixed(2))));
+  const strictLowerHighOrHigherLow = isShort
+    ? (watch.reboundExtreme < watch.anchorExtreme - 0.1)
+    : (watch.reboundExtreme > watch.anchorExtreme + 0.1);
+  if (
+    (elapsedMs >= 20_000 || watch.barsObserved >= 1) &&
+    priceRetraceRatio > 0.50 &&
+    priceRetraceRatio < maxPriceRetrace &&
+    strictLowerHighOrHigherLow &&
+    volRecoveryRatio < maxVolRecovery &&
+    turnBackPts >= reqTurnC &&
+    barConfirmsTurn(0.6) &&
+    !opposingBookHeavy
+  ) {
+    return {
+      action: 'ENTER',
+      scenario: 'SCENARIO_C_SECOND_PEAK_RETEST',
+      reasonCode: 'RETEST_SECOND_PEAK_CONFIRMED',
+      reasonLabel: RETEST_SCENARIO_LABELS.SCENARIO_C_SECOND_PEAK_RETEST,
+      entryPrice: _round1(px),
+      updatedSlAnchor: watch.anchorExtreme,
+      stats,
+    };
+  }
+
+  // Scenario A (~30%): Immediate trend continuation / no-bounce cascade
+  const extendedBeyondBreak = isShort
+    ? (px <= watch.breakExtreme - 0.25)
+    : (px >= watch.breakExtreme + 0.25);
+  const notOverChased = Math.abs(px - watch.triggerPrice) <= 2.8;
+  const hhmm = latestBar?.time || watch.triggerBarTime || '';
+  const isEarlySidewayFirst = watch.isFirstTradeOfDay && hhmm && hhmm < '09:45' && dominanceDayType === 'SIDEWAY' && !pillarAligned;
+  const earlyFirstOk = !isEarlySidewayFirst || (watch.barsObserved >= 1 && Number(watch.decision?.confidence || 0) >= 65);
+
+  if (
+    (elapsedMs >= watch.minContinuationWaitMs || watch.barsObserved >= 1) &&
+    priceRetraceRatio <= 0.28 &&
+    volRecoveryRatio <= 0.38 &&
+    extendedBeyondBreak &&
+    notOverChased &&
+    earlyFirstOk &&
+    !opposingBookHeavy
+  ) {
+    return {
+      action: 'ENTER',
+      scenario: 'SCENARIO_A_IMMEDIATE_CONTINUATION',
+      reasonCode: 'RETEST_CONTINUATION_CONFIRMED',
+      reasonLabel: RETEST_SCENARIO_LABELS.SCENARIO_A_IMMEDIATE_CONTINUATION,
+      entryPrice: _round1(px),
+      updatedSlAnchor: watch.anchorExtreme,
+      stats,
+    };
+  }
+
+  // Timeout (~2m or >=2 closed bars without confirmation)
+  if (elapsedMs > watch.maxWaitMs || watch.barsObserved >= 2) {
+    return {
+      action: 'CANCEL',
+      scenario: 'WATCH_TIMEOUT_REASSESS',
+      reasonCode: 'RETEST_TIMEOUT_NO_ROLLOVER',
+      reasonLabel: RETEST_SCENARIO_LABELS.WATCH_TIMEOUT_REASSESS,
+      stats,
+    };
+  }
+
+  return { action: 'WAIT', reasonCode: 'WAITING_RETEST_CONFIRMATION', stats };
+}
+
 module.exports = {
   detectVSAPatterns,
   detectPlaybookSetup,
   calculateConfidence,
   generateTradePlan,
   buildSeniorReasoning,
+  RETEST_SCENARIO_LABELS,
+  measureBreakImpulseLeg,
+  shouldStageRetestConfirmation,
+  createPendingRetestWatch,
+  updateRetestWatchOnTick,
+  updateRetestWatchOnBar,
+  evaluatePendingRetestWatch,
 };

@@ -2072,3 +2072,123 @@ test('Regression MarketStructure & Scalper Diagnostics: detects CONFIRMED_BREAKD
   assert.equal(closedBarDecision.action, 'HOLD', 'Pre-tighten bar opening high 1727.6 must NEVER trigger newly tightened 1726.2 runner stop');
 });
 
+test('Flexible Retest 15s-60s-2p: All 4 empirical scenarios (A/B/C/D) work symmetrically for SHORT and LONG + Trade #1 always stages', () => {
+  const td = require('../../../src/derivatives/tradeDecision');
+  const t0 = Date.parse('2026-12-24T02:20:00Z');
+  const baseSec = Math.floor(t0 / 1000);
+
+  // --- SHORT breakdown impulse: Peak1=1740.0 -> BreakLow=1734.0 (range=6.0), TriggerClose=1734.5, Vol=2000 ---
+  const shortHistory = [
+    { timestamp: baseSec - 180, time: '09:17', open: 1739.5, high: 1740.0, low: 1739.0, close: 1739.2, volume: 700, isGreen: false },
+    { timestamp: baseSec - 120, time: '09:18', open: 1739.2, high: 1739.4, low: 1738.0, close: 1738.2, volume: 800, isGreen: false },
+    { timestamp: baseSec - 60, time: '09:19', open: 1738.2, high: 1738.4, low: 1736.4, close: 1736.5, volume: 1000, isGreen: false },
+  ];
+  const shortBreakBar = { timestamp: baseSec, time: '09:20', open: 1736.5, high: 1736.6, low: 1734.0, close: 1734.5, volume: 2000, isGreen: false, body: 2.0, upperWick: 0.1, lowerWick: 0.5 };
+
+  const firstStage = td.shouldStageRetestConfirmation({ candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], direction: 'SHORT', isFirstTradeOfDay: true });
+  assert.equal(firstStage.shouldStage, true);
+  assert.equal(firstStage.reason, 'STAGE_FIRST_TRADE_RETEST');
+
+  // Scenario B (SHORT ~25%): weak bounce to 1737.0 (50% retrace of 6pt, vol 800/2600 ~31%) then rolls down to 1735.8 at +35s
+  const wShortB = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 10000 });
+  td.updateRetestWatchOnTick(wShortB, { price: 1735.8, lot: 10300, nowMs: t0 + 5000 });
+  assert.equal(td.evaluatePendingRetestWatch(wShortB, { currentPrice: 1735.8, nowMs: t0 + 5000 }).action, 'WAIT', 'Must wait >=15s before confirming');
+  td.updateRetestWatchOnTick(wShortB, { price: 1737.0, lot: 10800, nowMs: t0 + 20000 }); // +800 rebound vol
+  td.updateRetestWatchOnTick(wShortB, { price: 1735.8, lot: 11200, nowMs: t0 + 35000 }); // roll-over -1.2pt
+  const resShortB = td.evaluatePendingRetestWatch(wShortB, { currentPrice: 1735.8, nowMs: t0 + 35000 });
+  assert.equal(resShortB.action, 'ENTER');
+  assert.equal(resShortB.scenario, 'SCENARIO_B_WEAK_PULLBACK_ROLLOVER');
+  assert.ok(resShortB.entryPrice > shortBreakBar.close, 'Pullback SHORT should enter better than raw breakdown close');
+
+  // Scenario C (SHORT ~25%): Peak-2 lower high at 1738.5 (75% retrace, strictly < anchor 1740.0) with vol <90%, then turns down to 1737.2
+  const wShortC = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 10000 });
+  td.updateRetestWatchOnTick(wShortC, { price: 1738.5, lot: 11500, nowMs: t0 + 30000 }); // 1500/2600 = 58% vol
+  td.updateRetestWatchOnTick(wShortC, { price: 1737.2, lot: 11900, nowMs: t0 + 50000 }); // -1.3pt turn down
+  const resShortC = td.evaluatePendingRetestWatch(wShortC, { currentPrice: 1737.2, nowMs: t0 + 50000 });
+  assert.equal(resShortC.action, 'ENTER');
+  assert.equal(resShortC.scenario, 'SCENARIO_C_SECOND_PEAK_RETEST');
+  assert.equal(resShortC.updatedSlAnchor, 1740.0);
+
+  // Scenario A (SHORT ~30%): immediate continuation (no bounce, vol <=38%, extends past breakExtreme 1734.0) after 30s
+  const wShortA = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 10000 });
+  td.updateRetestWatchOnTick(wShortA, { price: 1734.8, lot: 10200, nowMs: t0 + 10000 });
+  td.updateRetestWatchOnTick(wShortA, { price: 1733.6, lot: 10900, nowMs: t0 + 30000 });
+  const resShortA = td.evaluatePendingRetestWatch(wShortA, { currentPrice: 1733.6, nowMs: t0 + 30000 });
+  assert.equal(resShortA.action, 'ENTER');
+  assert.equal(resShortA.scenario, 'SCENARIO_A_IMMEDIATE_CONTINUATION');
+
+  // Scenario D (SHORT ~20%): >=90% V-recovery price OR volume trap veto cancels cleanly
+  const wShortDPrice = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 10000, isFirstTradeOfDay: true });
+  td.updateRetestWatchOnTick(wShortDPrice, { price: 1739.3, lot: 11200, nowMs: t0 + 12000 }); // 5.3/6 = 88.3% >= 86% first-trade cap
+  const resShortDPrice = td.evaluatePendingRetestWatch(wShortDPrice, { currentPrice: 1739.3, nowMs: t0 + 12000 });
+  assert.equal(resShortDPrice.action, 'CANCEL');
+  assert.equal(resShortDPrice.scenario, 'SCENARIO_D_TRAP_VETO');
+
+  const wShortDVol = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 10000 });
+  td.updateRetestWatchOnTick(wShortDVol, { price: 1737.2, lot: 12600, nowMs: t0 + 25000 }); // 2600/2600 = 100% vol recovery + >45% price
+  const resShortDVol = td.evaluatePendingRetestWatch(wShortDVol, { currentPrice: 1737.2, nowMs: t0 + 25000 });
+  assert.equal(resShortDVol.action, 'CANCEL');
+  assert.equal(resShortDVol.scenario, 'SCENARIO_D_TRAP_VETO');
+  assert.equal(resShortDVol.reasonCode, 'TRAP_VETO_VOL_RECOVERY_90');
+
+  // --- LONG symmetrical breakout impulse: Trough1=1700.0 -> BreakHigh=1706.0 (range=6.0), TriggerClose=1705.5 ---
+  const longHistory = [
+    { timestamp: baseSec - 180, time: '09:17', open: 1700.5, high: 1701.0, low: 1700.0, close: 1700.8, volume: 700, isGreen: true },
+    { timestamp: baseSec - 120, time: '09:18', open: 1700.8, high: 1702.0, low: 1700.6, close: 1701.8, volume: 800, isGreen: true },
+    { timestamp: baseSec - 60, time: '09:19', open: 1701.8, high: 1703.6, low: 1701.6, close: 1703.5, volume: 1000, isGreen: true },
+  ];
+  const longBreakBar = { timestamp: baseSec, time: '09:20', open: 1703.5, high: 1706.0, low: 1703.4, close: 1705.5, volume: 2000, isGreen: true, body: 2.0, upperWick: 0.5, lowerWick: 0.1 };
+
+  // LONG Scenario B: weak dip to 1703.0 (50% retrace, weak sell vol) -> turns up to 1704.2
+  const wLongB = td.createPendingRetestWatch({ direction: 'LONG', candle: longBreakBar, allCandles: [...longHistory, longBreakBar], nowMs: t0, currentLot: 20000 });
+  td.updateRetestWatchOnTick(wLongB, { price: 1703.0, lot: 20700, nowMs: t0 + 20000 });
+  td.updateRetestWatchOnTick(wLongB, { price: 1704.2, lot: 21100, nowMs: t0 + 35000 });
+  const resLongB = td.evaluatePendingRetestWatch(wLongB, { currentPrice: 1704.2, nowMs: t0 + 35000 });
+  assert.equal(resLongB.action, 'ENTER');
+  assert.equal(resLongB.scenario, 'SCENARIO_B_WEAK_PULLBACK_ROLLOVER');
+
+  // LONG Scenario C: Trough-2 Higher Low at 1701.5 (75% dip, strictly > 1700.0) -> turns up to 1702.8
+  const wLongC = td.createPendingRetestWatch({ direction: 'LONG', candle: longBreakBar, allCandles: [...longHistory, longBreakBar], nowMs: t0, currentLot: 20000 });
+  td.updateRetestWatchOnTick(wLongC, { price: 1701.5, lot: 21400, nowMs: t0 + 30000 });
+  td.updateRetestWatchOnTick(wLongC, { price: 1702.8, lot: 21800, nowMs: t0 + 50000 });
+  const resLongC = td.evaluatePendingRetestWatch(wLongC, { currentPrice: 1702.8, nowMs: t0 + 50000 });
+  assert.equal(resLongC.action, 'ENTER');
+  assert.equal(resLongC.scenario, 'SCENARIO_C_SECOND_PEAK_RETEST');
+  assert.equal(resLongC.updatedSlAnchor, 1700.0);
+
+  // LONG Scenario D: >=90% drop back down cancels cleanly
+  const wLongD = td.createPendingRetestWatch({ direction: 'LONG', candle: longBreakBar, allCandles: [...longHistory, longBreakBar], nowMs: t0, currentLot: 20000 });
+  td.updateRetestWatchOnTick(wLongD, { price: 1700.4, lot: 21000, nowMs: t0 + 18000 });
+  const resLongD = td.evaluatePendingRetestWatch(wLongD, { currentPrice: 1700.4, nowMs: t0 + 18000 });
+  assert.equal(resLongD.action, 'CANCEL');
+  assert.equal(resLongD.scenario, 'SCENARIO_D_TRAP_VETO');
+
+  // Trade #1 must STILL stage even when prior candles look multi-bar retested; Trade #2+ skips double-wait!
+  const multiBarRetestShort = [
+    { timestamp: baseSec - 180, time: '09:30', open: 1740.0, high: 1740.2, low: 1736.0, close: 1736.2, volume: 2200, isGreen: false },
+    { timestamp: baseSec - 120, time: '09:31', open: 1736.2, high: 1738.3, low: 1736.1, close: 1737.9, volume: 900, isGreen: true },
+    { timestamp: baseSec - 60, time: '09:32', open: 1737.9, high: 1738.1, low: 1736.8, close: 1736.9, volume: 1100, isGreen: false, upperWick: 0.2 },
+  ];
+  const trade1Check = td.shouldStageRetestConfirmation({ candle: multiBarRetestShort[2], allCandles: multiBarRetestShort, direction: 'SHORT', isFirstTradeOfDay: true });
+  assert.equal(trade1Check.shouldStage, true, 'Trade #1 must ALWAYS wait 15s-2p even on multi-bar pause');
+  const trade2Check = td.shouldStageRetestConfirmation({ candle: multiBarRetestShort[2], allCandles: multiBarRetestShort, direction: 'SHORT', isFirstTradeOfDay: false });
+  assert.equal(trade2Check.shouldStage, false, 'Trade #2+ should NOT double-wait when already retested multi-bar');
+  assert.equal(trade2Check.reason, 'ALREADY_RETESTED_MULTI_BAR');
+
+  // Non-double-counted tick + bar volume tracking & volumeScalper diagnostics projection
+  const wMix = td.createPendingRetestWatch({ direction: 'SHORT', candle: shortBreakBar, allCandles: [...shortHistory, shortBreakBar], nowMs: t0, currentLot: 5000 });
+  td.updateRetestWatchOnTick(wMix, { price: 1736.2, lot: 6000, nowMs: t0 + 15000 }); // tickReboundVol = 1000
+  td.updateRetestWatchOnBar(wMix, { timestamp: baseSec + 60, time: '09:21', open: 1734.5, high: 1736.5, low: 1734.4, close: 1736.2, volume: 1200, isGreen: true }, { nowMs: t0 + 60000 });
+  const evalMix = td.evaluatePendingRetestWatch(wMix, { currentPrice: 1736.2, nowMs: t0 + 60000 });
+  assert.ok(evalMix.stats.effectiveReboundVol <= 1200, 'Effective rebound volume must use max(tick, bar), NEVER sum tick+bar');
+
+  const volumeScalper = require('../../../src/derivatives/volumeScalper');
+  volumeScalper.reset();
+  volumeScalper._setTestState({ pendingEntryWatch: wMix });
+  const diag = volumeScalper.getDiagnostics();
+  assert.ok(diag.pendingRetestWatch);
+  assert.equal(diag.pendingRetestWatch.direction, 'SHORT');
+  assert.equal(diag.pendingRetestWatch.barsObserved, 1);
+  volumeScalper.reset();
+  assert.equal(volumeScalper.getDiagnostics().pendingRetestWatch, null);
+});

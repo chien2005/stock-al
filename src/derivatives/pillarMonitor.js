@@ -56,7 +56,7 @@ async function fetchPillarData(forceRefresh = false) {
  * @param {boolean} forceRefresh - Buộc làm mới dữ liệu
  */
 async function analyzePillars(f1mDirection = null, forceRefresh = false) {
-  const rawList = await fetchPillarData(forceRefresh);
+  const rawList = await pillarMonitorApi.fetchPillarData(forceRefresh);
 
   const pillars = {};
   let totalPctChange = 0;
@@ -300,10 +300,12 @@ function formatPillarsForNotification(analysis) {
   return result;
 }
 
-module.exports = {
+const pillarMonitorApi = {
   TRACKED_PILLARS,
   fetchPillarData,
   analyzePillars,
   formatPillarsForNotification,
 };
+
+module.exports = pillarMonitorApi;
 

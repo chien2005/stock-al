@@ -235,12 +235,15 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
     allowCircuitBreaker = false,
     useStructuralCloseSL = false,
     structuralSLHardBuffer = 2.5,
+    useFlexibleRetestEntry = true,
+    retestStats = null,
   } = options;
 
   dominanceClassifier.resetClassification();
   const prevCloses = all1mUpToPrevDay.slice(-60);
   const trades = [];
   let pos = null; // { side, entryPrice, entryTime, plan, guard, entryIdx, reason, confidence, setupType }
+  let pendingWatch = null;
   let consecutiveLosses = 0;
   let haltUntilTs = 0;
 
@@ -440,6 +443,8 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
           confidence: pos.confidence,
           setupType: pos.setupType,
           reason: pos.reason,
+          isFirstTradeOfDay: Boolean(pos.isFirstTradeOfDay),
+          retestScenario: pos.retestScenario || null,
           exitReason,
         });
 
@@ -460,6 +465,90 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
     if (!pos && candle.time >= '09:15' && candle.time <= '14:15') {
       if (allowCircuitBreaker && haltUntilTs && candle.timestamp < haltUntilTs) continue;
       if (candle.time >= '11:25' && candle.time < '13:00') continue;
+
+      const openSimulatedTrade = ({
+        direction,
+        setupTypeVal,
+        reasonVal,
+        confVal,
+        slAnchorVal,
+        predictiveSlDist = null,
+        predictiveSlVal = null,
+        retestScenario = null,
+      }) => {
+        const plan = tradeDecision.generateTradePlan(candle.close, direction, '1M', {
+          atr,
+          atr5m,
+          keyLevels: marketStructureData?.levels,
+          swingHighs: marketStructureData?.swingHighs,
+          swingLows: marketStructureData?.swingLows,
+          swingHighs5m: marketStructureData?.swingHighs5m,
+          swingLows5m: marketStructureData?.swingLows5m,
+          fiboZones: marketStructureData?.fiboZones,
+          slAnchor: slAnchorVal,
+          setupType: setupTypeVal,
+          slDistance: predictiveSlDist,
+          sl: predictiveSlVal,
+        });
+        if (!plan || plan.valid === false) return false;
+
+        const guard = new ProfitLockGuard({
+          side: direction,
+          entryPrice: candle.close,
+          initialSL: plan.sl,
+          currentSL: plan.sl,
+          maxProfitReached: 0,
+        });
+        pos = {
+          side: direction,
+          entryPrice: candle.close,
+          entryTime: candle.time,
+          entryIdx: i,
+          plan,
+          guard,
+          confidence: confVal,
+          setupType: setupTypeVal,
+          reason: retestScenario ? `${reasonVal} [${retestScenario}]` : reasonVal,
+          isFirstTradeOfDay: trades.length === 0,
+          retestScenario,
+        };
+        return true;
+      };
+
+      // Advance existing pendingWatch on closed 1M bar before evaluating fresh setups
+      if (useFlexibleRetestEntry && pendingWatch && pendingWatch.triggerBarTimestamp < candle.timestamp) {
+        tradeDecision.updateRetestWatchOnBar(pendingWatch, candle, { nowMs: candle.timestamp * 1000 });
+        const evalRes = tradeDecision.evaluatePendingRetestWatch(pendingWatch, {
+          currentPrice: candle.close,
+          nowMs: candle.timestamp * 1000,
+          latestBar: candle,
+          dominanceDayType: dominanceResult?.dayType || null,
+        });
+        if (evalRes.action === 'ENTER') {
+          const w = pendingWatch;
+          pendingWatch = null;
+          if (retestStats) retestStats[evalRes.scenario] = (retestStats[evalRes.scenario] || 0) + 1;
+          openSimulatedTrade({
+            direction: w.direction,
+            setupTypeVal: w.setupInfo?.type || 'RETEST_CONFIRMED',
+            reasonVal: w.decision?.summary || w.setupInfo?.label || '',
+            confVal: w.decision?.confidence || 60,
+            slAnchorVal: evalRes.updatedSlAnchor ?? w.anchorExtreme,
+            predictiveSlDist: w.extraContext?.predictiveSlDistance || null,
+            predictiveSlVal: w.extraContext?.predictiveSl || null,
+            retestScenario: evalRes.scenario,
+          });
+          continue;
+        }
+        if (evalRes.action === 'CANCEL') {
+          if (retestStats) retestStats[evalRes.scenario] = (retestStats[evalRes.scenario] || 0) + 1;
+          pendingWatch = null;
+          // Fall through so bar i can evaluate opposite-direction setups immediately!
+        } else {
+          continue;
+        }
+      }
+
       if (candle.volume > dynamicThresholds.fomo) continue;
       if (predictiveAnalysis?.antiClimaxBlock && !predictiveAnalysis?.signal) continue;
 
@@ -477,6 +566,7 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
 
       const setupInfo = tradeDecision.detectPlaybookSetup({
         candle,
+        allCandles: intradayOnly,
         direction: proposedDirection,
         marketStructureData,
         flowData: flowCombined,
@@ -487,6 +577,7 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
 
       const decision = tradeDecision.calculateConfidence({
         candle,
+        allCandles: intradayOnly,
         direction: proposedDirection,
         indicators,
         vsaPatterns,
@@ -517,42 +608,58 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
       }
 
       if (decision.shouldTrade && decision.confidence >= 60 && !decision.hardBlock) {
-        const plan = tradeDecision.generateTradePlan(candle.close, proposedDirection, '1M', {
-          atr,
-          atr5m,
-          keyLevels: marketStructureData?.levels,
-          swingHighs: marketStructureData?.swingHighs,
-          swingLows: marketStructureData?.swingLows,
-          swingHighs5m: marketStructureData?.swingHighs5m,
-          swingLows5m: marketStructureData?.swingLows5m,
-          fiboZones: marketStructureData?.fiboZones,
-          slAnchor: setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
-          setupType: setupInfo?.type,
-          slDistance: predictiveAnalysis?.signal?.slDistance || null,
-          sl: predictiveAnalysis?.signal?.sl || null,
-        });
+        const isFirst = trades.length === 0;
+        const setupTypeVal = setupInfo?.type || (isPredictiveTrigger ? predictiveAnalysis.signal.type : 'MOMENTUM');
+        const reasonVal = decision.summary || setupInfo?.label || '';
 
-        if (!plan || plan.valid === false) continue;
-
-        const guard = new ProfitLockGuard({
-          side: proposedDirection,
-          entryPrice: candle.close,
-          initialSL: plan.sl,
-          currentSL: plan.sl,
-          maxProfitReached: 0,
-        });
-
-        pos = {
-          side: proposedDirection,
-          entryPrice: candle.close,
-          entryTime: candle.time,
-          entryIdx: i,
-          plan,
-          guard,
-          confidence: decision.confidence,
-          setupType: setupInfo?.type || (isPredictiveTrigger ? predictiveAnalysis.signal.type : 'MOMENTUM'),
-          reason: decision.summary || setupInfo?.label || '',
-        };
+        if (useFlexibleRetestEntry) {
+          const stageCheck = tradeDecision.shouldStageRetestConfirmation({
+            candle,
+            allCandles: intradayOnly,
+            direction: proposedDirection,
+            setupInfo,
+            isFirstTradeOfDay: isFirst,
+          });
+          if (stageCheck.shouldStage) {
+            if (retestStats) retestStats.armed = (retestStats.armed || 0) + 1;
+            pendingWatch = tradeDecision.createPendingRetestWatch({
+              direction: proposedDirection,
+              timeframe: '1M',
+              candle,
+              allCandles: intradayOnly,
+              setupInfo: { ...setupInfo, type: setupTypeVal },
+              decision,
+              isFirstTradeOfDay: isFirst,
+              nowMs: candle.timestamp * 1000,
+              extraContext: {
+                predictiveSlDistance: predictiveAnalysis?.signal?.slDistance || null,
+                predictiveSl: predictiveAnalysis?.signal?.sl || null,
+              },
+            });
+            continue;
+          }
+          if (retestStats) retestStats.alreadyRetested = (retestStats.alreadyRetested || 0) + 1;
+          openSimulatedTrade({
+            direction: proposedDirection,
+            setupTypeVal,
+            reasonVal,
+            confVal: decision.confidence,
+            slAnchorVal: stageCheck.anchorExtreme ?? setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
+            predictiveSlDist: predictiveAnalysis?.signal?.slDistance || null,
+            predictiveSlVal: predictiveAnalysis?.signal?.sl || null,
+            retestScenario: stageCheck.reason,
+          });
+        } else {
+          openSimulatedTrade({
+            direction: proposedDirection,
+            setupTypeVal,
+            reasonVal,
+            confVal: decision.confidence,
+            slAnchorVal: setupInfo?.slAnchor ?? marketStructureData?.swingPattern?.slAnchor ?? null,
+            predictiveSlDist: predictiveAnalysis?.signal?.slDistance || null,
+            predictiveSlVal: predictiveAnalysis?.signal?.sl || null,
+          });
+        }
       }
     }
   }
@@ -560,7 +667,7 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
   return trades;
 }
 
-function summarizeReport(label, trades) {
+function summarizeReport(label, trades, retestStats = null) {
   const wins = trades.filter(t => t.netPoints > 0);
   const losses = trades.filter(t => t.netPoints <= 0);
   const net = trades.reduce((s, t) => s + t.netPoints, 0);
@@ -588,6 +695,25 @@ function summarizeReport(label, trades) {
   console.log(`• Tổng lãi/lỗ ròng (đã trừ ${FEE_PER_TRADE}đ phí/lệnh): ${net >= 0 ? '+' : ''}${net.toFixed(1)}đ (~${Math.round(net * 100000).toLocaleString('vi-VN')} VNĐ / 1 HĐ)`);
   console.log(`• Profit Factor: ${pf} | Max Drawdown: -${maxDD.toFixed(1)}đ`);
   console.log(`• Số lệnh bị quét SL xong giá quay đầu >= +4đ: ${stoppedThenReversed}`);
+
+  const firstTrades = trades.filter(t => t.isFirstTradeOfDay);
+  if (firstTrades.length > 0) {
+    const fWins = firstTrades.filter(t => t.netPoints > 0).length;
+    const fLosses = firstTrades.length - fWins;
+    const fWr = ((fWins / firstTrades.length) * 100).toFixed(1);
+    const fNet = firstTrades.reduce((s, t) => s + t.netPoints, 0);
+    console.log(`• Lệnh đầu ngày (Trade #1): ${firstTrades.length} lệnh (${fWins}W/${fLosses}L, WR ${fWr}%) | Net: ${fNet >= 0 ? '+' : ''}${fNet.toFixed(1)}đ`);
+  }
+
+  if (retestStats && (retestStats.armed || retestStats.alreadyRetested)) {
+    const scenA = retestStats.SCENARIO_A_IMMEDIATE_CONTINUATION || 0;
+    const scenB = retestStats.SCENARIO_B_WEAK_PULLBACK_ROLLOVER || 0;
+    const scenC = retestStats.SCENARIO_C_SECOND_PEAK_RETEST || 0;
+    const scenD = retestStats.SCENARIO_D_TRAP_VETO || 0;
+    const timeout = retestStats.WATCH_TIMEOUT_REASSESS || 0;
+    console.log(`• Kiểm định 15s–2p: Canh ${retestStats.armed || 0} | Đã retest sẵn ${retestStats.alreadyRetested || 0} | Veto ≥90% ${scenD} | Timeout ${timeout}`);
+    console.log(`  └ Kịch bản khớp: A-Tiếp diễn ${scenA} | B-Hồi yếu ${scenB} | C-Đỉnh/Đáy 2 (LH/HL) ${scenC}`);
+  }
 
   const byDate = {};
   for (const t of trades) {
@@ -624,7 +750,7 @@ function summarizeReport(label, trades) {
     console.log(`\n🔍 Chi tiết lệnh 2 phiên gần nhất (${focusDates.join(', ')}):`);
     for (const t of trades.filter(x => focusDates.includes(x.date))) {
       console.log(
-        `  [${t.date} ${t.entryTime} -> ${t.exitTime}] ${t.side} @ ${t.entryPrice.toFixed(1)} (SL ${t.sl.toFixed(1)}, TP1 ${t.tp1.toFixed(1)}, TP2 ${t.tp2.toFixed(1)}) -> Exit ${t.exitPrice.toFixed(1)} | Net ${t.netPoints >= 0 ? '+' : ''}${t.netPoints.toFixed(1)}đ | ${t.setupType} (${t.confidence}%) | ${t.exitReason}${t.netPoints <= 0 && t.mfeAfterExit >= 4 ? ` [QUÉT XONG CHẠY +${t.mfeAfterExit}đ]` : ''}`
+        `  [${t.date} ${t.entryTime} -> ${t.exitTime}] ${t.side} @ ${t.entryPrice.toFixed(1)} (SL ${t.sl.toFixed(1)}, TP1 ${t.tp1.toFixed(1)}, TP2 ${t.tp2.toFixed(1)}) -> Exit ${t.exitPrice.toFixed(1)} | Net ${t.netPoints >= 0 ? '+' : ''}${t.netPoints.toFixed(1)}đ | ${t.setupType}${t.retestScenario ? ` [${t.retestScenario}]` : ''} (${t.confidence}%) | ${t.exitReason}${t.netPoints <= 0 && t.mfeAfterExit >= 4 ? ` [QUÉT XONG CHẠY +${t.mfeAfterExit}đ]` : ''}`
       );
     }
   }
@@ -671,11 +797,19 @@ async function main() {
     return allTrades;
   };
 
-  const upgradedResult = runVariant({ allowCircuitBreaker: false, useStructuralCloseSL: true, structuralSLHardBuffer: 1.2 });
-  summarizeReport('AI PRO UPGRADED (Không Cầu Dao + SL Cấu Trúc 5M/1M/Fibo + Đóng Nến + RSI/MACD)', upgradedResult);
+  const baselineImmediate = runVariant({ allowCircuitBreaker: false, useStructuralCloseSL: false, useFlexibleRetestEntry: false });
+  const baseSummary = summarizeReport('BASELINE IMMEDIATE ENTRY (Vào ngay không chờ hồi, Tick Intra-bar)', baselineImmediate);
 
-  const intraBarVariant = runVariant({ allowCircuitBreaker: false, useStructuralCloseSL: false });
-  summarizeReport('AI PRO (Không Cầu Dao + SL Cấu Trúc 3.5-8.5đ, Tick Intra-bar)', intraBarVariant);
+  const retestIntraStats = {};
+  const retestIntraResult = runVariant({ allowCircuitBreaker: false, useStructuralCloseSL: false, useFlexibleRetestEntry: true, retestStats: retestIntraStats });
+  const retestSummary = summarizeReport('UPGRADED FLEXIBLE RETEST 15s–2p (Chờ hồi kiểm định + Đỉnh/Đáy 2, Tick Intra-bar)', retestIntraResult, retestIntraStats);
+
+  const retestCloseStats = {};
+  const retestCloseResult = runVariant({ allowCircuitBreaker: false, useStructuralCloseSL: true, structuralSLHardBuffer: 1.2, useFlexibleRetestEntry: true, retestStats: retestCloseStats });
+  summarizeReport('UPGRADED FLEXIBLE RETEST 15s–2p + Đóng Nến SL Cấu Trúc', retestCloseResult, retestCloseStats);
+
+  const deltaNet = Number((retestSummary.net - baseSummary.net).toFixed(2));
+  console.log(`\n📈 SO SÁNH A/B (Retest 15s–2p vs Immediate): Net ${deltaNet >= 0 ? '+' : ''}${deltaNet}đ | Lệnh ${baseSummary.count} -> ${retestSummary.count}`);
 }
 
 main().catch(err => {

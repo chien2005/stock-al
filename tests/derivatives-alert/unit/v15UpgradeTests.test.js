@@ -304,9 +304,36 @@ test('TC-06: Fix BUG-04 (Default disables premature 50% SL cut at -2.5pt & disab
 
 test('TC-11: Real-Data Backtest Zero Look-Ahead (mutating bars 1001+ produces 100% identical trace hash for bars 1..1000)', () => {
   const { loadNormalizedBars, runCausalDecisionTrace } = require('../../../scripts/backtest_v14_real');
-  const bars1mOrig = loadNormalizedBars('VN30F1M-1.json.gz', 60).slice(0, 1500);
-  const bars5mOrig = loadNormalizedBars('VN30F1M-5.json.gz', 300).slice(0, 400);
-  const bars15mOrig = loadNormalizedBars('VN30F1M-15.json.gz', 900).slice(0, 150);
+  const dataPath1m = path.join(__dirname, '../../../data/eod-v12/normalized/VN30F1M-1.json.gz');
+  let bars1mOrig;
+  let bars5mOrig;
+  let bars15mOrig;
+  if (fs.existsSync(dataPath1m)) {
+    bars1mOrig = loadNormalizedBars('VN30F1M-1.json.gz', 60).slice(0, 1500);
+    bars5mOrig = loadNormalizedBars('VN30F1M-5.json.gz', 300).slice(0, 400);
+    bars15mOrig = loadNormalizedBars('VN30F1M-15.json.gz', 900).slice(0, 150);
+  } else {
+    const startSec = Math.floor(Date.parse('2026-12-01T02:00:00Z') / 1000);
+    const buildBars = (count, intervalSec) => Array.from({ length: count }, (_, i) => {
+      const openTsSec = startSec + i * intervalSec;
+      const base = 1750 + Math.sin(i / 11) * 4.5 + Math.cos(i / 29) * 2.0;
+      const open = Number(base.toFixed(1));
+      const close = Number((base + ((i % 2 === 0 ? 1 : -1) * 0.4)).toFixed(1));
+      return {
+        timestamp: openTsSec,
+        openTs: openTsSec * 1000,
+        closeTs: (openTsSec + intervalSec) * 1000,
+        open,
+        high: Number((Math.max(open, close) + 0.5).toFixed(1)),
+        low: Number((Math.min(open, close) - 0.5).toFixed(1)),
+        close,
+        volume: 800 + (i % 5) * 220,
+      };
+    });
+    bars1mOrig = buildBars(1500, 60);
+    bars5mOrig = buildBars(400, 300);
+    bars15mOrig = buildBars(150, 900);
+  }
 
   // Clone and wildly mutate ALL future bars after index 1000
   const bars1mMutated = bars1mOrig.map((b, idx) => (idx >= 1000
