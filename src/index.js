@@ -405,7 +405,7 @@ async function main() {
     if (isDuplicate('vn30fNightlyLearn2215')) return;
     try {
       const scalper = require('./derivatives/volumeScalper');
-      const { runNightlyChartLearning } = require('./derivatives/learning/dailySelfEvaluator');
+      const { runNightlyChartLearning, formatCompactDailyBacktestReport } = require('./derivatives/learning/dailySelfEvaluator');
       const res = await runNightlyChartLearning({
         fromContractStart: true,
         days: 15,
@@ -416,6 +416,11 @@ async function main() {
       });
       jobLastSuccess['vn30fNightlyLearn2215'] = Date.now();
       const bt = res.memoryRecord?.backtestSummary;
+      // Bắn 1 bản tin ngắn gọn tổng hợp backtest cuối ngày (chỉ ngày giao dịch) lên Telegram AI Trading Demo
+      if (config.vn30fNightlyBacktestReport !== false && require('./stock_hunter/core/calendar').isTradingDay()) {
+        const { sendTradingDemoMessage } = require('./telegramService');
+        await sendTradingDemoMessage(formatCompactDailyBacktestReport(res)).catch((e) => console.warn('⚠️ [Nightly Report Tele]:', e.message));
+      }
       console.log(`🌙 [VN30F Nightly Learn 22:15] ${res.memoryRecord?.contractStartDate} -> ${res.memoryRecord?.latestSessionDate} | ${bt?.totalTrades ?? 0} lệnh | ${bt?.totalNetPts ?? 0}đ`);
     } catch (err) {
       jobLastError['vn30fNightlyLearn2215'] = { time: Date.now(), message: err.message };

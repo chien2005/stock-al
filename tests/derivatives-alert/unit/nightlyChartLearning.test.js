@@ -51,4 +51,7 @@ test('runNightlyChartLearning: học từ đầu HĐ, overlay mềm [-3,+5], OI/
   }
   const msg = evaluator.formatNightlyLearningTelegramMessage(res);
   assert.ok(typeof msg === 'string' && msg.length > 0);
+  const compact = evaluator.formatCompactDailyBacktestReport(res);
+  assert.ok(compact.includes('BACKTEST CUỐI NGÀY') || compact.includes('chưa đủ dữ liệu'));
+  assert.ok(compact.split('\n').length <= 9, 'báo cáo phải ngắn gọn');
 });

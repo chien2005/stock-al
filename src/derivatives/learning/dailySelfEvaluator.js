@@ -1168,6 +1168,38 @@ function formatNightlyLearningTelegramMessage(learnRes) {
   return lines.join('\n');
 }
 
+/**
+ * BẢN TIN NGẮN GỌN cuối ngày sau khi hệ thống tự backtest (bắn 1 lần/ngày lúc 22:15).
+ */
+function formatCompactDailyBacktestReport(learnRes) {
+  const mem = learnRes?.memoryRecord;
+  const bt = mem?.backtestSummary;
+  if (!mem || !bt) return '⚠️ <b>Backtest cuối ngày:</b> chưa đủ dữ liệu chart.';
+  const s = (v) => `${Number(v || 0) >= 0 ? '+' : ''}${Number(v || 0)}`;
+  const k = (v) => `${s(Math.round(Number(v || 0) / 1000))}k`;
+  const today = (bt.perDay || []).find(d => d.date === mem.latestSessionDate) || (bt.perDay || []).slice(-1)[0];
+  const own = mem.ownTradesSummary || {};
+  const sm = mem.smartMoneyReference || {};
+  const setups = Object.entries(bt.bySetup || {}).filter(([, v]) => v.trades > 0);
+  const best = setups.slice().sort((a, b) => b[1].netPts - a[1].netPts)[0];
+  const worst = setups.slice().sort((a, b) => a[1].netPts - b[1].netPts)[0];
+  const lines = [
+    `🌙 <b>BACKTEST CUỐI NGÀY VN30F1M — ${mem.latestSessionDate}</b>`,
+  ];
+  if (today) {
+    lines.push(`• <b>Hôm nay (replay):</b> ${today.trades} lệnh ${today.wins}W/${today.losses}L | <b>${s(today.netPoints)}đ</b> (${k(today.netVnd)}) | Quét oan: ${today.stopHuntVictims ?? 0}`);
+  }
+  lines.push(`• <b>Bot thực tế hôm nay:</b> ${own.todayLiveTrades ?? 0} lệnh | ${s(own.todayNetPts)}đ | Quét oan: ${own.todayStopHuntVictims ?? 0}`);
+  lines.push(`• <b>Lũy kế từ đầu HĐ (${bt.fromDate}, ${mem.sessionsStudied} phiên):</b> ${bt.totalTrades} lệnh | WR ${bt.winRatePct}% | PF ${bt.profitFactor} | <b>${s(bt.totalNetPts)}đ</b>`);
+  lines.push(`• <b>Sáng / Chiều:</b> ${s(bt.sessionSplit?.morning?.netPts)}đ / ${s(bt.sessionSplit?.afternoon?.netPts)}đ | Quét SL oan: ${bt.stopHuntVictims} (${bt.stopHuntVictimRatePct}%)`);
+  if (best) {
+    lines.push(`• <b>Setup tốt nhất:</b> ${best[0]} (${s(best[1].netPts)}đ)${worst && worst[0] !== best[0] && worst[1].netPts < 0 ? ` | <b>Yếu nhất:</b> ${worst[0]} (${s(worst[1].netPts)}đ)` : ''}`);
+  }
+  lines.push(`• <b>OI/NN/TD (tham khảo):</b> NN ${s(sm.foreignNetSession)} | TD ${s(sm.tuDoanhNetSession)} | ${sm.referenceBias || 'NEUTRAL'}`);
+  lines.push(`<i>Chi tiết: /tudanhgia | /backtestf1</i>`);
+  return lines.join('\n');
+}
+
 function formatSelfAuditTelegramMessage(audit) {
   if (!audit) return '⚠️ Chưa có dữ liệu tự đánh giá.';
   const lines = [
@@ -1245,4 +1277,5 @@ module.exports = {
   formatSelfAuditTelegramMessage,
   formatBacktestTelegramMessage,
   formatNightlyLearningTelegramMessage,
+  formatCompactDailyBacktestReport,
 };
