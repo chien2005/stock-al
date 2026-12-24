@@ -59,6 +59,7 @@ class AutonomousDayManager {
     this.dailyOpenedCount = 0;
     this.dailyProbeDate = null;
     this.dailyProbeAttempts = 0;
+    this._lastStopOutMeta = null; // Lưu thông tin cú quét SL gần nhất để cho phép đúng 1 quyền phản công Post-Sweep Reclaim
     this.dateStr = new Date(this.clock.now()).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
     this.initialEquity = options.initialEquity ?? null;
@@ -73,7 +74,10 @@ class AutonomousDayManager {
       journal: options.journal || null,
       stateFilePath: options.stateFilePath || null,
       initialState: options.initialOmsState || OMS_STATES.FLAT,
-      riskRules: options.riskRules || null,
+      riskRules: {
+        defaultContracts: this.defaultContracts,
+        ...(options.riskRules || {}),
+      },
       executionMode: this.executionMode,
     });
 
@@ -121,6 +125,58 @@ class AutonomousDayManager {
 
   getOmsProjection() {
     return this.oms.positionStore.getProjection();
+  }
+
+  /**
+   * Trả về trạng thái bậc quản trị lãi ngày hiện tại:
+   * - > 3tr3: Nghỉ mở lệnh mới (PROFIT_STOP_ABOVE_TARGET)
+   * - 2tr -> 3tr3: Đi 50% NAV/số HĐ chuẩn sao cho SL xong vẫn dương vốn (PROFIT_HALF_SIZE_PROTECT)
+   * - < 2tr (kể cả âm hay vừa gỡ về hòa/dương nhẹ): Đi lệnh bình thường, không giới hạn số lệnh (NORMAL_UNLIMITED)
+   */
+  getDailyProfitTierStatus() {
+    const summary = this.oms.fillLedger.getSummary();
+    const netVnd = Number(summary.dailyRealizedNetVnd || 0);
+    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const stopVnd = rules.dailyProfitStopVnd;
+    const halfMinVnd = rules.dailyProfitHalfSizeMinVnd;
+
+    if (Number.isFinite(stopVnd) && stopVnd > 0 && netVnd > stopVnd) {
+      return {
+        tier: 'PROFIT_STOP_ABOVE_TARGET',
+        canOpenNewTrade: false,
+        dailyRealizedNetVnd: netVnd,
+        label: `🏆 Đã đạt lãi > ${(stopVnd / 1e6).toFixed(1)}tr (+${netVnd.toLocaleString('vi-VN')}đ) — Nghỉ mở lệnh mới bảo toàn lãi`,
+      };
+    }
+    if (Number.isFinite(halfMinVnd) && halfMinVnd > 0 && netVnd >= halfMinVnd) {
+      return {
+        tier: 'PROFIT_HALF_SIZE_PROTECT',
+        canOpenNewTrade: true,
+        dailyRealizedNetVnd: netVnd,
+        label: `🛡️ Đang lãi +${netVnd.toLocaleString('vi-VN')}đ (vùng 2tr–3tr3) — Đi 50% khối lượng & khóa dương vốn sau SL`,
+      };
+    }
+    return {
+      tier: 'NORMAL_UNLIMITED',
+      canOpenNewTrade: true,
+      dailyRealizedNetVnd: netVnd,
+      label: `🚀 Đang ${netVnd >= 0 ? `lãi +${netVnd.toLocaleString('vi-VN')}đ` : `âm ${netVnd.toLocaleString('vi-VN')}đ`} (< 2tr) — Đi 100% khối lượng chuẩn, không giới hạn số lệnh`,
+    };
+  }
+
+  evaluateDailyProfitPolicy({ baseQty, entryPrice, worstExecutableEntry = null, hardStop, execContext = {} } = {}) {
+    const summary = this.oms.fillLedger.getSummary();
+    const equityVnd = Number.isFinite(execContext.equityVnd) ? execContext.equityVnd : this.currentEquity;
+    const availableCashVnd = Number.isFinite(execContext.availableCashVnd) ? execContext.availableCashVnd : this.availableCash;
+    return this.oms.riskGate.computeProfitTierSizing({
+      baseQty,
+      entryPrice,
+      worstExecutableEntry,
+      hardStop,
+      dailyRealizedNetVnd: summary.dailyRealizedNetVnd,
+      equityVnd,
+      availableCashVnd,
+    });
   }
 
   /**
@@ -463,6 +519,12 @@ ${sideBanner}${suffix}
     }
 
     const suffix = isReconciled ? ' [ENTRADE DEMO — ĐỐI SOÁT KHỚP]' : ' [ENTRADE DEMO]';
+    const tierAfterClose = this.getDailyProfitTierStatus();
+    const nextActionLine = !tierAfterClose.canOpenNewTrade
+      ? `🏆 <b>Trạng thái TK:</b> Còn <b>0 HĐ (FLAT)</b> — Đã lãi &gt; 3tr3 (<b>+${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>), nghỉ mở lệnh mới trong ngày!`
+      : (tierAfterClose.tier === 'PROFIT_HALF_SIZE_PROTECT'
+        ? `🛡️ <b>Trạng thái TK:</b> Còn <b>0 HĐ (FLAT)</b> — Lãi vùng 2tr–3tr3, lệnh sau có điểm đi 50% khối lượng (khóa dương vốn sau SL).`
+        : `🔄 <b>Trạng thái TK:</b> Còn <b>0 HĐ (FLAT)</b> — Trống lệnh, tiếp tục đọc cung cầu tìm điểm vào mới (không giới hạn số lệnh).`);
     return `
 ${resultIcon}${suffix}
 ━━━━━━━━━━━━━━━━━━━━━━
@@ -471,7 +533,7 @@ ${resultIcon}${suffix}
 📊 <b>Gross:</b> <b>${trade.grossPoints >= 0 ? '+' : ''}${trade.grossPoints.toFixed(2)}đ</b> | Phí/thuế${trade.feeProvisional ? ' (tạm tính)' : ''}: <b>-${trade.feeMoney.toLocaleString('vi-VN')} đ</b>
 💰 <b>LÃI/LỖ RÒNG XÁC NHẬN:</b> <code>${trade.netPoints >= 0 ? '+' : ''}${trade.netPoints.toFixed(2)}đ</code> (<b>${trade.netMoney >= 0 ? '+' : ''}${trade.netMoney.toLocaleString('vi-VN')} đ</b>)
 📝 <b>Lý do:</b> ${trade.reason}
-🔄 <b>Trạng thái TK:</b> Còn <b>0 HĐ (FLAT)</b> — Trống lệnh, tiếp tục theo dõi ngầm tìm điểm vào mới.
+${nextActionLine}
 📈 <b>Lũy kế ngày:</b> ${summary.totalTrades} lượt đóng (${summary.winTrades}W/${summary.lossTrades}L) | Ròng: <b>${summary.dailyRealizedNetVnd >= 0 ? '+' : ''}${summary.dailyRealizedNetVnd.toLocaleString('vi-VN')} đ</b>
 `.trim();
   }
@@ -596,7 +658,33 @@ ${resultIcon}${suffix}
     const tp3Val = Number.isFinite(rawTp3) && Number.isFinite(tp2Val)
       ? ((isLongSide ? rawTp3 > tp2Val : rawTp3 < tp2Val) ? rawTp3 : null)
       : rawTp3;
-    const qtyToOpen = orderPlan.quantity ?? this.defaultContracts;
+    const requestedQty = orderPlan.quantity ?? this.defaultContracts;
+    const worstEntryEst = Number.isFinite(orderPlan.worstExecutableEntry)
+      ? orderPlan.worstExecutableEntry
+      : Number(orderPlan.decisionQuote?.ask && isLongSide
+        ? orderPlan.decisionQuote.ask
+        : (orderPlan.decisionQuote?.bid && !isLongSide ? orderPlan.decisionQuote.bid : entryNum));
+    const profitPolicy = this.evaluateDailyProfitPolicy({
+      baseQty: requestedQty,
+      entryPrice: entryNum,
+      worstExecutableEntry: worstEntryEst,
+      hardStop,
+      execContext,
+    });
+    if (!profitPolicy.allowed) {
+      this.entryRejectCountToday += 1;
+      this.lastEntryRejectReason = profitPolicy.reasonCode;
+      this.oms.journal.logEvent('ENTRY_REJECTED', {
+        reasonCode: profitPolicy.reasonCode,
+        dailyRealizedNetVnd: profitPolicy.dailyRealizedNetVnd,
+        side: orderPlan.side || null,
+      }, this.clock.now());
+      return null;
+    }
+    const qtyToOpen = profitPolicy.adjustedQty ?? requestedQty;
+    const profitTierNote = profitPolicy.tier === 'PROFIT_HALF_SIZE_PROTECT'
+      ? ` [Lãi +${(profitPolicy.dailyRealizedNetVnd / 1e6).toFixed(2)}tr -> Đi 50% (${qtyToOpen} HĐ), SL xong vẫn dương +${(profitPolicy.projectedNetAfterSlVnd / 1e6).toFixed(2)}tr]`
+      : '';
     const defaultTpTargetStr = Number.isFinite(tp1Val) && Number.isFinite(tp2Val)
       ? `TP1 ${tp1Val.toFixed(1)} (+${tp1Pts}đ, ${tp1PctLabel}%) | TP2 ${tp2Val.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(tp3Val) ? tp3Val.toFixed(1) : 'Đảo chiều'} (20%)`
       : null;
@@ -605,6 +693,25 @@ ${resultIcon}${suffix}
       isTradable: true,
       flags: { cached: false, fallback: false },
     };
+
+    // Quyền phản công Post-Sweep Reclaim (đúng 1 lần duy nhất trong 5 phút sau khi bị quét SL giả rồi xác nhận Fake Breakout Reclaim 100%)
+    const nowTs = this.clock.now();
+    let effectiveEnforceCooldown = Boolean(execContext.enforceReentryCooldown);
+    if (
+      effectiveEnforceCooldown &&
+      orderPlan.allowPostStopReclaimOverride === true &&
+      this._lastStopOutMeta &&
+      this._lastStopOutMeta.reclaimUsed === false &&
+      (nowTs - this._lastStopOutMeta.closeTs) <= 5 * 60 * 1000
+    ) {
+      this._lastStopOutMeta.reclaimUsed = true;
+      effectiveEnforceCooldown = false;
+      this.oms.journal.logEvent('POST_SWEEP_RECLAIM_COOLDOWN_OVERRIDE', {
+        priorSide: this._lastStopOutMeta.side,
+        newSide: orderPlan.side,
+        elapsedMs: nowTs - this._lastStopOutMeta.closeTs,
+      }, nowTs);
+    }
 
     const res = await this.oms.coordinator.submitEntry({
       contractId: resolvedSymbol,
@@ -625,7 +732,7 @@ ${resultIcon}${suffix}
       tpTarget: orderPlan.tpTarget || defaultTpTargetStr,
       decisionQuote: orderPlan.decisionQuote || null,
       setupId: orderPlan.setupId || null,
-      reason: orderPlan.reason || 'V11 OMS Entry',
+      reason: `${orderPlan.reason || 'V11 OMS Entry'}${profitTierNote}`,
       isReverse: Boolean(orderPlan.isReverse),
     }, {
       executionMode: execContext.executionMode || this.executionMode,
@@ -634,7 +741,7 @@ ${resultIcon}${suffix}
       dataQuality,
       requireDataQuality: execContext.requireDataQuality ?? true,
       isSessionTradable: execContext.isSessionTradable ?? true,
-      enforceReentryCooldown: Boolean(execContext.enforceReentryCooldown),
+      enforceReentryCooldown: effectiveEnforceCooldown,
     });
 
     // 1. Rejected by RiskGate or Broker -> FLAT, NO paper fallback (O02, S10)
@@ -1065,6 +1172,18 @@ ${resultIcon}${suffix}
     // Full close confirmed -> Đưa trạng thái về FLAT trống lệnh để tiếp tục theo dõi vào lệnh mới!
     this.profitGuard = null;
     this.exitArbiter.resetEpochTracking();
+    const closeCodeUpper = String(closeMeta?.reasonCode || '').toUpperCase();
+    if (trade && trade.netMoney < 0 && (closeCodeUpper.includes('STOP') || /SL|STOP/i.test(String(trade.reason || '')))) {
+      this._lastStopOutMeta = {
+        side: trade.side,
+        contractId: trade.contractId,
+        closeTs: trade.closeTs || this.clock.now(),
+        exitPrice: trade.exit,
+        reclaimUsed: false,
+      };
+    } else {
+      this._lastStopOutMeta = null;
+    }
     if (this.learningBridge && typeof this.learningBridge.onConfirmedTradeClosedAsync === 'function') {
       this.learningBridge.onConfirmedTradeClosedAsync(trade, {
         namespace: this.executionMode === 'SHADOW' ? 'SHADOW' : 'DEMO',

@@ -27,6 +27,7 @@ const intradaySignalEngine = require('./intradaySignalEngine');
 const tapeAccelerationEngine = require('./tapeAccelerationEngine');
 const dominanceClassifier = require('./dominanceClassifier');
 const predictiveEntry = require('./predictiveEntry');
+const breakoutAuthenticityEngine = require('./breakoutAuthenticityEngine');
 const AutonomousDayManager = require('../entrade/autonomousDayManager');
 const entradeConfig = require('../entrade/entradeConfig');
 const { partitionBarsByFinality } = require('./data/dataQualityGate');
@@ -328,9 +329,11 @@ function _syncStateFromOms() {
 const POLL_INTERVAL_MS = 60 * 1000;       // 60 giây (Nến 1p)
 const FAST_TICK_INTERVAL_MS = 5 * 1000;   // 5 giây khi trống lệnh (FLAT)
 const FAST_TICK_OPEN_POS_MS = 4 * 1000;   // 4 giây (nhịp 3-5s) khi đang cầm vị thế / pending
-const START_TIME = '09:00';               // Giám sát toàn phiên từ 09:00
-const STOP_ENTRY_TIME = '14:20';          // Không mở mới sau 14:20
-const END_TIME = '14:35';                 // Dừng poll nến 1p sau ATC
+const MONITOR_START_TIME = '08:45';       // Giám sát toàn phiên từ 08:45 (theo dõi giá hoạt động trong ATO)
+const START_TIME = '09:00';               // Bắt đầu đọc cung cầu & cho phép đi lệnh từ 09:00
+const SLOWDOWN_AFTER_TIME = '14:19';      // Đọc cung cầu đi lệnh đều đến hết 14:19; sau 14:19 mới chậm lại
+const STOP_ENTRY_TIME = '14:24';          // Sau 14:19 chậm lại chọn lọc tới 14:24; từ 14:25 dừng mở mới cho ATC
+const END_TIME = '14:45';                 // Giám sát toàn thời gian đến hết phiên 14:45
 
 // Base Volume thresholds (Fallback khi chưa có data thanh khoản realtime)
 const VOL_ENTRY_MIN = 2000;               // Vol tối thiểu cơ sở
@@ -394,7 +397,7 @@ function calcATR(candles, period = 14) {
 }
 
 // Volume thresholds (5-Minute — v5.2)
-const START_5M_TIME = '09:15';             // Bỏ qua nến 5p đầu ATO (09:00-09:10)
+const START_5M_TIME = '09:00';             // Đọc cung cầu nến 5p ngay từ 09:00 (sau giám sát ATO 08:45-09:00)
 const VOL_5M_BREAKOUT_MIN = 4800;          // Vol tối thiểu nến 5p bùng nổ (vùng 5k-8k HĐ)
 const VOL_5M_BREAKOUT_RATIO_MIN = 1.15;    // 115% MA20/MA50 Vol
 const VOL_5M_BREAKOUT_RATIO_MAX = 1.45;    // 145% MA20/MA50 Vol
@@ -492,7 +495,10 @@ const _state = {
   lastPredictiveAnalysis: null,  // Tín hiệu đón đầu thanh khoản (Spring, Upthrust, Quiet Accumulation...)
   consecutiveLosses: 0,          // Số lệnh lỗ liên tiếp
   circuitBreakerUntil: 0,        // Timestamp hết cúp cầu dao 30p
-  pendingEntryWatch: null,       // Chờ kiểm định 15s–60s–2p (hồi yếu / đỉnh 2 LH / đáy 2 HL / veto ≥90%)
+  pendingEntryWatch: null,       // Chờ kiểm định 15s–60s–2p (hoặc 10p khi gãy gắt dễ kéo giật)
+  atoObservation: null,          // Giám sát hoạt động giá ATO 08:45–09:00
+  lastBreakoutAuth: null,        // Kết quả thẩm định Fake Breakout vs Real Breakout & Ổ SL Đỉnh 1-2 / Đáy 1-2
+  sweepHunterWatch: null,        // Gài bẫy chờ lái quét qua Đỉnh 1-2 / Đáy 1-2 rồi chui ngược vào trong mới đánh (TTL 20p)
   // Runtime Watchdog & Funnel Diagnostics (chống lỗi ngầm tịt lệnh cả phiên)
   diagnostics: {
     lastPollAt: 0,
@@ -521,6 +527,46 @@ function _recordDiagBlock(code) {
   if (!code) return;
   const key = String(code).slice(0, 64);
   _state.diagnostics.blockCounts[key] = (_state.diagnostics.blockCounts[key] || 0) + 1;
+}
+
+function _recordAtoTickObservation({ price, referencePrice = null, lot = null, orderbook = null, timeStr = null } = {}) {
+  if (!Number.isFinite(price) || price <= 0) return;
+  const todayKey = new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' });
+  if (!_state.atoObservation || _state.atoObservation.date !== todayKey) {
+    _state.atoObservation = {
+      date: todayKey,
+      refPrice: Number.isFinite(referencePrice) && referencePrice > 0 ? referencePrice : null,
+      firstPrice: price,
+      highPrice: price,
+      lowPrice: price,
+      lastPrice: price,
+      gapPts: Number.isFinite(referencePrice) && referencePrice > 0 ? Number((price - referencePrice).toFixed(1)) : 0,
+      rangePts: 0,
+      ticksCount: 1,
+      bidVol: Number(orderbook?.bidVol || 0),
+      askVol: Number(orderbook?.askVol || 0),
+      lot: Number(lot || 0),
+      firstObservedTime: timeStr || getVnTimeHHMMSS(),
+      lastUpdatedTime: timeStr || getVnTimeHHMMSS(),
+    };
+    return;
+  }
+  const ato = _state.atoObservation;
+  if (Number.isFinite(referencePrice) && referencePrice > 0 && !ato.refPrice) {
+    ato.refPrice = referencePrice;
+  }
+  ato.highPrice = Math.max(ato.highPrice, price);
+  ato.lowPrice = Math.min(ato.lowPrice, price);
+  ato.lastPrice = price;
+  ato.rangePts = Number((ato.highPrice - ato.lowPrice).toFixed(1));
+  ato.gapPts = ato.refPrice ? Number((price - ato.refPrice).toFixed(1)) : Number((price - ato.firstPrice).toFixed(1));
+  ato.ticksCount += 1;
+  if (orderbook) {
+    ato.bidVol = Number(orderbook.bidVol || ato.bidVol || 0);
+    ato.askVol = Number(orderbook.askVol || ato.askVol || 0);
+  }
+  if (Number.isFinite(Number(lot)) && Number(lot) > 0) ato.lot = Number(lot);
+  ato.lastUpdatedTime = timeStr || getVnTimeHHMMSS();
 }
 
 function _isPillarAlignedForDirection(pillarAnalysis, direction) {
@@ -635,7 +681,19 @@ async function _executeConfirmedEntry({
     if (config.entradeDemoEnabled) {
       try {
         const dayMgr = getDayManager();
-        const adaptiveQty = _computeAdaptiveContractQty(plan.slDistance, dayMgr);
+        const profitTier = typeof dayMgr.getDailyProfitTierStatus === 'function' ? dayMgr.getDailyProfitTierStatus() : null;
+        if (profitTier && !profitTier.canOpenNewTrade) {
+          _recordDiagBlock('OMS_DAILY_PROFIT_TARGET_REACHED');
+          _state.position = 'NONE';
+          _state.marketState = 'STAND_ASIDE';
+          _state.standAsideReason = profitTier.label;
+          return false;
+        }
+        const orderTimeStr = candle?.time || getVnTimeHHMM();
+        let adaptiveQty = _computeAdaptiveContractQty(plan.slDistance, dayMgr);
+        if (orderTimeStr > SLOWDOWN_AFTER_TIME && adaptiveQty >= 2) {
+          adaptiveQty = Math.max(1, Math.floor(adaptiveQty * 0.5));
+        }
         const freshQuote = (_state.lastQuote && (Date.now() - _state.lastQuote.ts) <= 15000)
           ? { bid: _state.lastQuote.bid, ask: _state.lastQuote.ask }
           : null;
@@ -656,7 +714,8 @@ async function _executeConfirmedEntry({
           reason: finalReason,
           confidence: decision?.confidence ?? 0,
           timeframe,
-          orderTime: candle?.time || getVnTimeHHMM(),
+          orderTime: orderTimeStr,
+          allowPostStopReclaimOverride: Boolean(setupInfo?.allowPostStopReclaimOverride),
         }, { enforceReentryCooldown: true });
         entryOpened = Boolean(confirmedPos);
         if (confirmedPos) {
@@ -1149,14 +1208,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
     }
   }
 
-  // 5. Lớp 3: Flow Engine (Delta, CVD, Absorption)
+  // 5. Lớp 3: Flow Engine (Delta, CVD, Absorption & Cung cầu đa khung 1p-3p-5p-15p)
   let flowCombined = null;
   if (rawIntraday1m && rawIntraday1m.c && rawIntraday1m.c.length > 5) {
     try {
       const flowData = flowEngine.analyzeFlow(rawIntraday1m);
       const absorption = flowEngine.detectAbsorption(rawIntraday1m);
       const liquiditySweep = marketStructureData?.levels ? flowEngine.detectLiquiditySweep(rawIntraday1m, marketStructureData.levels) : null;
-      flowCombined = { ...flowData, absorption, liquiditySweep };
+      const supplyDemandMTF = flowEngine.analyzeMultiTFSupplyDemand(rawIntraday1m);
+      flowCombined = { ...flowData, absorption, liquiditySweep, supplyDemandMTF };
       _state.lastFlow = flowCombined;
     } catch (e) {
       console.error('   ⚠️ [Scalper] Lỗi analyzeFlow:', e.message);
@@ -1225,6 +1285,46 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
     _state.lastPredictiveAnalysis = predictiveAnalysis;
   } catch (e) {
     console.error('   ⚠️ [Scalper] Lỗi analyzePredictiveEntry:', e.message);
+  }
+
+  // 7d. Breakout Authenticity & Anti-Stop-Hunt Engine (Phân biệt Fake Breakout quét SL Đỉnh 1-2/Đáy 1-2 vs Real Breakout)
+  let breakoutAuth = null;
+  try {
+    breakoutAuth = breakoutAuthenticityEngine.evaluateBreakoutAuthenticity({
+      candle,
+      allCandles,
+      marketStructureData,
+      flowData: flowCombined,
+      ssiFlow: _state.lastSsiFlow || null,
+      orderbook: _state.lastQuote?.orderbook || null,
+      pillarAnalysis,
+      rawVN30Intraday1m: rawVN301m,
+      indicators,
+      dominanceResult,
+    });
+    _state.lastBreakoutAuth = breakoutAuth;
+
+    // Cập nhật / Gài bẫy SweepHunterWatch (TTL 20p) khi thấy ổ SL Đỉnh 1-2 / Đáy 1-2 dễ bị lái kéo rướn quét
+    if (_state.sweepHunterWatch && now > _state.sweepHunterWatch.expiresAtMs) {
+      _state.sweepHunterWatch = null;
+    }
+    if (breakoutAuth?.counterStrikeSignal) {
+      _state.sweepHunterWatch = null;
+    } else if (_state.position === 'NONE' && (breakoutAuth?.watchForSweepReclaim || breakoutAuth?.inducementAlert?.shouldWaitSweepFirst)) {
+      const targetSide = breakoutAuth.watchForSweepReclaim?.side || breakoutAuth.inducementAlert?.forDirection;
+      const targetZone = breakoutAuth.watchForSweepReclaim?.zonePrice ?? breakoutAuth.inducementAlert?.safeSlAnchor;
+      if (targetSide && Number.isFinite(targetZone)) {
+        _state.sweepHunterWatch = {
+          side: targetSide,
+          zonePrice: targetZone,
+          armedAtMs: now,
+          expiresAtMs: now + 20 * 60 * 1000,
+          reason: breakoutAuth.watchForSweepReclaim?.reason || breakoutAuth.inducementAlert?.reason || 'Canh quét SL xong mới đánh',
+        };
+      }
+    }
+  } catch (e) {
+    console.error('   ⚠️ [Scalper] Lỗi evaluateBreakoutAuthenticity:', e.message);
   }
 
   // 8. VSA Pattern Detection (theo ngưỡng Dynamic)
@@ -1599,9 +1699,19 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   }
 
   // ═════════════════════════════════════════════════════════════
-  // 14. KIỂM TRA MỞ VỊ THẾ MỚI (HYBRID 5-LAYER DECISION) — KHÔNG GIỚI HẠN LỆNH
+  // 14. KIỂM TRA MỞ VỊ THẾ MỚI (HYBRID 5-LAYER DECISION) — KHÔNG GIỚI HẠN LỆNH (CHỈ NGHỈ KHI LÃI > 3TR3)
   // ═════════════════════════════════════════════════════════════
   if (_state.position === 'NONE' && candle.time >= START_TIME && candle.time <= STOP_ENTRY_TIME) {
+    if (config.entradeDemoEnabled) {
+      const profitTier = getDayManager()?.getDailyProfitTierStatus?.();
+      if (profitTier && !profitTier.canOpenNewTrade) {
+        _state.pendingEntryWatch = null;
+        _state.marketState = 'STAND_ASIDE';
+        _state.standAsideReason = profitTier.label;
+        _recordDiagBlock('DAILY_PROFIT_TARGET_REACHED');
+        return;
+      }
+    }
 
     // 14.0. Nếu đang theo dõi kiểm định 15s–60s–2p từ nến trước: cập nhật bằng nến 1M vừa đóng trước!
     // • ENTER -> mở lệnh ngay theo giá đóng cửa + SL anchor cập nhật
@@ -1702,11 +1812,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       return;
     }
 
-    // Hướng đề xuất: ƯU TIÊN 1 là Tín hiệu ĐÓN ĐẦU (Predictive Entry), ƯU TIÊN 2 là Momentum nến
+    // Hướng đề xuất: ƯU TIÊN 0 là Săn Hậu Quét SL (Fake Breakout Reclaim), ƯU TIÊN 1 là Đón đầu (Predictive), ƯU TIÊN 2 là Momentum nến
     let proposedDirection = null;
     let isPredictiveTrigger = false;
 
-    if (predictiveAnalysis?.signal) {
+    if (breakoutAuth?.counterStrikeSignal) {
+      proposedDirection = breakoutAuth.counterStrikeSignal.direction;
+      isPredictiveTrigger = true;
+      console.log(`   🎯 [Scalper 1M] SĂN HẬU QUÉT SL (SFP): ${breakoutAuth.counterStrikeSignal.type} -> ${proposedDirection} (Conf: ${breakoutAuth.counterStrikeSignal.confidence}%)`);
+    } else if (predictiveAnalysis?.signal) {
       proposedDirection = predictiveAnalysis.signal.direction;
       isPredictiveTrigger = true;
       console.log(`   🎯 [Scalper 1M] TÍN HIỆU ĐÓN ĐẦU: ${predictiveAnalysis.signal.type} -> ${proposedDirection} (Conf: ${predictiveAnalysis.signal.confidence}%)`);
@@ -1723,7 +1837,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       }
     }
 
-    // Nhận diện Setup Playbook (V11.2.1: truyền đủ allCandles + indicators + pillarAnalysis để bắt sớm gốc sóng & chặn đuổi lưng chừng)
+    // Nhận diện Setup Playbook (V15.2: tích hợp breakoutAuth để săn hậu quét SL & neo SL ngoài cụm Đỉnh 1-2 / Đáy 1-2)
     const setupInfo = tradeDecision.detectPlaybookSetup({
       candle,
       allCandles,
@@ -1732,12 +1846,13 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       flowData: flowCombined,
       vsaPatterns,
       predictiveSignal: predictiveAnalysis?.signal || null,
+      breakoutAuth,
       indicators,
       pillarAnalysis,
     });
-    const isEarlyDominance = setupInfo?.type === 'EARLY_DOMINANCE';
+    const isEarlyDominance = setupInfo?.type === 'EARLY_DOMINANCE' || Boolean(setupInfo?.skipRetestStaging);
 
-    // Chấm điểm tin cậy 5 lớp toàn diện
+    // Chấm điểm tin cậy 5 lớp toàn diện + Thẩm định Fake vs Real Breakout
     const decision = tradeDecision.calculateConfidence({
       candle,
       allCandles,
@@ -1753,6 +1868,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       setupInfo,
       dominanceResult,
       predictiveSignal: predictiveAnalysis?.signal || null,
+      breakoutAuth,
     });
 
     // Kiểm tra các bộ lọc an toàn bổ sung
@@ -1827,6 +1943,9 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         setupInfo,
         isFirstTradeOfDay: isFirst,
       });
+      const safeTwinAnchor = breakoutAuth?.inducementAlert?.forDirection === proposedDirection
+        ? breakoutAuth.inducementAlert.safeSlAnchor
+        : null;
       const extraCtx1m = {
         marketStructureData,
         dominanceResult,
@@ -1851,13 +1970,25 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
           currentLot: _state.lastQuote?.lot ?? null,
           extraContext: extraCtx1m,
         });
+        if (safeTwinAnchor !== null) {
+          _state.pendingEntryWatch.anchorExtreme = proposedDirection === 'SHORT'
+            ? Math.max(_state.pendingEntryWatch.anchorExtreme, safeTwinAnchor)
+            : Math.min(_state.pendingEntryWatch.anchorExtreme, safeTwinAnchor);
+        }
         _state.diagnostics.retestWatchesArmedToday += 1;
         _state.position = 'NONE';
         _state.marketState = 'STAND_ASIDE';
-        _state.standAsideReason = `⏳ [1M ${proposedDirection}${isFirst ? ' — Lệnh #1' : ''}] Chờ 15s–2p kiểm định lực hồi/cầu sau điểm gãy @ ${candle.close.toFixed(1)} (biên ${stageCheck1m.impulse.breakExtreme}–${stageCheck1m.impulse.anchorExtreme})`;
-        console.log(`   ⏳ [RetestWatch 1M] Armed ${proposedDirection} @ ${candle.close} | anchor=${stageCheck1m.impulse.anchorExtreme} | break=${stageCheck1m.impulse.breakExtreme} | firstTrade=${isFirst}`);
+        _state.standAsideReason = `⏳ [1M ${proposedDirection}${isFirst ? ' — Lệnh #1' : ''}] Chờ 15s–2p kiểm định lực hồi/cầu sau điểm gãy @ ${candle.close.toFixed(1)} (biên ${stageCheck1m.impulse.breakExtreme}–${_state.pendingEntryWatch.anchorExtreme})`;
+        console.log(`   ⏳ [RetestWatch 1M] Armed ${proposedDirection} @ ${candle.close} | anchor=${_state.pendingEntryWatch.anchorExtreme} | break=${stageCheck1m.impulse.breakExtreme} | firstTrade=${isFirst}`);
         return;
       }
+
+      const resolvedSlAnchor = (() => {
+        const baseAnc = stageCheck1m.anchorExtreme ?? setupInfo?.slAnchor ?? null;
+        if (safeTwinAnchor === null) return baseAnc;
+        if (baseAnc === null) return safeTwinAnchor;
+        return proposedDirection === 'SHORT' ? Math.max(baseAnc, safeTwinAnchor) : Math.min(baseAnc, safeTwinAnchor);
+      })();
 
       await _executeConfirmedEntry({
         direction: proposedDirection,
@@ -1868,8 +1999,10 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         setupInfo,
         decision,
         extraContext: extraCtx1m,
-        slAnchorOverride: stageCheck1m.anchorExtreme ?? null,
-        retestTag: stageCheck1m.reason === 'ALREADY_RETESTED_MULTI_BAR' ? 'Đã retest đa nến' : 'Sweep/Reclaim xác nhận',
+        slAnchorOverride: resolvedSlAnchor,
+        retestTag: stageCheck1m.reason === 'STOP_HUNT_SWEEP_ALREADY_RECLAIMED'
+          ? 'Săn hậu quét SL'
+          : (stageCheck1m.reason === 'ALREADY_RETESTED_MULTI_BAR' ? 'Đã retest đa nến' : 'Sweep/Reclaim xác nhận'),
         now,
       });
     } else {
@@ -2218,7 +2351,7 @@ async function fastTickCycle() {
   if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
 
   const currentTime = getVnTimeHHMM();
-  if (currentTime < '09:00' || currentTime > '14:35') return;
+  if (currentTime < MONITOR_START_TIME || currentTime > END_TIME) return;
 
   _fastTickInFlight = true;
   try {
@@ -2262,6 +2395,15 @@ async function fastTickCycle() {
     };
 
     _state.priceTicks.push({ time: now, price: currentPrice });
+    if (currentTime >= MONITOR_START_TIME && currentTime < START_TIME) {
+      _recordAtoTickObservation({
+        price: currentPrice,
+        referencePrice: futuresPrice.referencePrice || null,
+        lot: futuresPrice.lot || null,
+        orderbook: futuresPrice.orderbook || null,
+        timeStr: getVnTimeHHMMSS(),
+      });
+    }
 
     // V13 Phase 1 (default OFF via V13_RECORD_ONLY): ghi hộp đen microstructure chạy ngầm, tuyệt đối không ảnh hưởng Champion
     _recordV13LiveSnapshotNonBlocking(futuresPrice, now);
@@ -2995,13 +3137,35 @@ async function pollCycle() {
   if (!isTradingDay() || !dataFetcher.isMarketHours()) return;
 
   const currentTime = getVnTimeHHMM();
-  if (currentTime < START_TIME || currentTime > END_TIME) return;
+  if (currentTime < MONITOR_START_TIME || currentTime > END_TIME) return;
 
   _pollInFlight = true;
   try {
     _state.diagnostics.lastPollAt = Date.now();
     await _ensureMorningReconciledForToday();
     _syncStateFromOms();
+
+    // Khung 08:45–08:59 (ATO): giám sát hoạt động giá ATO, lực kê sổ lệnh & nhóm 7 trụ để chuẩn bị đọc cung cầu đúng 09:00!
+    if (currentTime < START_TIME) {
+      const [atoSnap, atoPillars, atoOi] = await Promise.all([
+        dataFetcher.fetchRealtimeFuturesPrice().catch(() => null),
+        pillarMonitor.analyzePillars(_state.position !== 'NONE' ? _state.position : null).catch(() => null),
+        dataFetcher.fetchDerivativesOIData().catch(() => null),
+      ]);
+      if (atoPillars) _state.lastPillarAnalysis = atoPillars;
+      if (atoSnap && Number.isFinite(atoSnap.price) && atoSnap.price > 0) {
+        _recordAtoTickObservation({
+          price: atoSnap.price,
+          referencePrice: atoSnap.referencePrice || null,
+          lot: atoSnap.lot || null,
+          orderbook: atoSnap.orderbook || null,
+          timeStr: getVnTimeHHMMSS(),
+        });
+        _state.standAsideReason = `👀 [ATO ${currentTime}] Giám sát giá ATO ${atoSnap.price.toFixed(1)} (GAP ${_state.atoObservation?.gapPts >= 0 ? '+' : ''}${_state.atoObservation?.gapPts ?? 0}đ | Biên ${_state.atoObservation?.lowPrice?.toFixed(1)}–${_state.atoObservation?.highPrice?.toFixed(1)}) — 09:00 bắt đầu đọc cung cầu`;
+      }
+      if (atoOi) _state.lastMarketContext = marketContext.buildMarketContext(atoSnap?.price || null, null, atoOi, currentTime);
+      return;
+    }
 
     const v14Active = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') ||
       entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY') ||
@@ -3014,7 +3178,7 @@ async function pollCycle() {
       dataFetcher.fetchVN30Intraday1m().catch(() => null),
       pillarMonitor.analyzePillars(_state.position !== 'NONE' ? _state.position : null).catch(() => null),
       intradaySignalEngine.calculateMarketLiquiditySpeed().catch(() => null),
-      v14Active ? orderFlowTracker.fetchSSIMatchedFlow('VN30F1M').catch(() => null) : Promise.resolve(null),
+      orderFlowTracker.fetchSSIMatchedFlow('VN30F1M').catch(() => null),
     ]);
     if (ssiFlow) {
       _state.lastSsiFlow = ssiFlow;
@@ -3280,6 +3444,9 @@ function reset() {
   _state.lastSsiFlow = null;
   _state.lastQuote = null;
   _state.pendingEntryWatch = null;
+  _state.atoObservation = null;
+  _state.lastBreakoutAuth = null;
+  _state.sweepHunterWatch = null;
   _watchExecLock = false;
   _v14ShadowRunner = null;
   _v14ContextAdapter = null;
@@ -3345,6 +3512,9 @@ function getDiagnostics() {
     retestTrapVetoesToday: _state.diagnostics.retestTrapVetoesToday,
     retestTimeoutsToday: _state.diagnostics.retestTimeoutsToday,
     lastRetestScenario: _state.diagnostics.lastRetestScenario,
+    atoObservation: _state.atoObservation || null,
+    lastBreakoutVerdict: _state.lastBreakoutAuth?.verdict || null,
+    sweepHunterWatch: _state.sweepHunterWatch || null,
     pendingRetestWatch: watch ? {
       direction: watch.direction,
       timeframe: watch.timeframe,

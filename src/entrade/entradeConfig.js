@@ -164,25 +164,42 @@ const riskRules = {
   taxFeePerContract: 0.6,       // Thuế phí 2 chiều ước tính ~0.6đ/HĐ
   expectedAdverseSlippagePts: 0.3,
 
-  // V14.1 / V15 (FR-04): Daily Circuit Breaker mặc định ON để bảo toàn NAV
+  // Quản trị vốn & mục tiêu lãi ngày (Machine Mode — Không giới hạn số lệnh, không nghỉ non khi gỡ hòa/dương nhẹ):
+  // - Lãi ròng > 3.300.000đ: Nghỉ mở lệnh mới trong ngày để khóa thành quả.
+  // - Lãi ròng từ 2.000.000đ -> 3.300.000đ: Đi tối đa 50% NAV/khối lượng chuẩn SAO CHO nếu dính SL vẫn dương vốn (> 0).
+  // - Còn lại (< 2.000.000đ, bao gồm đang âm hoặc vừa gỡ lỗ về hòa/dương nhẹ): Đi lệnh bình thường, có điểm là đánh, không giới hạn số lệnh.
   defaultContracts: parseOptionalInt(process.env.V11_DEFAULT_CONTRACTS) || 5,
   maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 5,
   maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.02,
   maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 5000000,
+  dailyProfitStopVnd: (() => {
+    const raw = cleanEnvString(process.env.V11_DAILY_PROFIT_STOP_VND).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_DAILY_PROFIT_STOP_VND) ?? 3300000;
+  })(),
+  dailyProfitHalfSizeMinVnd: (() => {
+    const raw = cleanEnvString(process.env.V11_DAILY_PROFIT_HALF_MIN_VND).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_DAILY_PROFIT_HALF_MIN_VND) ?? 2000000;
+  })(),
+  dailyProfitHalfSizeRatio: cleanEnvString(process.env.V11_DAILY_PROFIT_HALF_RATIO)
+    ? Number(process.env.V11_DAILY_PROFIT_HALF_RATIO)
+    : 0.5,
+  dailyProfitPostSlMinPositiveVnd: parseOptionalInt(process.env.V11_POST_SL_MIN_POSITIVE_VND) ?? 50000,
   maxDailyLossPct: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_PCT).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return raw ? Number(raw) : 0.02;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return Number(raw);
   })(),
   maxDailyLossVnd: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_VND).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND) ?? 5000000;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND);
   })(),
   maxConsecutiveLosses: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_CONSECUTIVE_LOSSES).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES) ?? 2;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES);
   })(),
   minReentryCooldownMs: parseOptionalInt(process.env.V11_MIN_REENTRY_COOLDOWN_MS) ?? (3 * 60 * 1000),
   maxOrdersPerMinute: parseOptionalInt(process.env.V11_MAX_ORDERS_PER_MINUTE) || 6,

@@ -216,18 +216,21 @@ test('TC-04: Fix BUG-03 (OMS activePosition Adapter maps qty/hardStop/tp1 & trig
   assert.equal(stepRes.action, 'REDUCE');
 });
 
-test('TC-05: Fix BUG-04 (Daily Circuit Breaker ON by default: 2 consecutive losses or 2% NAV daily loss -> REJECT)', () => {
-  assert.equal(entradeConfig.riskRules.maxConsecutiveLosses, 2);
-  assert.equal(entradeConfig.riskRules.maxDailyLossPct, 0.02);
-  assert.equal(entradeConfig.riskRules.maxDailyLossVnd, 5_000_000);
+test('TC-05: Machine Mode Unlimited Recovery by default + Profit Tiers (2M-3.3M 50% positive-after-SL, >3.3M rest) + explicit RiskGate overrides', () => {
+  // Default config: unlimited trades & recovery (< 2M), 50% positive-after-SL at 2M..3.3M, stop > 3.3M
+  assert.equal(entradeConfig.riskRules.maxConsecutiveLosses, null);
+  assert.equal(entradeConfig.riskRules.maxDailyLossPct, null);
+  assert.equal(entradeConfig.riskRules.maxDailyLossVnd, null);
+  assert.equal(entradeConfig.riskRules.dailyProfitHalfSizeMinVnd, 2_000_000);
+  assert.equal(entradeConfig.riskRules.dailyProfitStopVnd, 3_300_000);
 
-  const gate = new RiskGate();
+  const defaultGate = new RiskGate();
   const baseIntent = {
     contractId: '41I1GC000',
     side: 'SHORT',
-    quantity: 2,
+    quantity: 5,
     entryPrice: 1760,
-    hardStop: 1765,
+    hardStop: 1764, // 4.0pt + 0.3 slip + 0.6 fee = 4.9pt = 490,000 VND/contract
   };
   const baseCtx = {
     executionMode: 'DEMO',
@@ -239,8 +242,27 @@ test('TC-05: Fix BUG-04 (Daily Circuit Breaker ON by default: 2 consecutive loss
     isSessionTradable: true,
   };
 
-  // 1. 2 consecutive losses -> REJECT with LOSS_STREAK_LIMIT_HIT
-  const streakReject = gate.evaluateEntry(baseIntent, {
+  // 1. Default gate allows trading normally after consecutive losses OR slight recovery (+400k < 2M)
+  assert.equal(defaultGate.evaluateEntry(baseIntent, { ...baseCtx, consecutiveLosses: 3, dailyRealizedNetVnd: -2_500_000 }).approved, true);
+  assert.equal(defaultGate.evaluateEntry(baseIntent, { ...baseCtx, consecutiveLosses: 0, dailyRealizedNetVnd: 400_000 }).approved, true);
+
+  // 2. Profit 2M..3.3M (+2,400,000): rejects full 5 HĐ, approves 50% (2 HĐ) where post-SL net stays positive (+1,420,000 > 0)
+  const fullInHalfTier = defaultGate.evaluateEntry(baseIntent, { ...baseCtx, dailyRealizedNetVnd: 2_400_000 });
+  assert.equal(fullInHalfTier.approved, false);
+  assert.equal(fullInHalfTier.reasonCode, 'PROFIT_TIER_50PCT_CAP_EXCEEDED');
+  const halfInHalfTier = defaultGate.evaluateEntry({ ...baseIntent, quantity: 2 }, { ...baseCtx, dailyRealizedNetVnd: 2_400_000 });
+  assert.equal(halfInHalfTier.approved, true);
+
+  // 3. Profit > 3.3M (+3,350,000): stops opening new entries for the day
+  const stopAbove3m3 = defaultGate.evaluateEntry({ ...baseIntent, quantity: 1 }, { ...baseCtx, dailyRealizedNetVnd: 3_350_000 });
+  assert.equal(stopAbove3m3.approved, false);
+  assert.equal(stopAbove3m3.reasonCode, 'DAILY_PROFIT_TARGET_REACHED');
+
+  // 4. Explicit RiskGate rules still enforce custom maxConsecutiveLosses & maxDailyLossVnd when configured
+  const customGate = new RiskGate({
+    rules: { maxConsecutiveLosses: 2, maxDailyLossPct: 0.02, maxDailyLossVnd: 5_000_000 },
+  });
+  const streakReject = customGate.evaluateEntry({ ...baseIntent, quantity: 2 }, {
     ...baseCtx,
     consecutiveLosses: 2,
     dailyRealizedNetVnd: -1_000_000,
@@ -248,8 +270,7 @@ test('TC-05: Fix BUG-04 (Daily Circuit Breaker ON by default: 2 consecutive loss
   assert.equal(streakReject.approved, false);
   assert.equal(streakReject.reasonCode, 'LOSS_STREAK_LIMIT_HIT');
 
-  // 2. Daily loss hit 2% NAV (-5,000,000 on 250M) -> REJECT with DAILY_LOSS_BUDGET_EXHAUSTED
-  const lossReject = gate.evaluateEntry(baseIntent, {
+  const lossReject = customGate.evaluateEntry({ ...baseIntent, quantity: 2 }, {
     ...baseCtx,
     consecutiveLosses: 1,
     dailyRealizedNetVnd: -5_000_000,

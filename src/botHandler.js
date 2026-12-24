@@ -121,6 +121,8 @@ function startBotHandler() {
     bot.onText(/^\/v14status\b/i, handleV14StatusCommand);
     bot.onText(/^\/v14report\b/i, handleV14ReportCommand);
     bot.onText(/^\/(morningplan|planf1|analystv2)\b/i, handleMorningPlanV2Command);
+    bot.onText(/^\/(tudanhgia|kiemdiem|hocps)\b/i, handleSelfEvalCommand);
+    bot.onText(/^\/backtestf1(?:\s+(\d+|contract|hd))?/i, handleBacktestF1Command);
 
     bot.on('polling_error', (error) => {
       if (error.code !== 'ETELEGRAM') {
@@ -133,6 +135,46 @@ function startBotHandler() {
   } catch (error) {
     console.error('❌ Không thể khởi động Bot Handler:', error.message);
     return null;
+  }
+}
+
+async function handleSelfEvalCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    await bot.sendMessage(chatId, '🧠 Đang tự kiểm điểm phiên + học Backtest biểu đồ từ đầu kỳ hợp đồng F1M...');
+    const scalper = require('./derivatives/volumeScalper');
+    const evaluator = require('./derivatives/learning/dailySelfEvaluator');
+    const learnRes = await evaluator.runNightlyChartLearning({
+      fromContractStart: true,
+      days: 15,
+      dayManager: scalper.getDayManager(),
+      scalperDiagnostics: scalper.getDiagnostics(),
+      persist: true,
+      syncSheet: false,
+    });
+    await sendSafeTelegramMessage(chatId, evaluator.formatSelfAuditTelegramMessage({ ...learnRes.liveAudit, chartSource: learnRes.memoryRecord?.chartSource }));
+    await sendSafeTelegramMessage(chatId, evaluator.formatNightlyLearningTelegramMessage(learnRes));
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi tự đánh giá VN30F: ${e.message}`);
+  }
+}
+
+async function handleBacktestF1Command(msg, match) {
+  const chatId = msg.chat.id;
+  try {
+    const arg = String(match?.[1] || 'hd').toLowerCase();
+    const evaluator = require('./derivatives/learning/dailySelfEvaluator');
+    await bot.sendMessage(chatId, `📊 Đang tải chart quá khứ & replay chiến lược (${arg === 'hd' || arg === 'contract' ? 'từ đầu kỳ HĐ' : `${arg} phiên`})...`);
+    let bt;
+    if (/^\d+$/.test(arg)) {
+      bt = await evaluator.runHistoricalSelfBacktest({ days: Number(arg) });
+    } else {
+      const learnRes = await evaluator.runNightlyChartLearning({ fromContractStart: true, days: 15, persist: false, syncSheet: false });
+      bt = learnRes.backtest;
+    }
+    await sendSafeTelegramMessage(chatId, evaluator.formatBacktestTelegramMessage(bt));
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi Backtest F1: ${e.message}`);
   }
 }
 
@@ -163,6 +205,8 @@ async function handleHelpCommand(msg) {
     `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
     `<code>/demo</code> (hoặc <code>/demo sync</code>) - Kiểm tra &amp; đối soát nhanh Entrade Demo OMS\n` +
     `<code>/v14status</code> | <code>/v14report</code> - Bảng điều hành V14/V15 (Regime, FSM, watchedSetup, Good Skip, Noise SL)\n` +
+    `<code>/tudanhgia</code> (hoặc <code>/hocps</code>) - AI tự kiểm điểm phiên + bài học Backtest biểu đồ từ đầu HĐ (tự chạy 22:15 mỗi tối)\n` +
+    `<code>/backtestf1</code> [số_phiên|hd] - Tự backtest chart quá khứ (chống quét SL / Fake Breakout)\n` +
     `<code>/morningplan</code> (hoặc <code>/planf1</code>) - Chạy ngay Trading Analyst V2.0 (15 phần + Tin Mỹ/Thế giới + GAP ATO/ATC)\n` +
     `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) &amp; đang kê (VPS) + Δ\n` +
     `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
@@ -1066,12 +1110,15 @@ async function handleEntradeDemoCommand(msg, match) {
     }
 
     const pos = dm?.activePosition || null;
+    const profitTierStatus = typeof dm?.getDailyProfitTierStatus === 'function' ? dm.getDailyProfitTierStatus() : null;
     const rev = process.env.RENDER_GIT_COMMIT ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7) : 'local';
     const lines = [
       `🤖 <b>TRẠNG THÁI ENTRADE DEMO OMS</b>`,
       `• <b>Chế độ:</b> ${dm?.executionMode || config.executionMode} | DemoEnabled: ${config.entradeDemoEnabled ? 'ON' : 'OFF'} | Mặc định: <b>${dm?.defaultContracts || 5} HĐ</b>`,
+      `• <b>Khung giám sát:</b> <b>08:45–14:45</b> (ATO 08:45 | Cung cầu từ 09:00 | Đều tới 14:19, chậm lại sau 14:19)`,
       `• <b>OMS State:</b> <code>${dm?.omsState || 'N/A'}</code>${dm?.isHalted ? ` 🛑 HALT (${dm.haltReason || 'UNKNOWN'})` : ' ✅ Sẵn sàng'}`,
-      `• <b>Đối soát 08:59 gần nhất:</b> ${dm?.lastMorningDate || 'Chưa chạy hôm nay'}`,
+      ...(profitTierStatus ? [`• <b>Quản trị lãi ngày:</b> ${profitTierStatus.label}`] : []),
+      `• <b>Đối soát đầu ngày gần nhất:</b> ${dm?.lastMorningDate || 'Chưa chạy hôm nay'}`,
       `• <b>Sàn Entrade (Live):</b> ${liveDealsText}`,
       `• <b>Số dư khả dụng:</b> ${liveBalanceText}`,
     ];

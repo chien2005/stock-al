@@ -81,7 +81,8 @@ function isMarketHours(nowInput = new Date()) {
   const day = vnTime.getDay();
   if (day < 1 || day > 5) return false;
   const t = vnTime.getHours() * 100 + vnTime.getMinutes();
-  return (t >= 900 && t <= 1130) || (t >= 1300 && t <= 1445);
+  // Theo dõi toàn phiên từ 08:45 (giám sát ATO 08:45-09:00) đến hết phiên 14:45
+  return (t >= 845 && t <= 1130) || (t >= 1300 && t <= 1445);
 }
 
 function getVnHour() {

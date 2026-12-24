@@ -332,7 +332,8 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
       const flowData = flowEngine.analyzeFlow(rawIntraday);
       const absorption = flowEngine.detectAbsorption(rawIntraday);
       const liquiditySweep = marketStructureData?.levels ? flowEngine.detectLiquiditySweep(rawIntraday, marketStructureData.levels) : null;
-      flowCombined = { ...flowData, absorption, liquiditySweep };
+      const supplyDemandMTF = flowEngine.analyzeMultiTFSupplyDemand(rawIntraday);
+      flowCombined = { ...flowData, absorption, liquiditySweep, supplyDemandMTF };
     }
 
     const vn30Close = barsVn30.length > 0 ? barsVn30[barsVn30.length - 1].close : null;
@@ -461,8 +462,8 @@ function simulateSession(date, day1m, all1mUpToPrevDay, all5m, all15m, allVn30_1
       }
     }
 
-    // ─── CHECK ENTRY WHEN FLAT ───
-    if (!pos && candle.time >= '09:15' && candle.time <= '14:15') {
+    // ─── CHECK ENTRY WHEN FLAT (Đọc cung cầu từ 09:00 đến 14:24; sau 14:19 tự động chậm lại theo marketContext) ───
+    if (!pos && candle.time >= '09:00' && candle.time <= '14:24') {
       if (allowCircuitBreaker && haltUntilTs && candle.timestamp < haltUntilTs) continue;
       if (candle.time >= '11:25' && candle.time < '13:00') continue;
 

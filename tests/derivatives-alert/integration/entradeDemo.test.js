@@ -416,17 +416,18 @@ test('5 HĐ 3-Tier TP1 (+3đ 60% -> BE) / TP2 (+6.5đ 20% -> BE+4đ) / TP3 (20% 
   assert.match(sentMessages[3], /CHỐT LỜI TP3 — ĐÓNG HẾT/);
   assert.match(sentMessages[3], /0 HĐ \(FLAT\)/);
 
-  // 7. Immediately able to open a new 5 HĐ position after cooldown
+  // 7. Realized net profit is now +2,350,000 VND (inside 2M–3.3M profit protection tier!) ->
+  //    Next trade automatically scales to 50% (2 HĐ out of 5 HĐ) so even a full SL keeps the day net POSITIVE!
   nowTs += 4 * 60 * 1000;
   const nextPos = await manager.openPosition({
     side: 'LONG',
     entryPrice: 1764.0,
     slPrice: 1760.0,
     decisionQuote: { ask: 1764.0 },
-    reason: 'New 5 HĐ LONG after FLAT',
+    reason: 'New LONG after +2.35M profit',
   }, { enforceReentryCooldown: true });
   assert.ok(nextPos);
-  assert.equal(nextPos.confirmedQty, 5);
+  assert.equal(nextPos.confirmedQty, 2, 'At +2.35M realized profit (2M–3.3M tier), next trade must scale to 50% (2 HĐ) to guarantee positive capital after SL');
   assert.equal(nextPos.side, 'LONG');
 });
 
@@ -2191,4 +2192,273 @@ test('Flexible Retest 15s-60s-2p: All 4 empirical scenarios (A/B/C/D) work symme
   assert.equal(diag.pendingRetestWatch.barsObserved, 1);
   volumeScalper.reset();
   assert.equal(volumeScalper.getDiagnostics().pendingRetestWatch, null);
+});
+
+test('Live Week Feedback Upgrades: (1) 08:45-14:45 ATO watch & 09:00 supply-demand start, (2) SL->recovery unlimited + 2M-3.3M 50% positive-after-SL + >3.3M stop, (3) Afternoon 13:45-14:19 Big Short unlocked & post-14:19 slowdown', async (t) => {
+  const dataFetcher = require('../../../src/derivatives/dataFetcher');
+  const marketContext = require('../../../src/derivatives/marketContext');
+  const dominanceClassifier = require('../../../src/derivatives/dominanceClassifier');
+  const flowEngine = require('../../../src/derivatives/flowEngine');
+  const tradeDecision = require('../../../src/derivatives/tradeDecision');
+
+  // ─── 1. KHUNG GIỜ TOÀN PHIÊN 08:45–14:45 & ĐỌC CUNG CẦU TỪ 09:00 (KHÔNG CHẶN < 09:12) ───
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T01:44:00Z')), false, '08:44 VN chưa vào ATO');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T01:45:00Z')), true, '08:45 VN bắt đầu giám sát ATO');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T01:55:00Z')), true, '08:55 VN đang giám sát ATO');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T02:00:00Z')), true, '09:00 VN bắt đầu phiên liên tục');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T07:19:00Z')), true, '14:19 VN vẫn trong giờ giao dịch đều');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T07:45:00Z')), true, '14:45 VN theo dõi tới hết phiên ATC');
+  assert.equal(dataFetcher.isMarketHours(new Date('2026-12-21T07:46:00Z')), false, '14:46 VN hết phiên');
+
+  const atoCtx = marketContext.buildMarketContext(1750, 1748, null, '08:50');
+  assert.equal(atoCtx.shouldBlockEntry, true, 'ATO 08:50 chỉ giám sát giá, không mở lệnh mới');
+
+  const open0902Ctx = marketContext.buildMarketContext(1750, 1748, null, '09:02');
+  assert.equal(open0902Ctx.shouldBlockEntry, false, '09:02 phải mở khóa đọc cung cầu đi lệnh ngay (không chờ 09:12)');
+  assert.equal(open0902Ctx.isOptimalTime, true);
+
+  const open0902Candle = { time: '09:02', open: 1751.0, high: 1751.2, low: 1749.6, close: 1749.8, volume: 1600, isGreen: false, body: 1.2, upperWick: 0.2, lowerWick: 0.2 };
+  const open0902Dec = tradeDecision.calculateConfidence({
+    candle: open0902Candle,
+    allCandles: Array.from({ length: 12 }, (_, i) => ({
+      time: '09:00',
+      open: 1752 - i * 0.1,
+      high: 1752.3 - i * 0.1,
+      low: 1748.0,
+      close: 1751.8 - i * 0.1,
+      volume: 1200,
+      isGreen: false,
+      body: 0.5,
+      upperWick: 0.1,
+      lowerWick: 0.1,
+    })).concat([open0902Candle]),
+    direction: 'SHORT',
+    indicators: {
+      ema9: 1750.5,
+      ema21: 1751.4,
+      ma9_26Analysis: { isDowntrend: true, isUptrend: false },
+      macdAnalysis: { curM: { macd: -0.6, signal: -0.3 }, isSlopeUp: false },
+      rsiAnalysis: { curRSI: 43, isSlopeUp: false },
+      mtfContext: { trend5m: 'BEAR' },
+    },
+    marketContext: open0902Ctx,
+    volRatio: 1.3,
+    marketStructureData: {
+      vwap: 1751.5,
+      ema20: 1751.2,
+      waveStructure: 'LOWER_HIGHS_LOWER_LOWS',
+      trendBias: 'BEARISH',
+      todayRange: { high: 1753.0, low: 1747.0 },
+      nearestSupport: { price: 1745.0 },
+      nearestResistance: { price: 1753.0 },
+    },
+    flowData: {
+      delta: { trend: 'NEGATIVE', recentSum: -1800 },
+      supplyDemandMTF: { consensus: 'BEARISH', bearishCount: 3, bullishCount: 0, summaryText: '🔴 Cung đè chủ động đầu phiên' },
+    },
+    pillarAnalysis: { consensus: 'SHORT', bearishCount: 5, bullishCount: 2, isAlignedWithLong: false, isAlignedWithShort: true },
+    setupInfo: { type: 'TREND_PULLBACK', label: 'Cung đè 09:02' },
+  });
+  assert.equal(open0902Dec.hardBlock, false, `09:02 must NOT be blocked by old <09:12 gate, got: ${open0902Dec.hardBlockReason}`);
+  assert.equal(open0902Dec.shouldTrade, true, '09:02 valid supply-demand setup must trade immediately');
+
+  // ─── 2. SL LỆNH 1 -> LỆNH 2,3 GỠ VỀ DƯƠNG NHẸ VẪN ĐÁNH 5 HĐ -> LÃI 2TR..3TR3 HẠ 50% DƯƠNG VỐN -> LÃI > 3TR3 NGHỈ ───
+  let nowTs = Date.parse('2026-12-21T02:10:00Z');
+  const clock = { now: () => nowTs };
+  const paperAdapter = new PaperExecutionAdapter({ initialEquityVnd: 500_000_000, slippagePts: 0, clock });
+  const mgr = new AutonomousDayManager({
+    executionMode: 'DEMO',
+    adapter: paperAdapter,
+    clock,
+    defaultContracts: 5,
+    initialEquity: 500_000_000,
+  });
+  t.mock.method(mgr, '_resolveOrderSymbol', async () => '41I1GC000');
+  t.mock.method(mgr, 'sendNoti', async () => true);
+
+  // Lệnh 1: SL -4.0đ trên 5 HĐ -> lỗ ròng (-4.0 - 0.6)*5*100k = -2.300.000 đ
+  const t1 = await mgr.openPosition({ side: 'LONG', entryPrice: 1750.0, slPrice: 1746.0, decisionQuote: { ask: 1750.0 }, reason: 'Lệnh 1' });
+  assert.equal(t1.confirmedQty, 5);
+  nowTs += 30_000;
+  await mgr.closePosition(1746.0, 'SL Lệnh 1');
+  assert.equal(mgr.oms.fillLedger.dailyRealizedNetVnd, -2_300_000);
+
+  // Lệnh 2: Gỡ +3.0đ trên 5 HĐ -> lãi ròng (+3.0 - 0.6)*5*100k = +1.200.000 đ (Lũy kế: -1.100.000 đ)
+  nowTs += 4 * 60_000;
+  const t2 = await mgr.openPosition({ side: 'SHORT', entryPrice: 1746.0, slPrice: 1750.0, decisionQuote: { bid: 1746.0 }, reason: 'Lệnh 2 gỡ lỗ' }, { enforceReentryCooldown: true });
+  assert.ok(t2);
+  assert.equal(t2.confirmedQty, 5);
+  nowTs += 30_000;
+  await mgr.closePosition(1743.0, 'Chốt Lệnh 2');
+  assert.equal(mgr.oms.fillLedger.dailyRealizedNetVnd, -1_100_000);
+
+  // Lệnh 3: Gỡ tiếp +3.6đ trên 5 HĐ -> lãi ròng (+3.6 - 0.6)*5*100k = +1.500.000 đ (Lũy kế: +400.000 đ — vừa gỡ về DƯƠNG NHẸ!)
+  nowTs += 4 * 60_000;
+  const t3 = await mgr.openPosition({ side: 'SHORT', entryPrice: 1743.0, slPrice: 1747.0, decisionQuote: { bid: 1743.0 }, reason: 'Lệnh 3 về dương nhẹ' }, { enforceReentryCooldown: true });
+  assert.ok(t3);
+  assert.equal(t3.confirmedQty, 5);
+  nowTs += 30_000;
+  await mgr.closePosition(1739.4, 'Chốt Lệnh 3');
+  assert.equal(mgr.oms.fillLedger.dailyRealizedNetVnd, 400_000, 'Đã gỡ từ -2.3tr về dương nhẹ +400k');
+
+  // Lệnh 4: Đang dương nhẹ +400k (< 2tr) -> MÁY KHÔNG ĐƯỢC NGHỈ, vẫn phải đi đủ 5 HĐ chuẩn!
+  nowTs += 4 * 60_000;
+  const t4 = await mgr.openPosition({ side: 'SHORT', entryPrice: 1739.0, slPrice: 1743.0, decisionQuote: { bid: 1739.0 }, reason: 'Lệnh 4 sau khi gỡ dương nhẹ' }, { enforceReentryCooldown: true });
+  assert.ok(t4, 'Bot tuyệt đối KHÔNG được nghỉ khi vừa gỡ lỗ về dương nhẹ (+400k < 2tr)');
+  assert.equal(t4.confirmedQty, 5, 'Dưới 2tr vẫn phải đi đủ 100% khối lượng (5 HĐ)');
+  nowTs += 30_000;
+  // Chốt Lệnh 4 lãi +4.6đ -> (+4.6 - 0.6)*5*100k = +2.000.000 đ -> Lũy kế lên +2.400.000 đ (nằm trong vùng 2tr - 3tr3!)
+  await mgr.closePosition(1734.4, 'Chốt Lệnh 4 lên +2.4tr');
+  assert.equal(mgr.oms.fillLedger.dailyRealizedNetVnd, 2_400_000);
+
+  // Lệnh 5a: Đang lãi +2.4tr (2tr–3tr3) nhưng gặp kèo SL rất rộng 11.5đ (1 HĐ rủi ro 12.4*100k = 1.24tr; 2 HĐ rủi ro 2.48tr > 2.4tr) ->
+  //          Tự động hạ từ 2 HĐ xuống 1 HĐ để khi SL xong vẫn còn lãi +1.16tr > 0 (dương vốn 100%)!
+  const widePolicy = mgr.evaluateDailyProfitPolicy({ baseQty: 5, entryPrice: 1734.0, hardStop: 1745.5 });
+  assert.equal(widePolicy.allowed, true);
+  assert.equal(widePolicy.adjustedQty, 1, 'Khi 2 HĐ có thể làm âm vốn nếu SL rộng, phải tự hạ xuống 1 HĐ để chắc chắn dương vốn');
+  assert.ok(widePolicy.projectedNetAfterSlVnd > 0);
+
+  // Lệnh 5b: Đang lãi +2.4tr với SL chuẩn 4.0đ (1 HĐ rủi ro 490k) -> Đi 50% = 2 HĐ (rủi ro 980k -> nếu SL vẫn dương +1.42tr)!
+  nowTs += 4 * 60_000;
+  const t5 = await mgr.openPosition({ side: 'SHORT', entryPrice: 1734.0, slPrice: 1738.0, decisionQuote: { bid: 1734.0 }, reason: 'Lệnh 5 vùng 2tr-3tr3' }, { enforceReentryCooldown: true });
+  assert.ok(t5);
+  assert.equal(t5.confirmedQty, 2, 'Lãi 2tr-3tr3 phải đi 50% (2 HĐ)');
+  nowTs += 30_000;
+  // Chốt Lệnh 5 lãi +6.0đ trên 2 HĐ -> (+6.0 - 0.6)*2*100k = +1.080.000 đ -> Lũy kế lên +3.480.000 đ (> 3tr3)!
+  await mgr.closePosition(1728.0, 'Chốt Lệnh 5 vượt 3tr3');
+  assert.equal(mgr.oms.fillLedger.dailyRealizedNetVnd, 3_480_000);
+
+  // Lệnh 6: Đã lãi > 3tr3 (+3.48tr) -> CHÍNH THỨC ĐƯỢC NGHỈ, không mở lệnh mới nữa!
+  nowTs += 4 * 60_000;
+  const t6 = await mgr.openPosition({ side: 'SHORT', entryPrice: 1728.0, slPrice: 1732.0, decisionQuote: { bid: 1728.0 }, reason: 'Lệnh 6 sau >3tr3' }, { enforceReentryCooldown: true });
+  assert.equal(t6, null, 'Lãi trên 3tr3 phải nghỉ không mở lệnh mới');
+  assert.equal(mgr.lastEntryRejectReason, 'DAILY_PROFIT_TARGET_REACHED');
+
+  // ─── 3. BUỔI CHIỀU 13:45–14:19 BẮT TRỌN BIG SHORT & CHỈ CHẬM LẠI SAU 14:19 ───
+  dominanceClassifier.resetClassification();
+  // Giả lập buổi sáng từng là STRONG_BULL, nhưng chiều 14:05 giá đã gãy dưới VWAP 1760 xuống 1756.5 kèm cung xả mạnh!
+  const baseAfternoonSec = Math.floor(Date.parse('2026-12-21T07:05:00Z') / 1000);
+  const afternoonBars = Array.from({ length: 20 }, (_, idx) => {
+    const px = 1761.0 - idx * 0.22;
+    return {
+      timestamp: baseAfternoonSec - (20 - idx) * 60,
+      time: idx === 19 ? '14:05' : '13:50',
+      open: Number((px + 0.3).toFixed(1)),
+      high: Number((px + 0.4).toFixed(1)),
+      low: Number((px - 0.2).toFixed(1)),
+      close: Number(px.toFixed(1)),
+      volume: 1350,
+      isGreen: false,
+      body: 0.3,
+      upperWick: 0.1,
+      lowerWick: 0.2,
+    };
+  });
+  const rawAfternoon = {
+    t: afternoonBars.map(b => b.timestamp),
+    o: afternoonBars.map(b => b.open),
+    h: afternoonBars.map(b => b.high),
+    l: afternoonBars.map(b => b.low),
+    c: afternoonBars.map(b => b.close),
+    v: afternoonBars.map(b => b.volume),
+  };
+  const flowAfternoon = {
+    ...flowEngine.analyzeFlow(rawAfternoon),
+    absorption: flowEngine.detectAbsorption(rawAfternoon),
+    supplyDemandMTF: flowEngine.analyzeMultiTFSupplyDemand(rawAfternoon),
+  };
+  const msAfternoon = {
+    vwap: 1759.8,
+    ema20: 1758.2,
+    waveStructure: 'LOWER_HIGHS_LOWER_LOWS',
+    trendBias: 'BEARISH',
+    todayRange: { high: 1765.0, low: afternoonBars[19].low },
+    nearestSupport: { price: afternoonBars[19].low },
+    nearestResistance: { price: 1759.8 },
+  };
+
+  // Dù khối ngoại lũy kế từ sáng vẫn còn dương +1200 HĐ, khi chiều giá gãy VWAP + cung xả âm -> KHÔNG ĐƯỢC khóa LONG_ONLY chặn SHORT!
+  const domAfternoon = dominanceClassifier.classifyDominance({
+    flowData: flowAfternoon,
+    pillarAnalysis: { bullishCount: 2, bearishCount: 5 },
+    oiData: { foreignNet: 1200 },
+    marketStructureData: msAfternoon,
+    currentPrice: afternoonBars[19].close,
+    allCandles: afternoonBars,
+    timestampMs: baseAfternoonSec * 1000,
+  });
+  assert.notEqual(domAfternoon.lockDirection, 'LONG_ONLY', 'Chiều giá gãy dưới VWAP + cung ép mạnh thì tuyệt đối không được kẹt khóa LONG_ONLY của buổi sáng');
+  assert.equal(dominanceClassifier.isDirectionAllowed('SHORT').allowed, true);
+
+  // Lúc 14:05 và 14:18 (trước đây bị DEATH_ZONE 14:00-14:25 khóa chết 100% + bị dayLowDist chặn bán sát đáy ngày!): nay PHẢI MỞ SHORT!
+  const ctx1405 = marketContext.buildMarketContext(afternoonBars[19].close, afternoonBars[19].close + 2, null, '14:05');
+  assert.equal(ctx1405.shouldBlockEntry, false, '14:05 không được chặn mở lệnh');
+  assert.equal(ctx1405.shouldMaxProtection, false, '14:05 không còn bị liệt vào DEATH_ZONE');
+  assert.equal(ctx1405.isLateSlowdown, false, 'Trước/tới 14:19 chưa vào chế độ chậm lại');
+
+  const ctx1419 = marketContext.buildMarketContext(afternoonBars[19].close, afternoonBars[19].close + 2, null, '14:19');
+  assert.equal(ctx1419.isLateSlowdown, false, '14:19 vẫn đi lệnh đều');
+
+  const afternoonShortCandle = { ...afternoonBars[19], time: '14:05', body: 0.9, open: 1757.7, close: 1756.8, high: 1757.8, low: 1756.6 };
+  const afternoonSetup = tradeDecision.detectPlaybookSetup({
+    candle: afternoonShortCandle,
+    allCandles: afternoonBars.slice(0, -1).concat([afternoonShortCandle]),
+    direction: 'SHORT',
+    marketStructureData: { ...msAfternoon, todayRange: { high: 1765.0, low: 1756.6 }, nearestSupport: { price: 1756.6 } },
+    flowData: flowAfternoon,
+    indicators: {
+      ema9: 1757.4,
+      ema21: 1758.3,
+      ma9_26Analysis: { isDowntrend: true, isUptrend: false },
+      macdAnalysis: { curM: { macd: -0.9, signal: -0.5 }, isSlopeUp: false },
+      rsiAnalysis: { curRSI: 39, isSlopeUp: false },
+      mtfContext: { trend5m: 'BEAR' },
+    },
+    pillarAnalysis: { consensus: 'SHORT', bearishCount: 5, bullishCount: 2, isAlignedWithLong: false, isAlignedWithShort: true },
+  });
+  const afternoonDec = tradeDecision.calculateConfidence({
+    candle: afternoonShortCandle,
+    allCandles: afternoonBars.slice(0, -1).concat([afternoonShortCandle]),
+    direction: 'SHORT',
+    indicators: {
+      ema9: 1757.4,
+      ema21: 1758.3,
+      ma9_26Analysis: { isDowntrend: true, isUptrend: false },
+      macdAnalysis: { curM: { macd: -0.9, signal: -0.5 }, isSlopeUp: false },
+      rsiAnalysis: { curRSI: 39, isSlopeUp: false },
+      mtfContext: { trend5m: 'BEAR' },
+    },
+    marketContext: ctx1405,
+    volRatio: 1.25,
+    marketStructureData: { ...msAfternoon, todayRange: { high: 1765.0, low: 1756.6 }, nearestSupport: { price: 1756.6 } },
+    flowData: flowAfternoon,
+    pillarAnalysis: { consensus: 'SHORT', bearishCount: 5, bullishCount: 2, isAlignedWithLong: false, isAlignedWithShort: true },
+    setupInfo: afternoonSetup,
+    dominanceResult: domAfternoon,
+  });
+  assert.equal(afternoonDec.hardBlock, false, `14:05 Big Short must NOT be hard-blocked, got: ${afternoonDec.hardBlockReason}`);
+  assert.equal(afternoonDec.shouldTrade, true, `14:05 Big Short must trigger trade (conf=${afternoonDec.confidence})`);
+
+  // Sau 14:19 (14:21): kích hoạt chậm lại (isLateSlowdown = true) — kèo thiếu dòng lệnh áp đảo bị chặn lại!
+  const ctx1421 = marketContext.buildMarketContext(1756.8, 1758.0, null, '14:21');
+  assert.equal(ctx1421.isLateSlowdown, true, 'Sau 14:19 (14:21) phải bật chế độ chậm lại');
+  const weakLateDec = tradeDecision.calculateConfidence({
+    candle: { ...afternoonShortCandle, time: '14:21' },
+    allCandles: afternoonBars,
+    direction: 'SHORT',
+    indicators: {
+      ema9: 1757.4,
+      ema21: 1758.3,
+      ma9_26Analysis: { isDowntrend: true, isUptrend: false },
+      macdAnalysis: { curM: { macd: -0.5, signal: -0.4 }, isSlopeUp: false },
+      rsiAnalysis: { curRSI: 44, isSlopeUp: false },
+      mtfContext: { trend5m: 'BEAR' },
+    },
+    marketContext: ctx1421,
+    volRatio: 0.9,
+    marketStructureData: { ...msAfternoon, nearestSupport: { price: 1750.0 }, todayRange: { high: 1765.0, low: 1750.0 } },
+    flowData: { delta: { trend: 'NEUTRAL' }, supplyDemandMTF: { consensus: 'NEUTRAL' } },
+    setupInfo: { type: 'TREND_PULLBACK', label: 'Kèo yếu cuối phiên' },
+  });
+  assert.equal(weakLateDec.shouldTrade, false, 'Sau 14:19 kèo thiếu cung cầu áp đảo phải chậm lại đứng ngoài');
 });

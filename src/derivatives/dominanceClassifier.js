@@ -41,8 +41,8 @@ const THRESHOLDS = {
   // Min candles to classify (avoid premature classification)
   minCandlesForClassification: 15,  // ≥ 15 nến 1m (15 phút trading)
   
-  // Reclassification cooldown (ms) — don't flip classification too fast
-  reclassifyCooldownMs: 10 * 60 * 1000,  // 10 phút
+  // Reclassification cooldown (ms) — phản ứng nhanh 3 phút khi dòng tiền đảo chiều buổi chiều
+  reclassifyCooldownMs: 3 * 60 * 1000,  // 3 phút
 };
 
 // ─── DAY TYPE DEFINITIONS ────────────────────────────────────
@@ -120,8 +120,17 @@ function classifyDominance({
     });
   }
   
-  // Cooldown check: Không phân loại lại quá nhanh
-  if (now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
+  // Cooldown check: Không phân loại lại quá nhanh TRỪ KHI giá đã cắt ngược VWAP kèm dòng lệnh (recentDeltaSum) đảo chiều mạnh!
+  const recentDeltaNow = Number(flowData?.delta?.recentSum || 0);
+  const vwapNow = marketStructureData?.vwap || null;
+  const urgentReversalFlip = Boolean(
+    vwapNow &&
+    currentPrice &&
+    ((_classificationState.dominantSide === 'BULL' && currentPrice < vwapNow - 0.8 && recentDeltaNow < -300) ||
+     (_classificationState.dominantSide === 'BEAR' && currentPrice > vwapNow + 0.8 && recentDeltaNow > 300))
+  );
+
+  if (!urgentReversalFlip && now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
     return _buildResult(
       _classificationState.currentDayType,
       _classificationState.confidence,
@@ -211,6 +220,17 @@ function classifyDominance({
     }
   }
 
+  // CHỐNG KẸT KHOÁ CHIỀU BUỔI CHIỀU:
+  // Nếu sáng là STRONG_BULL (LONG_ONLY) nhưng chiều giá đã gãy dưới VWAP và cung ngắn hạn ép mạnh (recentDelta < -400),
+  // hạ xuống MILD_BULL / SIDEWAY để mở khóa cho các pha Big Short đảo chiều buổi chiều! (Đối xứng cho STRONG_BEAR)
+  if (dayType === 'STRONG_BULL' && vwapNow && currentPrice < vwapNow - 0.5 && recentDeltaNow < -400) {
+    dayType = compositeScore >= 15 ? 'MILD_BULL' : 'SIDEWAY';
+    scores._afternoonUnlock = 'UNLOCK SHORT: Giá gãy dưới VWAP + Cung ngắn hạn ép mạnh';
+  } else if (dayType === 'STRONG_BEAR' && vwapNow && currentPrice > vwapNow + 0.5 && recentDeltaNow > 400) {
+    dayType = compositeScore <= -15 ? 'MILD_BEAR' : 'SIDEWAY';
+    scores._afternoonUnlock = 'UNLOCK LONG: Giá vượt lại VWAP + Cầu ngắn hạn đẩy mạnh';
+  }
+
   // Update state
   const result = _buildResult(dayType, confidence, scores);
   _classificationState = {
@@ -275,8 +295,8 @@ function _scoreCVDSlope(flowData) {
   const cvdDirection = flowData.cvd?.direction || 'FLAT';
   const recentDeltaSum = flowData.delta?.recentSum || 0;
   
-  // Combine CVD value và recent delta sum
-  const combined = cvdValue * 0.6 + recentDeltaSum * 0.4;
+  // Ưu tiên dòng lệnh 10 nến gần nhất (65%) hơn CVD cộng dồn từ sáng (35%) để bắt nhạy các pha đảo chiều chiều 13:30-14:19
+  const combined = cvdValue * 0.35 + recentDeltaSum * 0.65;
   let score = 0;
 
   if (combined >= THRESHOLDS.cvdSlopeStrong) {

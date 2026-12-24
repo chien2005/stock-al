@@ -1,0 +1,165 @@
+{
+  "learnedAt": "2026-12-24T14:07:04.267Z",
+  "windowLabel": "NIGHTLY_22H_23H_CHART_LEARNING",
+  "chartSource": "LIVE_API_VPS_VNDIRECT_ENTRADE",
+  "contractStartDate": "2026-12-18",
+  "latestSessionDate": "2026-12-24",
+  "sessionsStudied": 5,
+  "backtestSummary": {
+    "fromDate": "2026-12-18",
+    "toDate": "2026-12-24",
+    "totalTrades": 23,
+    "wins": 9,
+    "losses": 14,
+    "winRatePct": 39.1,
+    "totalNetPts": 6.4,
+    "totalNetVnd": 20000,
+    "profitFactor": 1.12,
+    "stopHuntVictims": 7,
+    "stopHuntVictimRatePct": 30.4,
+    "fakeoutsDetected": 152,
+    "realBreakouts": 207,
+    "sessionSplit": {
+      "morning": {
+        "trades": 13,
+        "wins": 2,
+        "netPts": -26
+      },
+      "afternoon": {
+        "trades": 10,
+        "wins": 7,
+        "netPts": 32.4
+      }
+    },
+    "bySetup": {
+      "STOP_HUNT_RECLAIM_SHORT": {
+        "trades": 10,
+        "wins": 5,
+        "losses": 5,
+        "netPts": 12.1,
+        "winRatePct": 50
+      },
+      "FIBO_ZONE": {
+        "trades": 2,
+        "wins": 1,
+        "losses": 1,
+        "netPts": 6.2,
+        "winRatePct": 50
+      },
+      "STOP_HUNT_RECLAIM_LONG": {
+        "trades": 2,
+        "wins": 0,
+        "losses": 2,
+        "netPts": -10,
+        "winRatePct": 0
+      },
+      "SWING_LOWER_HIGH": {
+        "trades": 5,
+        "wins": 2,
+        "losses": 3,
+        "netPts": 1.8,
+        "winRatePct": 40
+      },
+      "UPTHRUST": {
+        "trades": 1,
+        "wins": 0,
+        "losses": 1,
+        "netPts": -6.2,
+        "winRatePct": 0
+      },
+      "EXHAUSTION": {
+        "trades": 1,
+        "wins": 0,
+        "losses": 1,
+        "netPts": -1.7,
+        "winRatePct": 0
+      },
+      "BREAKOUT_RETEST": {
+        "trades": 2,
+        "wins": 1,
+        "losses": 1,
+        "netPts": 4.2,
+        "winRatePct": 50
+      }
+    },
+    "perDay": [
+      {
+        "date": "2026-12-18",
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPoints": 7.9,
+        "netVnd": 3950000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 21
+      },
+      {
+        "date": "2026-12-21",
+        "trades": 4,
+        "wins": 2,
+        "losses": 2,
+        "netPoints": 17.2,
+        "netVnd": 5420000,
+        "stopHuntVictims": 1,
+        "fakeoutsOnChart": 39
+      },
+      {
+        "date": "2026-12-22",
+        "trades": 7,
+        "wins": 2,
+        "losses": 5,
+        "netPoints": -11.6,
+        "netVnd": -5800000,
+        "stopHuntVictims": 2,
+        "fakeoutsOnChart": 30
+      },
+      {
+        "date": "2026-12-23",
+        "trades": 6,
+        "wins": 2,
+        "losses": 4,
+        "netPoints": -5.4,
+        "netVnd": -2700000,
+        "stopHuntVictims": 2,
+        "fakeoutsOnChart": 36
+      },
+      {
+        "date": "2026-12-24",
+        "trades": 5,
+        "wins": 2,
+        "losses": 3,
+        "netPoints": -1.7,
+        "netVnd": -850000,
+        "stopHuntVictims": 2,
+        "fakeoutsOnChart": 26
+      }
+    ]
+  },
+  "ownTradesSummary": {
+    "todayLiveTrades": 0,
+    "todayNetPts": 0,
+    "todayStopHuntVictims": 0,
+    "historicalRecordedTrades": 3
+  },
+  "smartMoneyReference": {
+    "role": "REFERENCE_ONLY_NO_LOCK",
+    "note": "OI, Khối Ngoại & Tự Doanh chỉ dùng tham khảo bối cảnh, ưu tiên tuyệt đối hành động giá & cung cầu trên biểu đồ.",
+    "totalOI": 31484,
+    "oiPositionState": "NEUTRAL",
+    "foreignNetSession": -3712,
+    "cumulativeForeignNet": -8448,
+    "tuDoanhNetSession": 1299,
+    "cumulativeTuDoanhNet": 2957,
+    "referenceBias": "LEAN_SHORT",
+    "lastOiRecordDate": "26/11/2026"
+  },
+  "setupConfidenceOverlay": {
+    "STOP_HUNT_RECLAIM_SHORT": 2,
+    "FIBO_ZONE": 2,
+    "STOP_HUNT_RECLAIM_LONG": 0,
+    "SWING_LOWER_HIGH": 0,
+    "UPTHRUST": 0,
+    "EXHAUSTION": 0,
+    "BREAKOUT_RETEST": 2
+  }
+}

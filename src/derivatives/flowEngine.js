@@ -543,10 +543,12 @@ function analyzeMultiTFSupplyDemand(intradayData) {
 // ─── HELPERS ─────────────────────────────────────────────────
 function _getTodayStartTs(timestamps) {
   if (!timestamps || timestamps.length === 0) return 0;
-  const now = new Date();
-  const vnTime = new Date(now.toLocaleString('en-US', { timeZone: config.timezone }));
-  vnTime.setHours(0, 0, 0, 0);
-  return Math.floor(vnTime.getTime() / 1000);
+  const lastTs = Number(timestamps[timestamps.length - 1]);
+  const refDate = Number.isFinite(lastTs) && lastTs > 0 ? new Date(lastTs * 1000) : new Date();
+  // Tính 00:00:00 theo đúng ngày giao dịch Asia/Ho_Chi_Minh (UTC+7) của cây nến cuối cùng (hỗ trợ chuẩn cả Live & Historical Backtest!)
+  const vnShifted = new Date(refDate.getTime() + 7 * 3600 * 1000);
+  vnShifted.setUTCHours(0, 0, 0, 0);
+  return Math.floor((vnShifted.getTime() - 7 * 3600 * 1000) / 1000);
 }
 
 function _emptyFlow() {

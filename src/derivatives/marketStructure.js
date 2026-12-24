@@ -353,30 +353,41 @@ function buildPriceMap(input, rawVN30 = null, raw5m = null) {
                            (last2Lows[1].index - last2Lows[0].index >= 10) &&
                            currentPrice && currentPrice > last2Lows[1].price + 1.2 && (!ema20 || currentPrice > ema20);
 
+    // CHỐNG BẪY QUÉT SL ĐỈNH 1-2 / ĐÁY 1-2:
+    // Khi Đỉnh 2 < Đỉnh 1 nhưng cách Đỉnh 1 <= 4.2đ (ổ thanh khoản kép), bắt buộc neo SL ngoài Đỉnh 1 (outerPeak), CẤM đặt ở Đỉnh 2!
+    const safeLowerHighAnchor = Math.abs(last2Highs[0].price - last2Highs[1].price) <= 4.2
+      ? Math.max(last2Highs[0].price, last2Highs[1].price)
+      : last2Highs[1].price;
+    const safeHigherLowAnchor = Math.abs(last2Lows[1].price - last2Lows[0].price) <= 4.2
+      ? Math.min(last2Lows[0].price, last2Lows[1].price)
+      : last2Lows[1].price;
+
     if (isLowerHighs && isLowerLows) {
       waveStructure = 'LOWER_HIGHS_LOWER_LOWS';
-      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Cấu trúc LH/LL (${last2Highs[1].price} < ${last2Highs[0].price})`, slAnchor: last2Highs[1].price };
+      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Cấu trúc LH/LL (${last2Highs[1].price} < ${last2Highs[0].price})`, slAnchor: safeLowerHighAnchor, outerPeak: Math.max(last2Highs[0].price, last2Highs[1].price), innerPeak: last2Highs[1].price };
     } else if (isHigherHighs && isHigherLows) {
       waveStructure = 'HIGHER_HIGHS_HIGHER_LOWS';
-      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Cấu trúc HH/HL (${last2Lows[1].price} > ${last2Lows[0].price})`, slAnchor: last2Lows[1].price };
+      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Cấu trúc HH/HL (${last2Lows[1].price} > ${last2Lows[0].price})`, slAnchor: safeHigherLowAnchor, outerTrough: Math.min(last2Lows[0].price, last2Lows[1].price), innerTrough: last2Lows[1].price };
     } else if (isDoubleTop) {
       swingPattern = { type: 'DOUBLE_TOP', direction: 'SHORT', label: `2 Đỉnh (${last2Highs[0].price}/${last2Highs[1].price})`, slAnchor: Math.max(last2Highs[0].price, last2Highs[1].price) };
     } else if (isDoubleBottom) {
       swingPattern = { type: 'DOUBLE_BOTTOM', direction: 'LONG', label: `2 Đáy (${last2Lows[0].price}/${last2Lows[1].price})`, slAnchor: Math.min(last2Lows[0].price, last2Lows[1].price) };
     } else if (isLowerHighs) {
-      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${last2Highs[1].price} < ${last2Highs[0].price})`, slAnchor: last2Highs[1].price };
+      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${last2Highs[1].price} < ${last2Highs[0].price})`, slAnchor: safeLowerHighAnchor, outerPeak: Math.max(last2Highs[0].price, last2Highs[1].price), innerPeak: last2Highs[1].price };
     } else if (isHigherLows) {
-      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${last2Lows[1].price} > ${last2Lows[0].price})`, slAnchor: last2Lows[1].price };
+      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${last2Lows[1].price} > ${last2Lows[0].price})`, slAnchor: safeHigherLowAnchor, outerTrough: Math.min(last2Lows[0].price, last2Lows[1].price), innerTrough: last2Lows[1].price };
     }
   } else if (swings.swingHighs.length >= 2) {
     const h = swings.swingHighs.slice(-2);
     if (h[1].price < h[0].price - 0.5) {
-      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${h[1].price} < ${h[0].price})`, slAnchor: h[1].price };
+      const safeAnchor = Math.abs(h[0].price - h[1].price) <= 4.2 ? Math.max(h[0].price, h[1].price) : h[1].price;
+      swingPattern = { type: 'LOWER_HIGH', direction: 'SHORT', label: `Đỉnh sau thấp hơn (${h[1].price} < ${h[0].price})`, slAnchor: safeAnchor, outerPeak: h[0].price, innerPeak: h[1].price };
     }
   } else if (swings.swingLows.length >= 2) {
     const l = swings.swingLows.slice(-2);
     if (l[1].price > l[0].price + 0.5) {
-      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${l[1].price} > ${l[0].price})`, slAnchor: l[1].price };
+      const safeAnchor = Math.abs(l[1].price - l[0].price) <= 4.2 ? Math.min(l[0].price, l[1].price) : l[1].price;
+      swingPattern = { type: 'HIGHER_LOW', direction: 'LONG', label: `Đáy sau cao hơn (${l[1].price} > ${l[0].price})`, slAnchor: safeAnchor, outerTrough: l[0].price, innerTrough: l[1].price };
     }
   }
 

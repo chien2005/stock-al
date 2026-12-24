@@ -54,6 +54,125 @@ class RiskGate {
   }
 
   /**
+   * Computes allowed entry quantity under the Daily Profit Protection Policy:
+   * - dailyRealizedNetVnd > dailyProfitStopVnd (3,300,000 VND): STOP opening new trades for the day.
+   * - dailyProfitHalfSizeMinVnd (2,000,000 VND) <= dailyRealizedNetVnd <= dailyProfitStopVnd:
+   *     Cap at 50% of normal NAV/contracts AND strictly ensure (dailyRealizedNetVnd - worstCaseSlLossVnd > 0).
+   * - dailyRealizedNetVnd < dailyProfitHalfSizeMinVnd (including negative or slight recovery < 2M):
+   *     Normal 100% sizing, unlimited trades whenever valid setups appear.
+   */
+  computeProfitTierSizing({
+    baseQty,
+    entryPrice,
+    worstExecutableEntry = null,
+    hardStop,
+    dailyRealizedNetVnd = 0,
+    equityVnd = null,
+    availableCashVnd = null,
+    expectedAdverseSlippagePts = null,
+    feePts = null,
+  } = {}) {
+    const netVnd = Number(dailyRealizedNetVnd || 0);
+    const profitStopVnd = this.rules.dailyProfitStopVnd;
+    const halfMinVnd = this.rules.dailyProfitHalfSizeMinVnd;
+    const halfRatio = Number.isFinite(this.rules.dailyProfitHalfSizeRatio) ? this.rules.dailyProfitHalfSizeRatio : 0.5;
+    const minPositiveLeftVnd = Number.isFinite(this.rules.dailyProfitPostSlMinPositiveVnd)
+      ? Math.max(1, this.rules.dailyProfitPostSlMinPositiveVnd)
+      : 1;
+
+    const multiplier = this.rules.contractMultiplier || 100000;
+    const slip = Number.isFinite(expectedAdverseSlippagePts)
+      ? expectedAdverseSlippagePts
+      : (this.rules.expectedAdverseSlippagePts ?? 0.3);
+    const fee = Number.isFinite(feePts) ? feePts : (this.rules.taxFeePerContract ?? 0.6);
+    const worstEntry = Number.isFinite(worstExecutableEntry) ? worstExecutableEntry : Number(entryPrice);
+    const stopDistPts = (Number.isFinite(worstEntry) && Number.isFinite(Number(hardStop)))
+      ? Math.abs(worstEntry - Number(hardStop))
+      : 0;
+    const riskPointsPerContract = Number((stopDistPts + slip + fee).toFixed(2));
+    const riskVndPerContract = Math.max(1, Math.round(riskPointsPerContract * multiplier));
+
+    // Tier 1: Lãi ròng > 3tr3 -> Nghỉ không đi lệnh mới nữa
+    if (Number.isFinite(profitStopVnd) && profitStopVnd > 0 && netVnd > profitStopVnd) {
+      return {
+        allowed: false,
+        tier: 'PROFIT_STOP_ABOVE_TARGET',
+        reasonCode: 'DAILY_PROFIT_TARGET_REACHED',
+        adjustedQty: 0,
+        dailyRealizedNetVnd: netVnd,
+        dailyProfitStopVnd: profitStopVnd,
+        riskPointsPerContract,
+        riskVndPerContract,
+      };
+    }
+
+    // Tier 2: Lãi ròng từ 2tr -> 3tr3 -> Đi 50% NAV/số HĐ chuẩn SAO CHO khi SL xong vẫn phải dương vốn
+    if (
+      Number.isFinite(halfMinVnd) &&
+      halfMinVnd > 0 &&
+      netVnd >= halfMinVnd &&
+      (!Number.isFinite(profitStopVnd) || netVnd <= profitStopVnd)
+    ) {
+      const marginPerLot = Math.round((this.rules.marginPerContract || 35000000) * (this.rules.marginBufferMultiplier || 1.1));
+      const cashRef = Number.isFinite(availableCashVnd) && availableCashVnd > 0
+        ? availableCashVnd
+        : (Number.isFinite(equityVnd) && equityVnd > 0 ? equityVnd : null);
+      const navFullLots = (cashRef !== null && marginPerLot > 0) ? Math.max(1, Math.floor(cashRef / marginPerLot)) : null;
+      const configuredBaseLots = Math.max(
+        1,
+        Number.isInteger(this.rules.defaultContracts) && this.rules.defaultContracts > 0
+          ? this.rules.defaultContracts
+          : (Number.isInteger(baseQty) && baseQty > 0 ? baseQty : (this.rules.maxContracts || 5))
+      );
+      const effectiveFullLots = navFullLots !== null ? Math.min(configuredBaseLots, navFullLots) : configuredBaseLots;
+      const halfQtyCap = effectiveFullLots >= 2 ? Math.max(1, Math.floor(effectiveFullLots * halfRatio)) : 1;
+
+      const maxLossToStayPositiveVnd = Math.max(0, netVnd - minPositiveLeftVnd);
+      const maxPositiveCapitalQty = Math.floor(maxLossToStayPositiveVnd / riskVndPerContract);
+      const requested = Number.isInteger(baseQty) && baseQty > 0 ? baseQty : configuredBaseLots;
+      const adjustedQty = Math.min(requested, halfQtyCap, maxPositiveCapitalQty);
+
+      if (adjustedQty < 1 || (netVnd - adjustedQty * riskVndPerContract) <= 0) {
+        return {
+          allowed: false,
+          tier: 'PROFIT_HALF_SIZE_PROTECT',
+          reasonCode: 'PROFIT_PROTECT_SL_WOULD_ERASE_GAIN',
+          adjustedQty: 0,
+          halfQtyCap,
+          maxPositiveCapitalQty,
+          dailyRealizedNetVnd: netVnd,
+          riskPointsPerContract,
+          riskVndPerContract,
+        };
+      }
+
+      return {
+        allowed: true,
+        tier: 'PROFIT_HALF_SIZE_PROTECT',
+        reasonCode: 'RISK_APPROVED_HALF_SIZE_POSITIVE_LOCK',
+        adjustedQty,
+        halfQtyCap,
+        maxPositiveCapitalQty,
+        dailyRealizedNetVnd: netVnd,
+        projectedNetAfterSlVnd: netVnd - adjustedQty * riskVndPerContract,
+        riskPointsPerContract,
+        riskVndPerContract,
+      };
+    }
+
+    // Tier 3: Lãi < 2tr (bao gồm 0đ, đang âm sau SL, hoặc lệnh 2-3 vừa gỡ về hòa/dương nhẹ < 2tr) -> Đi lệnh chuẩn 100%, không giới hạn số lần
+    return {
+      allowed: true,
+      tier: 'NORMAL_UNLIMITED',
+      reasonCode: 'RISK_APPROVED',
+      adjustedQty: baseQty,
+      dailyRealizedNetVnd: netVnd,
+      riskPointsPerContract,
+      riskVndPerContract,
+    };
+  }
+
+  /**
    * Evaluates an entry order intent against all P0 invariants.
    * @param {object} intent - { contractId, side, quantity, entryPrice, worstExecutableEntry, hardStop, orderType }
    * @param {object} context - { executionMode, env, omsState, equityVnd, availableCashVnd, dailyRealizedNetVnd, consecutiveLosses, dataQuality, unsafeTls, isSessionTradable }
@@ -198,6 +317,52 @@ class RiskGate {
 
     const dailyRealizedNetVnd = Number(context.dailyRealizedNetVnd || 0);
     const realizedLossSoFarVnd = dailyRealizedNetVnd < 0 ? Math.abs(dailyRealizedNetVnd) : 0;
+
+    // 12a. Daily Profit Target & 2M-3.3M Positive-Capital Protection Invariants
+    const profitStopVnd = this.rules.dailyProfitStopVnd;
+    if (Number.isFinite(profitStopVnd) && profitStopVnd > 0 && dailyRealizedNetVnd > profitStopVnd) {
+      reasons.push(`DAILY_PROFIT_${dailyRealizedNetVnd}_EXCEEDS_STOP_${profitStopVnd}`);
+      return this._reject('DAILY_PROFIT_TARGET_REACHED', reasons, intent, {
+        dailyRealizedNetVnd,
+        dailyProfitStopVnd: profitStopVnd,
+      });
+    }
+
+    const halfMinVnd = this.rules.dailyProfitHalfSizeMinVnd;
+    if (
+      Number.isFinite(halfMinVnd) &&
+      halfMinVnd > 0 &&
+      dailyRealizedNetVnd >= halfMinVnd &&
+      (!Number.isFinite(profitStopVnd) || dailyRealizedNetVnd <= profitStopVnd)
+    ) {
+      const tierCheck = this.computeProfitTierSizing({
+        baseQty: qty,
+        entryPrice: intent.entryPrice,
+        worstExecutableEntry: worstEntry,
+        hardStop,
+        dailyRealizedNetVnd,
+        equityVnd,
+        availableCashVnd,
+        expectedAdverseSlippagePts: slippagePts,
+        feePts,
+      });
+      if (Number.isInteger(tierCheck.halfQtyCap) && qty > tierCheck.halfQtyCap) {
+        reasons.push(`QTY_${qty}_EXCEEDS_50PCT_PROFIT_TIER_CAP_${tierCheck.halfQtyCap}`);
+        return this._reject('PROFIT_TIER_50PCT_CAP_EXCEEDED', reasons, intent, {
+          dailyRealizedNetVnd,
+          qty,
+          halfQtyCap: tierCheck.halfQtyCap,
+        });
+      }
+      if ((dailyRealizedNetVnd - riskVnd) <= 0 || !tierCheck.allowed) {
+        reasons.push(`PROFIT_${dailyRealizedNetVnd}_MINUS_SL_RISK_${riskVnd}_MUST_STAY_POSITIVE`);
+        return this._reject('PROFIT_PROTECT_SL_WOULD_ERASE_GAIN', reasons, intent, {
+          dailyRealizedNetVnd,
+          riskVnd,
+          projectedNetAfterSlVnd: dailyRealizedNetVnd - riskVnd,
+        });
+      }
+    }
 
     if (
       Number.isFinite(dailyLossLimitVnd) &&

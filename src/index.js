@@ -336,12 +336,25 @@ async function main() {
     }
   }
 
+  // Đối soát sớm ngay từ 08:45 đầu phiên ATO để giám sát toàn thời gian 08:45 -> hết phiên 14:45
+  cron.schedule('45 8 * * 1-5', async () => {
+    if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
+    if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
+    try {
+      const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
+      await getDayManager().startMorningRoutine({ force: false });
+      syncStateFromOms();
+    } catch (err) {
+      console.error('🌅 [Entrade Demo 08:45 ATO] Lỗi:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
   cron.schedule('59 8 * * 1-5', async () => {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
     try {
       const { getDayManager, syncStateFromOms } = require('./derivatives/volumeScalper');
-      await getDayManager().startMorningRoutine({ force: true });
+      await getDayManager().startMorningRoutine({ force: false });
       syncStateFromOms();
     } catch (err) {
       console.error('🌅 [Entrade Demo 08:59] Lỗi:', err.message);
@@ -364,16 +377,62 @@ async function main() {
     }
   }, { scheduled: true, timezone: config.timezone });
 
-  // ─── 6B. SELF-HEALING WATCHDOG (MỖI 5 PHÚT TRONG PHIÊN T2–T6) — CHỐNG HỆ THỐNG TỊT NGẦM ──
+  // ─── 6A. VN30F TỰ KIỂM ĐIỂM CUỐI PHIÊN (14:46) & AI HỌC BACKTEST BIỂU ĐỒ MỖI TỐI (22:15) ──
+  // Chạy NGẦM (không spam nhóm AI Trading Demo). Xem báo cáo qua /tudanhgia, /hocps, /backtestf1.
+  cron.schedule('46 14 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
+    if (isDuplicate('vn30fEodSelfAudit1446')) return;
+    try {
+      const scalper = require('./derivatives/volumeScalper');
+      const { runLiveEodSelfEvaluation } = require('./derivatives/learning/dailySelfEvaluator');
+      const audit = await runLiveEodSelfEvaluation({
+        dayManager: scalper.getDayManager(),
+        scalperDiagnostics: scalper.getDiagnostics(),
+        persist: true,
+        syncSheet: true,
+      });
+      jobLastSuccess['vn30fEodSelfAudit1446'] = Date.now();
+      console.log(`🧠 [VN30F Self-Audit 14:46] ${audit.sessionDate}: ${audit.totalTrades} lệnh | ${audit.totalNetPts}đ | Quét oan: ${audit.stopHuntVictimCount}`);
+    } catch (err) {
+      jobLastError['vn30fEodSelfAudit1446'] = { time: Date.now(), message: err.message };
+      console.error('❌ [VN30F Self-Audit 14:46]:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  cron.schedule('15 22 * * *', async () => {
+    if (!isCurrentInstanceActive()) return;
+    if (isDuplicate('vn30fNightlyLearn2215')) return;
+    try {
+      const scalper = require('./derivatives/volumeScalper');
+      const { runNightlyChartLearning } = require('./derivatives/learning/dailySelfEvaluator');
+      const res = await runNightlyChartLearning({
+        fromContractStart: true,
+        days: 15,
+        dayManager: scalper.getDayManager(),
+        scalperDiagnostics: scalper.getDiagnostics(),
+        persist: true,
+        syncSheet: true,
+      });
+      jobLastSuccess['vn30fNightlyLearn2215'] = Date.now();
+      const bt = res.memoryRecord?.backtestSummary;
+      console.log(`🌙 [VN30F Nightly Learn 22:15] ${res.memoryRecord?.contractStartDate} -> ${res.memoryRecord?.latestSessionDate} | ${bt?.totalTrades ?? 0} lệnh | ${bt?.totalNetPts ?? 0}đ`);
+    } catch (err) {
+      jobLastError['vn30fNightlyLearn2215'] = { time: Date.now(), message: err.message };
+      console.error('❌ [VN30F Nightly Learn 22:15]:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  // ─── 6B. SELF-HEALING WATCHDOG (MỖI 5 PHÚT TỪ 08:45 ĐẾN HẾT PHIÊN 14:45 T2–T6) — CHỐNG HỆ THỐNG TỊT NGẦM ──
   let lastWatchdogAlertDate = null;
-  cron.schedule('*/5 9-14 * * 1-5', async () => {
+  cron.schedule('*/5 8-14 * * 1-5', async () => {
     if (!isCurrentInstanceActive() || !isWeekday()) return;
     const calendar = require('./stock_hunter/core/calendar');
     if (!calendar.isTradingDay()) return;
     const vnNow = calendar.toVnComponents(new Date());
     const hhmm = vnNow.hhmm;
-    const inContinuous = (hhmm >= 905 && hhmm <= 1128) || (hhmm >= 1305 && hhmm <= 1425);
-    if (!inContinuous) return;
+    const inMonitoredSession = (hhmm >= 845 && hhmm <= 1130) || (hhmm >= 1300 && hhmm <= 1445);
+    if (!inMonitoredSession) return;
 
     try {
       const scalper = require('./derivatives/volumeScalper');
