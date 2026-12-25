@@ -88,6 +88,124 @@ class OrderCoordinator {
     this._mutex = new AsyncMutex();
     this._submittedIntents = new Map(); // orderIntentId -> status record
     this._activeCloseEpoch = null;
+    this._lastStopSyncAt = 0;
+  }
+
+  /**
+   * Synchronizes a hard STOP conditional order on Entrade DEMO server (papertrade-smart-order/orders).
+   * - Backward-compatible: silently skips if adapter/client does not support placeServerStopOrder.
+   * - Non-fatal: if smart-order requires Trading-Token or returns 401/403, records note without tripping circuit breaker.
+   */
+  async syncServerHardStop({ force = false } = {}) {
+    if (entradeConfig.riskRules.enableBrokerServerHardStop === false) {
+      return { synced: false, skipped: true, reasonCode: 'SERVER_STOP_DISABLED' };
+    }
+    if (typeof this.adapter?.placeServerStopOrder !== 'function') {
+      return { synced: false, skipped: true, reasonCode: 'SERVER_STOP_NOT_SUPPORTED' };
+    }
+    const pos = this.positionStore.position;
+    if (this.positionStore.state !== OMS_STATES.OPEN || !pos || pos.confirmedQty <= 0) {
+      return { synced: false, skipped: true, reasonCode: 'NO_OPEN_POSITION' };
+    }
+    const now = this.clock.now();
+    if (!force && (now - this._lastStopSyncAt) < 8000 && pos.brokerStopOrderId && pos.brokerStopQty === pos.confirmedQty && Number.isFinite(pos.brokerStopTriggerPrice) && Math.abs(pos.brokerStopTriggerPrice - pos.hardStop) < 0.1) {
+      return { synced: true, reused: true, smartOrderId: pos.brokerStopOrderId };
+    }
+    const sameActiveStop = Boolean(
+      pos.brokerStopOrderId &&
+      pos.brokerStopQty === pos.confirmedQty &&
+      Number.isFinite(pos.brokerStopTriggerPrice) &&
+      Math.abs(pos.brokerStopTriggerPrice - pos.hardStop) < 0.1
+    );
+    if (!force && sameActiveStop) {
+      return { synced: true, reused: true, smartOrderId: pos.brokerStopOrderId };
+    }
+
+    // Cancel stale STOP before placing updated STOP (qty after TP1/TP2 or tightened trailing SL)
+    if (pos.brokerStopOrderId && typeof this.adapter.cancelServerStopOrder === 'function') {
+      await this.adapter.cancelServerStopOrder(pos.brokerStopOrderId).catch(() => null);
+      this.positionStore.setBrokerStopMeta({
+        brokerStopOrderId: null,
+        brokerStopTriggerPrice: null,
+        brokerStopQty: 0,
+        brokerHardStopArmed: false,
+      });
+    }
+
+    const closeSide = pos.side === 'LONG' ? 'SHORT' : 'LONG';
+    const slipPts = entradeConfig.riskRules.slAutoLoSlippagePts ?? 2.0;
+    const targetPrice = computeMarketableLoPrice({
+      side: closeSide,
+      referencePrice: pos.hardStop,
+      slippagePts: slipPts,
+      tickSize: entradeConfig.riskRules.tickSize || 0.1,
+    });
+    const res = await this.adapter.placeServerStopOrder({
+      contractId: pos.contractId,
+      closeSide,
+      quantity: pos.confirmedQty,
+      triggerPrice: pos.hardStop,
+      targetPrice,
+    });
+    this._lastStopSyncAt = now;
+
+    if (res?.supported === false) {
+      return { synced: false, skipped: true, reasonCode: res.reasonCode || 'SERVER_STOP_NOT_SUPPORTED' };
+    }
+    if (res?.success) {
+      this.positionStore.setBrokerStopMeta({
+        brokerStopOrderId: res.smartOrderId || 'ARMED',
+        brokerStopTriggerPrice: pos.hardStop,
+        brokerStopQty: pos.confirmedQty,
+        brokerHardStopArmed: true,
+        brokerHardStopNote: `STOP ${closeSide === 'LONG' ? 'NB' : 'NS'} ${pos.confirmedQty} HĐ ${closeSide === 'LONG' ? '>=' : '<='} ${pos.hardStop.toFixed(1)} (target ${targetPrice.toFixed(1)})`,
+      });
+      this.journal?.logEvent('SERVER_HARD_STOP_ARMED', {
+        positionId: pos.positionId,
+        smartOrderId: res.smartOrderId || null,
+        contractId: pos.contractId,
+        closeSide,
+        quantity: pos.confirmedQty,
+        triggerPrice: pos.hardStop,
+        targetPrice,
+      }, now);
+      return { synced: true, armed: true, smartOrderId: res.smartOrderId || null, triggerPrice: pos.hardStop, targetPrice };
+    }
+
+    const note = res?.requiresTradingToken
+      ? 'Yêu cầu Trading-Token (OTP) cho Smart Order — đang dùng SL Fast-Guard 1.2s'
+      : `Chưa gài được STOP sàn (${res?.error || res?.code || 'unknown'}) — đang dùng SL Fast-Guard 1.2s`;
+    this.positionStore.setBrokerStopMeta({
+      brokerStopOrderId: null,
+      brokerStopTriggerPrice: null,
+      brokerStopQty: 0,
+      brokerHardStopArmed: false,
+      brokerHardStopNote: note,
+    });
+    this.journal?.logEvent('SERVER_HARD_STOP_SKIPPED', {
+      positionId: pos.positionId,
+      reason: res?.error || res?.code || 'SMART_ORDER_FAILED',
+      requiresTradingToken: Boolean(res?.requiresTradingToken),
+    }, now);
+    return { synced: false, armed: false, requiresTradingToken: Boolean(res?.requiresTradingToken), note };
+  }
+
+  async cleanupAllServerStopOrders(contractId = null) {
+    if (typeof this.adapter?.fetchServerStopOrders !== 'function' || typeof this.adapter?.cancelServerStopOrder !== 'function') {
+      return { cleaned: 0, supported: false };
+    }
+    const listRes = await this.adapter.fetchServerStopOrders(contractId).catch(() => null);
+    if (!listRes?.success || !Array.isArray(listRes.data)) {
+      return { cleaned: 0, supported: Boolean(listRes?.supported) };
+    }
+    let cleaned = 0;
+    for (const ord of listRes.data) {
+      if (String(ord.status || '').toLowerCase() === 'pendingtrigger' && ord.id) {
+        const c = await this.adapter.cancelServerStopOrder(ord.id).catch(() => null);
+        if (c?.success) cleaned += 1;
+      }
+    }
+    return { cleaned, supported: true };
   }
 
   setExecutionMode(mode) {
@@ -576,6 +694,9 @@ class OrderCoordinator {
         };
       }
 
+      // Arm server-side hard STOP on Entrade DEMO (non-fatal if unsupported or missing Trading-Token)
+      await this.syncServerHardStop({ force: true }).catch(() => null);
+
       return {
         accepted: true,
         filled: true,
@@ -721,16 +842,106 @@ class OrderCoordinator {
     const pos = { ...this.positionStore.position };
     this._activeCloseEpoch = pos.epoch;
 
-    const closeQty = quantity !== null && quantity !== undefined ? quantity : pos.confirmedQty;
-    if (!Number.isInteger(closeQty) || closeQty <= 0 || closeQty > pos.confirmedQty) {
+    const closeQtyRaw = quantity !== null && quantity !== undefined ? quantity : pos.confirmedQty;
+    if (!Number.isInteger(closeQtyRaw) || closeQtyRaw <= 0 || closeQtyRaw > pos.confirmedQty) {
       return {
         accepted: false,
         state: this.positionStore.state,
         reasonCode: 'INVALID_CLOSE_QUANTITY',
       };
     }
+    let closeQty = closeQtyRaw;
 
     const closeSide = pos.side === 'LONG' ? 'SHORT' : 'LONG';
+
+    // ── RACE-CONDITION DOUBLE-FILL GUARD (User Rule #2) ──
+    // Before sending ANY manual/ExitArbiter close order, cancel the server-side STOP conditional order first!
+    // If cancel fails (because STOP already Triggered on the broker server!), verify deals === 0 and NEVER send a duplicate close!
+    if (pos.brokerStopOrderId && typeof this.adapter?.cancelServerStopOrder === 'function') {
+      const priorStopId = pos.brokerStopOrderId;
+      const cancelStopRes = await this.adapter.cancelServerStopOrder(priorStopId).catch(err => ({ supported: true, success: false, error: err.message }));
+      this.positionStore.setBrokerStopMeta({
+        brokerStopOrderId: null,
+        brokerStopTriggerPrice: null,
+        brokerStopQty: 0,
+        brokerHardStopArmed: false,
+      });
+
+      if (cancelStopRes?.supported && !cancelStopRes?.success) {
+        if (typeof this.reconciler.verifyPostOrderBrokerState === 'function') {
+          const checkStop = await this.reconciler.verifyPostOrderBrokerState({
+            leg: 'EXIT',
+            contractId: pos.contractId,
+            positionSide: pos.side,
+            priorOpenQty: pos.confirmedQty,
+            expectedQty: 0,
+            maxAttempts: 1,
+          });
+          if (checkStop.brokerResponded && checkStop.brokerOpenQty === 0) {
+            const stopFillPx = Number(triggerPrice || pos.hardStop || pos.lastPrice || pos.avgEntryPrice);
+            const orderIntentIdStop = computeOrderIntentId({
+              strategyVersion: pos.strategyVersion || 'v11.1-p0',
+              accountId: this.positionStore.accountId,
+              contractId: pos.contractId,
+              setupId: pos.positionId,
+              action: `SERVER_STOP_FILLED_${priorStopId}`,
+              attempt: 1,
+            });
+            const ledgerStopRes = this.fillLedger.recordExitFill({
+              fillId: `FILL_SSTOP_${priorStopId}_${pos.confirmedQty}`,
+              orderId: String(priorStopId),
+              orderIntentId: orderIntentIdStop,
+              positionId: pos.positionId,
+              contractId: pos.contractId,
+              closeSide,
+              matchedQty: pos.confirmedQty,
+              fillPrice: stopFillPx,
+              fillTs: this.clock.now(),
+              exitTriggerPrice: pos.hardStop,
+              orderSubmitTs: submitTs,
+              reason: `SL cứng sàn Entrade (${priorStopId}) đã kích hoạt khớp`,
+              mfe: pos.mfe,
+              mae: pos.mae,
+            });
+            this.positionStore.beginExitPending({
+              orderIntentId: orderIntentIdStop,
+              action: 'EXIT',
+              positionId: pos.positionId,
+              contractId: pos.contractId,
+              side: closeSide,
+              quantity: pos.confirmedQty,
+              reasonCode: 'SERVER_HARD_STOP_TRIGGERED',
+            });
+            this.positionStore.confirmFullClose('SERVER_HARD_STOP_TRIGGERED', {
+              orderIntentId: orderIntentIdStop,
+              orderId: String(priorStopId),
+              fillPrice: stopFillPx,
+              closedQty: pos.confirmedQty,
+              brokerVerified: true,
+            });
+            const summaryStop = this.fillLedger.getSummary();
+            this._emitAsyncAlert({ type: 'CLOSE_CONFIRMED', trade: ledgerStopRes.trade, summary: summaryStop });
+            return {
+              accepted: true,
+              closed: true,
+              closedByServerStop: true,
+              partial: false,
+              brokerVerified: true,
+              closedQty: pos.confirmedQty,
+              residualQty: 0,
+              fillPrice: stopFillPx,
+              trade: ledgerStopRes.trade,
+              state: OMS_STATES.FLAT,
+              reasonCode: 'SERVER_HARD_STOP_TRIGGERED',
+            };
+          }
+          if (checkStop.brokerResponded && checkStop.brokerOpenQty > 0 && checkStop.brokerOpenQty < pos.confirmedQty) {
+            closeQty = Math.min(closeQty, checkStop.brokerOpenQty);
+          }
+        }
+      }
+    }
+
     const attempt = (pos.closeAttempts || 0) + 1;
     if (this.positionStore.position) {
       this.positionStore.position.closeAttempts = attempt;
@@ -1056,6 +1267,10 @@ class OrderCoordinator {
         closedQty,
         reason: 'PARTIAL_CLOSE_RESIDUAL_RETAINED',
       });
+      // Re-arm server hard STOP immediately when caller isn't updating SL right after TP1/TP2 milestone
+      if (!Number.isFinite(newHardStop)) {
+        await this.syncServerHardStop({ force: true }).catch(() => null);
+      }
       this._emitAsyncAlert({
         type: 'CLOSE_PARTIAL',
         trade: ledgerRes.trade,

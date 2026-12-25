@@ -88,6 +88,7 @@ class EntradeClient {
     this.tokenExpiresAt = null;
     this._loginPromise = null;
     this.investorId = this.credentials.investorId ?? null;
+    this.investorAccountId = this.credentials.investorAccountIdDemo ?? null;
     this.bankMarginPortfolioId = this.credentials.bankMarginPortfolioId || 34;
     this.insecureTlsRequested = Boolean(
       options.insecureTls === true ||
@@ -120,8 +121,12 @@ class EntradeClient {
 
     const cfg = { timeout: 10000, ...rest };
     try {
-      if (method.toLowerCase() === 'post') {
+      const m = method.toLowerCase();
+      if (m === 'post') {
         return await axios.post(url, data, cfg);
+      }
+      if (m === 'delete') {
+        return await axios.delete(url, cfg);
       }
       return await axios.get(url, cfg);
     } catch (error) {
@@ -328,6 +333,9 @@ class EntradeClient {
 
       const orderSecure = Number(data.orderSecure || 0) || 0;
       const derivativeDealSecure = Number(data.derivativeDealSecure || 0) || 0;
+      if (data.id && Number.isSafeInteger(Number(data.id))) {
+        this.investorAccountId = Number(data.id);
+      }
 
       return {
         success: true,
@@ -559,6 +567,163 @@ class EntradeClient {
         statusCode: error.response?.status ?? null,
         error: errData?.message || error.message,
         detail: errData ? { message: errData.message, code: errData.code } : null,
+      };
+    }
+  }
+
+  /**
+   * Đặt lệnh điều kiện SL cứng trực tiếp trên máy chủ Entrade DEMO (papertrade-smart-order/orders).
+   * - Giảm tối đa trượt giá khi thị trường giật nhanh (vd Short 1668 -> SL 1672, kéo vọt 1670 -> 1674).
+   * - Chỉ chạy DEMO, cấm chart alias VN30F1M.
+   */
+  async placeSmartStopOrder({
+    symbol,
+    side,
+    quantity,
+    triggerPrice,
+    targetPrice,
+    expiredTime = null,
+  } = {}) {
+    try {
+      this._assertSafetyGuards();
+    } catch (guardErr) {
+      return { success: false, code: guardErr.code, error: guardErr.message };
+    }
+    const cleanSym = typeof symbol === 'string' ? symbol.trim().toUpperCase() : '';
+    if (!entradeConfig.isBrokerVerifiedContractSymbol(cleanSym)) {
+      return {
+        success: false,
+        code: 'INVALID_CONTRACT_SYMBOL',
+        error: `Rejected invalid contract symbol "${symbol || ''}" for smart STOP order`,
+      };
+    }
+
+    const rawSide = String(side || '').trim().toUpperCase();
+    const targetSide = (rawSide === 'LONG' || rawSide === 'NB') ? 'NB' : ((rawSide === 'SHORT' || rawSide === 'NS') ? 'NS' : null);
+    const trig = Number(triggerPrice);
+    const tgt = Number(targetPrice);
+    const qty = Number(quantity);
+    if (!targetSide || !Number.isInteger(qty) || qty <= 0 || !Number.isFinite(trig) || trig <= 0 || !Number.isFinite(tgt) || tgt <= 0) {
+      return { success: false, code: 'INVALID_SMART_ORDER_PARAMS', error: 'Invalid smart STOP order params' };
+    }
+
+    if (!this.token || this.isTokenNearExpiry()) {
+      const login = await this.ensureValidToken(false);
+      if (!login.success) {
+        return { success: false, code: login.code || 'LOGIN_FAILED', error: login.error };
+      }
+    }
+
+    if (!this.investorAccountId) {
+      await this.getAccountBalance().catch(() => null);
+    }
+    const accountId = this.investorAccountId || this.credentials.investorAccountIdDemo || this.investorId;
+    const condition = targetSide === 'NB' ? `>= ${trig.toFixed(1)}` : `<= ${trig.toFixed(1)}`;
+    const vnToday = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const defaultExpired = `${vnToday}T14:30:00+07:00`;
+
+    const headers = {
+      Authorization: `Bearer ${this.token}`,
+      'Content-Type': 'application/json',
+      'User-Agent': 'Mozilla/5.0',
+    };
+    if (this.credentials.tradingToken) {
+      headers['Trading-Token'] = this.credentials.tradingToken;
+    }
+
+    const url = this.config.smartOrdersUrl || 'https://services.entrade.com.vn/papertrade-smart-order/orders';
+    try {
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'post',
+        url,
+        data: {
+          investorId: String(this.investorId),
+          investorAccountId: Number(accountId),
+          bankMarginPortfolioId: this.bankMarginPortfolioId,
+          symbol: cleanSym,
+          condition,
+          targetPrice: Number(tgt.toFixed(1)),
+          targetSide,
+          targetQuantity: qty,
+          type: 'STOP',
+          expiredTime: expiredTime || defaultExpired,
+        },
+        timeout: 10000,
+        headers,
+      }), { allowRetry: false, allowAuthReloginOnPost: true });
+
+      const smartOrderId = String(res.data?.id ?? res.data?.orderId ?? res.data?.data?.id ?? '');
+      return {
+        success: Boolean(smartOrderId) || res.status === 200 || res.status === 201,
+        smartOrderId: smartOrderId || null,
+        raw: res.data,
+      };
+    } catch (error) {
+      const status = Number(error.response?.status || 0);
+      const errMsg = error.response?.data?.message || error.message || '';
+      const requiresTradingToken = status === 401 || status === 403 || /trading.?token|otp/i.test(String(errMsg));
+      return {
+        success: false,
+        code: error.code || 'SMART_ORDER_FAILED',
+        statusCode: status || null,
+        requiresTradingToken,
+        error: errMsg,
+      };
+    }
+  }
+
+  async getSmartOrders({ symbol = null } = {}) {
+    try {
+      this._assertSafetyGuards();
+      if (!this.investorId || !this.token) {
+        return { success: false, code: !this.token ? 'NO_ACTIVE_TOKEN' : 'MISSING_INVESTOR_ID', data: [] };
+      }
+      const url = `${this.config.smartOrdersUrl || 'https://services.entrade.com.vn/papertrade-smart-order/orders'}?investorId=${this.investorId}&_start=0&_end=50`;
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'get',
+        url,
+        timeout: 10000,
+        headers: {
+          Authorization: `Bearer ${this.token}`,
+          'User-Agent': 'Mozilla/5.0',
+        },
+      }), { allowRetry: true });
+      const list = Array.isArray(res.data?.data) ? res.data.data : (Array.isArray(res.data) ? res.data : []);
+      const filtered = symbol
+        ? list.filter(o => String(o.symbol || '').toUpperCase() === String(symbol).trim().toUpperCase())
+        : list;
+      return { success: true, data: filtered };
+    } catch (error) {
+      return { success: false, code: error.code || 'SMART_ORDERS_FETCH_FAILED', error: error.message, data: [] };
+    }
+  }
+
+  async cancelSmartOrder(smartOrderId) {
+    if (!smartOrderId) return { success: false, code: 'MISSING_SMART_ORDER_ID' };
+    try {
+      this._assertSafetyGuards();
+      const url = `${this.config.smartOrdersUrl || 'https://services.entrade.com.vn/papertrade-smart-order/orders'}/${encodeURIComponent(String(smartOrderId))}`;
+      const headers = {
+        Authorization: `Bearer ${this.token}`,
+        'User-Agent': 'Mozilla/5.0',
+      };
+      if (this.credentials.tradingToken) {
+        headers['Trading-Token'] = this.credentials.tradingToken;
+      }
+      const res = await this._requestWithAuthRetry(() => this._http({
+        method: 'delete',
+        url,
+        timeout: 10000,
+        headers,
+      }), { allowRetry: true });
+      return { success: true, smartOrderId: String(smartOrderId), data: res.data };
+    } catch (error) {
+      return {
+        success: false,
+        smartOrderId: String(smartOrderId),
+        code: error.code || 'CANCEL_SMART_ORDER_FAILED',
+        statusCode: error.response?.status ?? null,
+        error: error.response?.data?.message || error.message,
       };
     }
   }

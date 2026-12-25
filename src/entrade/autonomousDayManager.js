@@ -328,9 +328,11 @@ class AutonomousDayManager {
     if (recon.state === OMS_STATES.OPEN && this.activePosition) {
       this.profitGuard = new ProfitLockGuard(this.activePosition, this.oms.riskGate.rules);
       this.exitArbiter.resetEpochTracking();
+      await this.oms.coordinator.syncServerHardStop?.({ force: true }).catch(() => null);
     } else {
       this.profitGuard = null;
       this.exitArbiter.resetEpochTracking();
+      await this.oms.coordinator.cleanupAllServerStopOrders?.().catch(() => null);
     }
 
     const exposureNote = this.activePosition
@@ -445,6 +447,7 @@ ${sideBanner}${suffix}
 📌 <b>Hợp đồng:</b> <code>${pos.contractId}</code> | <b>Khớp:</b> <b>${pos.confirmedQty} HĐ</b>${partial ? ' <i>(Khớp một phần)</i>' : ''}${refPart}
 🎯 <b>Giá khớp xác nhận:</b> <code>${entry.toFixed(1)}</code> (Signal: <code>${pos.signalPrice.toFixed(1)}</code>)
 🛡️ <b>SL (Hard / Soft):</b> <code>${pos.hardStop.toFixed(1)}</code> (-${riskPts}đ) / <code>${pos.softStop.toFixed(1)}</code>
+${pos.brokerHardStopArmed ? `🔒 <b>SL Cứng sàn Entrade:</b> <code>${pos.brokerHardStopNote || `Đã gài STOP #${pos.brokerStopOrderId}`}</code>` : `⚡ <b>Bảo vệ SL:</b> <code>Fast-Guard 1.2s${pos.brokerHardStopNote ? ` (${pos.brokerHardStopNote})` : ''}</code>`}
 🎯 <b>Kế hoạch chốt lời (TP):</b>
 • <b>TP1 (+${tp1Pts.toFixed(1)}đ):</b> <code>${tp1Px.toFixed(1)}</code> → ${tp1Line}
 • <b>TP2 (+${tp2Pts.toFixed(1)}đ):</b> <code>${tp2Px.toFixed(1)}</code> → ${tp2Line}
@@ -949,6 +952,7 @@ ${nextActionLine}
       const isLong = pos.side === 'LONG';
       const lockedPts = (isLong ? pos.hardStop - pos.avgEntryPrice : pos.avgEntryPrice - pos.hardStop).toFixed(1);
       this._lastStatusReportAt = this.clock.now();
+      await this.oms.coordinator.syncServerHardStop?.().catch(() => null);
       this._dispatchBackgroundLog(
         `🔒 [EXIT ARBITER NGẦM] ${pos.side} ${pos.contractId} @ ${pos.avgEntryPrice.toFixed(1)} -> Nâng HardStop v${pos.stopVersion}: ${pos.hardStop.toFixed(1)} (${Number(lockedPts) >= 0 ? '+' : ''}${lockedPts}đ | ${decision.reasonText || decision.reasonCode})`
       );
@@ -1162,6 +1166,7 @@ ${nextActionLine}
           reason: reason || closeMeta.reasonCode || 'TP_PARTIAL_MOVE_SL',
           observedAt: obsTs,
         });
+        await this.oms.coordinator.syncServerHardStop?.({ force: true }).catch(() => null);
       }
       this._dispatchNotiNonBlocking(
         this._formatPartialCloseMessage(trade, res, closeMeta, this.activePosition, summary)
@@ -1587,6 +1592,9 @@ ${nextActionLine}
     }
 
     const eod = await this.oms.coordinator.flattenEndOfDay({ referencePrice: lastPrice });
+    if (eod.verifiedFlat) {
+      await this.oms.coordinator.cleanupAllServerStopOrders?.().catch(() => null);
+    }
     const summary = eod.summary;
 
     if (Number.isFinite(this.initialEquity)) {

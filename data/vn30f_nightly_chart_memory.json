@@ -1,85 +1,92 @@
 {
-  "learnedAt": "2026-12-24T14:07:04.267Z",
+  "learnedAt": "2026-12-25T12:47:20.042Z",
   "windowLabel": "NIGHTLY_22H_23H_CHART_LEARNING",
   "chartSource": "LIVE_API_VPS_VNDIRECT_ENTRADE",
   "contractStartDate": "2026-12-18",
-  "latestSessionDate": "2026-12-24",
-  "sessionsStudied": 5,
+  "latestSessionDate": "2026-12-25",
+  "sessionsStudied": 6,
   "backtestSummary": {
     "fromDate": "2026-12-18",
-    "toDate": "2026-12-24",
-    "totalTrades": 23,
-    "wins": 9,
-    "losses": 14,
-    "winRatePct": 39.1,
-    "totalNetPts": 6.4,
-    "totalNetVnd": 20000,
-    "profitFactor": 1.12,
-    "stopHuntVictims": 7,
-    "stopHuntVictimRatePct": 30.4,
-    "fakeoutsDetected": 152,
-    "realBreakouts": 207,
+    "toDate": "2026-12-25",
+    "totalTrades": 16,
+    "wins": 7,
+    "losses": 9,
+    "winRatePct": 43.8,
+    "totalNetPts": 2,
+    "totalNetVnd": 1000000,
+    "profitFactor": 1.06,
+    "stopHuntVictims": 4,
+    "stopHuntVictimRatePct": 25,
+    "fakeoutsDetected": 92,
+    "realBreakouts": 252,
     "sessionSplit": {
       "morning": {
-        "trades": 13,
-        "wins": 2,
-        "netPts": -26
+        "trades": 10,
+        "wins": 5,
+        "netPts": 7.5
       },
       "afternoon": {
-        "trades": 10,
-        "wins": 7,
-        "netPts": 32.4
+        "trades": 6,
+        "wins": 2,
+        "netPts": -5.5
       }
     },
     "bySetup": {
-      "STOP_HUNT_RECLAIM_SHORT": {
-        "trades": 10,
-        "wins": 5,
-        "losses": 5,
-        "netPts": 12.1,
-        "winRatePct": 50
-      },
-      "FIBO_ZONE": {
+      "EARLY_DOMINANCE": {
         "trades": 2,
-        "wins": 1,
-        "losses": 1,
-        "netPts": 6.2,
-        "winRatePct": 50
-      },
-      "STOP_HUNT_RECLAIM_LONG": {
-        "trades": 2,
-        "wins": 0,
-        "losses": 2,
-        "netPts": -10,
-        "winRatePct": 0
-      },
-      "SWING_LOWER_HIGH": {
-        "trades": 5,
         "wins": 2,
-        "losses": 3,
-        "netPts": 1.8,
-        "winRatePct": 40
+        "losses": 0,
+        "netPts": 10.9,
+        "winRatePct": 100
       },
-      "UPTHRUST": {
+      "TREND_PULLBACK": {
+        "trades": 8,
+        "wins": 2,
+        "losses": 6,
+        "netPts": -11.1,
+        "winRatePct": 25
+      },
+      "STOP_HUNT_RECLAIM_SHORT": {
         "trades": 1,
         "wins": 0,
         "losses": 1,
-        "netPts": -6.2,
+        "netPts": -5.6,
         "winRatePct": 0
+      },
+      "SWING_LOWER_HIGH": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 10,
+        "winRatePct": 100
       },
       "EXHAUSTION": {
         "trades": 1,
         "wins": 0,
         "losses": 1,
-        "netPts": -1.7,
+        "netPts": -2.5,
         "winRatePct": 0
       },
-      "BREAKOUT_RETEST": {
-        "trades": 2,
-        "wins": 1,
+      "IMPULSE_THRUST_1800": {
+        "trades": 1,
+        "wins": 0,
         "losses": 1,
-        "netPts": 4.2,
-        "winRatePct": 50
+        "netPts": -4.9,
+        "winRatePct": 0
+      },
+      "UPTHRUST": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 2.2,
+        "winRatePct": 100
+      },
+      "SPRING": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 3,
+        "winRatePct": 100
       }
     },
     "perDay": [
@@ -91,47 +98,57 @@
         "netPoints": 7.9,
         "netVnd": 3950000,
         "stopHuntVictims": 0,
-        "fakeoutsOnChart": 21
+        "fakeoutsOnChart": 6
       },
       {
         "date": "2026-12-21",
-        "trades": 4,
-        "wins": 2,
-        "losses": 2,
-        "netPoints": 17.2,
-        "netVnd": 5420000,
-        "stopHuntVictims": 1,
-        "fakeoutsOnChart": 39
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPoints": 7.9,
+        "netVnd": 3950000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 12
       },
       {
         "date": "2026-12-22",
-        "trades": 7,
-        "wins": 2,
-        "losses": 5,
-        "netPoints": -11.6,
-        "netVnd": -5800000,
+        "trades": 4,
+        "wins": 1,
+        "losses": 3,
+        "netPoints": -4,
+        "netVnd": -2000000,
         "stopHuntVictims": 2,
-        "fakeoutsOnChart": 30
+        "fakeoutsOnChart": 19
       },
       {
         "date": "2026-12-23",
-        "trades": 6,
-        "wins": 2,
-        "losses": 4,
-        "netPoints": -5.4,
-        "netVnd": -2700000,
+        "trades": 4,
+        "wins": 1,
+        "losses": 3,
+        "netPoints": -9.6,
+        "netVnd": -4800000,
         "stopHuntVictims": 2,
-        "fakeoutsOnChart": 36
+        "fakeoutsOnChart": 19
       },
       {
         "date": "2026-12-24",
-        "trades": 5,
+        "trades": 2,
+        "wins": 1,
+        "losses": 1,
+        "netPoints": 0,
+        "netVnd": 0,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 14
+      },
+      {
+        "date": "2026-12-25",
+        "trades": 4,
         "wins": 2,
-        "losses": 3,
-        "netPoints": -1.7,
-        "netVnd": -850000,
-        "stopHuntVictims": 2,
-        "fakeoutsOnChart": 26
+        "losses": 2,
+        "netPoints": -0.2,
+        "netVnd": -100000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 22
       }
     ]
   },
@@ -144,22 +161,23 @@
   "smartMoneyReference": {
     "role": "REFERENCE_ONLY_NO_LOCK",
     "note": "OI, Khối Ngoại & Tự Doanh chỉ dùng tham khảo bối cảnh, ưu tiên tuyệt đối hành động giá & cung cầu trên biểu đồ.",
-    "totalOI": 31484,
+    "totalOI": 37347,
     "oiPositionState": "NEUTRAL",
-    "foreignNetSession": -3712,
+    "foreignNetSession": 1178,
     "cumulativeForeignNet": -8448,
-    "tuDoanhNetSession": 1299,
+    "tuDoanhNetSession": -412,
     "cumulativeTuDoanhNet": 2957,
-    "referenceBias": "LEAN_SHORT",
+    "referenceBias": "LEAN_LONG",
     "lastOiRecordDate": "26/11/2026"
   },
   "setupConfidenceOverlay": {
-    "STOP_HUNT_RECLAIM_SHORT": 2,
-    "FIBO_ZONE": 2,
-    "STOP_HUNT_RECLAIM_LONG": 0,
+    "EARLY_DOMINANCE": 3,
+    "TREND_PULLBACK": -3,
+    "STOP_HUNT_RECLAIM_SHORT": 0,
     "SWING_LOWER_HIGH": 0,
-    "UPTHRUST": 0,
     "EXHAUSTION": 0,
-    "BREAKOUT_RETEST": 2
+    "IMPULSE_THRUST_1800": 0,
+    "UPTHRUST": 0,
+    "SPRING": 0
   }
 }

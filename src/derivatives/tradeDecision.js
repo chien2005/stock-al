@@ -185,8 +185,78 @@ function detectPlaybookSetup(params) {
     pillarAnalysis = null,
   } = params;
 
-  // 0.0. ƯU TIÊN SỐ 1: SĂN HẬU QUÉT SL GIẢ (STOP-HUNT RECLAIM / SWING FAILURE PATTERN ĐỈNH 1-2 / ĐÁY 1-2)
-  if (breakoutAuth?.counterStrikeSignal && breakoutAuth.counterStrikeSignal.direction === direction) {
+  // 0.0. CẤM tuyệt đối tạo setup ngược sóng trong nhịp nghỉ cầu/cung mạnh (User Rule #3 & #6)
+  const rwSetup = flowData?.rollingWave || null;
+  const isBullRestBlock = direction === 'SHORT' && Boolean(rwSetup?.isBullishRestPullback);
+  const isBearRestBlock = direction === 'LONG' && Boolean(rwSetup?.isBearishRestPullback);
+
+  // 0.0a. XUNG LỰC ĐẨY >= 1,800 HĐ (User Rule #5 — Bắt sóng cầu vào / cung ra sớm ngay từ gốc sóng)
+  if (candle && Array.isArray(allCandles) && allCandles.length >= 4) {
+    const climaxChk = evaluateClimaxAndExtensionGuard({
+      candle,
+      allCandles,
+      direction,
+      marketStructureData,
+      indicators,
+      timeframe: '1M',
+    });
+    const ema20Chk = marketStructureData?.ema20 ?? indicators?.ma20 ?? null;
+    const withinSafeEma = !ema20Chk || Math.abs(candle.close - ema20Chk) < 4.2;
+
+    const rightSideOfEma = direction === 'LONG'
+      ? (!ema20Chk || candle.close >= ema20Chk - 0.3)
+      : (!ema20Chk || candle.close <= ema20Chk + 0.3);
+    const waveNotOpposing = direction === 'LONG'
+      ? rwSetup?.activeWave !== 'STRONG_SUPPLY_WAVE'
+      : rwSetup?.activeWave !== 'STRONG_DEMAND_WAVE';
+
+    if (climaxChk.allowed && withinSafeEma) {
+      if (direction === 'LONG' && rwSetup?.demandThrust1800Now && rightSideOfEma && waveNotOpposing) {
+        return {
+          type: 'IMPULSE_THRUST_1800',
+          label: `🚀 XUNG LỰC CẦU ≥1.8k HĐ (${rwSetup.demandThrustNowObj?.thrustVol || candle.volume} HĐ)`,
+          quality: 'EXCELLENT',
+          slAnchor: rwSetup.demandThrustNowObj?.originPrice ?? _barLow(candle),
+          skipRetestStaging: false,
+          description: 'Nến/cụm nến 1p đẩy xanh liên tiếp với dòng tiền cầu ≥1.800 HĐ dứt khoát từ nền.',
+        };
+      }
+      if (direction === 'SHORT' && rwSetup?.supplyThrust1800Now && rightSideOfEma && waveNotOpposing) {
+        return {
+          type: 'IMPULSE_THRUST_1800',
+          label: `🚀 XUNG LỰC CUNG ≥1.8k HĐ (${rwSetup.supplyThrustNowObj?.thrustVol || candle.volume} HĐ)`,
+          quality: 'EXCELLENT',
+          slAnchor: rwSetup.supplyThrustNowObj?.originPrice ?? _barHigh(candle),
+          skipRetestStaging: false,
+          description: 'Nến/cụm nến 1p đẩy đỏ liên tiếp với áp lực cung ≥1.800 HĐ dứt khoát.',
+        };
+      }
+      // 0.0b. BẬT LẠI SAU NHỊP NGHỈ CẦU/CUNG MẠNH (User Rule #3 & #6)
+      if (direction === 'LONG' && rwSetup?.bullishPullbackResumeNow) {
+        return {
+          type: 'TREND_PULLBACK',
+          label: `🌊 CẦU TIẾP DIỄN SAU NHỊP NGHỈ (Cầu/Cung 15p: ${rwSetup.ratio15}x)`,
+          quality: 'EXCELLENT',
+          slAnchor: Math.min(...allCandles.slice(-4).map(_barLow)),
+          skipRetestStaging: true,
+          description: 'Đã có lực cầu tích lũy 15–25p mạnh, giá nghỉ vol thấp rồi bật xanh trở lại.',
+        };
+      }
+      if (direction === 'SHORT' && rwSetup?.bearishPullbackResumeNow) {
+        return {
+          type: 'TREND_PULLBACK',
+          label: `🌊 CUNG TIẾP DIỄN SAU NHỊP HỒI (Cầu/Cung 15p: ${rwSetup.ratio15}x)`,
+          quality: 'EXCELLENT',
+          slAnchor: Math.max(...allCandles.slice(-4).map(_barHigh)),
+          skipRetestStaging: true,
+          description: 'Đã có áp lực cung tích lũy 15–25p mạnh, giá hồi vol thấp rồi đạp đỏ trở lại.',
+        };
+      }
+    }
+  }
+
+  // 0.0c. ƯU TIÊN SỐ 1: SĂN HẬU QUÉT SL GIẢ (STOP-HUNT RECLAIM / SWING FAILURE PATTERN ĐỈNH 1-2 / ĐÁY 1-2)
+  if (!isBullRestBlock && !isBearRestBlock && breakoutAuth?.counterStrikeSignal && breakoutAuth.counterStrikeSignal.direction === direction) {
     const cs = breakoutAuth.counterStrikeSignal;
     return {
       type: cs.type,
@@ -330,7 +400,7 @@ function detectPlaybookSetup(params) {
         const notAgainstPillars = !pillarAnalysis || (isLongDir ? !pillarAnalysis.isAlignedWithShort : !pillarAnalysis.isAlignedWithLong);
         const hasValidTechReason = techCatalyst1_KeyZoneReversal || techCatalyst2_StructuralBosVwap || techCatalyst3_TrendAlignedOrigin;
 
-        if (hasValidTechReason && counterTrendAllowed && technicalCues >= 2 && volActive && notAgainstPillars) {
+        if (!isBullRestBlock && !isBearRestBlock && hasValidTechReason && counterTrendAllowed && technicalCues >= 2 && volActive && notAgainstPillars) {
           return {
             type: 'EARLY_DOMINANCE',
             label: `⚡ CHỦ ĐỘNG GỐC SÓNG ${direction} (${cueLabels.slice(0, 2).join(' + ')})`,
@@ -390,7 +460,7 @@ function detectPlaybookSetup(params) {
   }
 
   // 0b. SWING PATTERN (Đỉnh sau thấp hơn / Đáy sau cao hơn / 2 Đỉnh / 2 Đáy) — tránh mua/bán rượt khi quá xa EMA20
-  if (swingPattern && swingPattern.direction === direction) {
+  if (!isBullRestBlock && !isBearRestBlock && swingPattern && swingPattern.direction === direction) {
     const extDist = ema20 ? Math.abs(candle.close - ema20) : 0;
     if (extDist <= 3.5) {
       return {
@@ -593,6 +663,52 @@ function calculateConfidence(params) {
   //  chỉ điều chỉnh điểm mềm linh động + neo SL ngoài cụm Đỉnh 1-2 / Đáy 1-2 + thưởng lớn khi Săn Hậu Quét SL!)
   // ═════════════════════════════════════════════════════════════
   let layer0HardBlock = null;
+  const rwScore = flowData?.rollingWave || null;
+  const liveFlowScore = flowData?.liveOrderFlow || null;
+  const isImpulseThrust = setupInfo?.type === 'IMPULSE_THRUST_1800';
+  const isPredictiveReversalSetup = Boolean(
+    predictiveSignal &&
+    predictiveSignal.direction === direction &&
+    ['SPRING', 'UPTHRUST', 'EXHAUSTION'].includes(predictiveSignal.type)
+  );
+
+  // User Rule #3 & #6: Cấm đánh ngược sóng khi lực cầu/cung tích lũy 15–25p đang áp đảo & đây chỉ là nhịp nghỉ vol thấp!
+  if (!isLong && rwScore?.isBullishRestPullback) {
+    layer0HardBlock = `🚫 CẤM SHORT NHỊP NGHỈ CẦU MẠNH: Lực cầu tích lũy 15–25p (${rwScore.ratio15}x, +${rwScore.netMove15}đ) & khớp lệnh vẫn áp đảo — cây giảm chỉ là nhịp nghỉ vol thấp!`;
+  } else if (isLong && rwScore?.isBearishRestPullback) {
+    layer0HardBlock = `🚫 CẤM LONG NHỊP HỒI YẾU TRONG SÓNG XẢ: Lực cung tích lũy 15–25p (${rwScore.ratio15}x, ${rwScore.netMove15}đ) đang đè mạnh — nhịp hồi chưa có cầu thật!`;
+  }
+
+  // User Rule #1: Chặn mở lệnh / phá biên Sideway khi Vol nến 1p < 800 HĐ (áp dụng cho cả STOP_HUNT_RECLAIM trong vùng nhiễu Sideway!)
+  if (!layer0HardBlock && !isPredictiveReversalSetup) {
+    const swGate = evaluateSidewayVolumeGate({
+      candle,
+      allCandles,
+      direction,
+      marketStructureData,
+      dominanceResult,
+      flowData,
+      setupInfo,
+    });
+    if (!swGate.allowed) {
+      layer0HardBlock = swGate.reason;
+    }
+  }
+
+  // User Rule #4: Chặn Long đỉnh cao trào mua (1678) / Short đáy cao trào bán (1654) & đuổi quá xa EMA20/VWAP
+  if (!layer0HardBlock && !isPredictiveReversalSetup) {
+    const climaxGate = evaluateClimaxAndExtensionGuard({
+      candle,
+      allCandles,
+      direction,
+      marketStructureData,
+      indicators,
+      timeframe: '1M',
+    });
+    if (!climaxGate.allowed) {
+      layer0HardBlock = climaxGate.reason;
+    }
+  }
 
   if (isStopHuntReclaim) {
     score += 18;
@@ -797,7 +913,7 @@ function calculateConfidence(params) {
     const isConfirmedBreakout = marketStructureData.structuralBreak === 'CONFIRMED_BREAKOUT';
     const distSup = supportPrice ? Math.abs(candle.close - supportPrice) : 999;
     const distRes = resistPrice ? Math.abs(candle.close - resistPrice) : 999;
-    const isStructuredContinuation = ['TREND_PULLBACK', 'EARLY_DOMINANCE', 'TREND_CONTINUATION', 'BREAKOUT_RETEST'].includes(setupInfo?.type) ||
+    const isStructuredContinuation = ['TREND_PULLBACK', 'EARLY_DOMINANCE', 'TREND_CONTINUATION', 'BREAKOUT_RETEST', 'IMPULSE_THRUST_1800'].includes(setupInfo?.type) ||
       Boolean(setupInfo?.type?.startsWith('SWING_'));
 
     if (isLong && (currentZone === 'AT_SUPPORT' || isConfirmedBreakout || setupInfo?.type === 'FIBO_ZONE' || setupInfo?.type === 'TREND_CONTINUATION' || (isPredictiveReversal && predictiveSignal.type === 'SPRING'))) {
@@ -916,6 +1032,46 @@ function calculateConfidence(params) {
     } else if (!isLong && isFlowTopAbs) {
       layer3Score += 7;
       reasons.push('⚡ Tín hiệu HẤP THỤ ĐỈNH: Tay to chặn xả dập tắt lực mua');
+    }
+  }
+
+  // B2. Xung lực đẩy >= 1,800 HĐ & Biến thiên khớp lệnh SSI trượt 1p/3p + VPS Kê chờ (User Rule #5 & #6)
+  if (isImpulseThrust) {
+    layer3Score += 12;
+    reasons.push(`🚀 ${setupInfo.label}`);
+  } else if (
+    (isLong && rwScore?.bullishPullbackResumeNow) ||
+    (!isLong && rwScore?.bearishPullbackResumeNow)
+  ) {
+    layer3Score += 10;
+    reasons.push(`🌊 Nhịp nghỉ vol thấp hoàn tất — ${direction} tiếp diễn theo sóng tích lũy 15–25p`);
+  }
+
+  if (liveFlowScore?.ssiMetrics) {
+    const ssiImp = liveFlowScore.ssiMetrics.ssiImpulse;
+    if ((isLong && ssiImp === 'DEMAND_SURGING') || (!isLong && ssiImp === 'SUPPLY_SURGING')) {
+      layer3Score += 8;
+      reasons.push(`🔥 SSI Delta 1p/3p tăng tốc cùng chiều (${liveFlowScore.ssiMetrics.longPct}%L / ${liveFlowScore.ssiMetrics.shortPct}%S | Δ1p: ${liveFlowScore.ssiMetrics.longPctShift1m >= 0 ? '+' : ''}${liveFlowScore.ssiMetrics.longPctShift1m}%L)`);
+    } else if ((isLong && ssiImp === 'SUPPLY_SURGING') || (!isLong && ssiImp === 'DEMAND_SURGING')) {
+      layer3Score -= 10;
+      warnings.push(`⚠️ SSI Delta 1p/3p đang đi ngược chiều (${liveFlowScore.ssiMetrics.longPct}%L / ${liveFlowScore.ssiMetrics.shortPct}%S | Δ1p: ${liveFlowScore.ssiMetrics.longPctShift1m >= 0 ? '+' : ''}${liveFlowScore.ssiMetrics.longPctShift1m}%L)`);
+      if (!layer0HardBlock && !isPredictiveReversalSetup) {
+        layer0HardBlock = `🚫 SSI Delta 1p–3p đang ${isLong ? 'xả cung' : 'kéo cầu'} ngược chiều tín hiệu (${liveFlowScore.ssiMetrics.longPct}%L / ${liveFlowScore.ssiMetrics.shortPct}%S | Δ1p: ${liveFlowScore.ssiMetrics.longPctShift1m >= 0 ? '+' : ''}${liveFlowScore.ssiMetrics.longPctShift1m}%L) — Đứng ngoài!`;
+      }
+    }
+  }
+
+  if (liveFlowScore?.vpsMetrics) {
+    const qBias = liveFlowScore.vpsMetrics.queueBias;
+    if ((isLong && qBias === 'BID_SUPPORT_QUEUED') || (!isLong && qBias === 'ASK_PRESSURE_QUEUED')) {
+      layer3Score += 4;
+      reasons.push(`📥 VPS Kê chờ ủng hộ ${direction} (${liveFlowScore.vpsMetrics.bidPct}%L / ${liveFlowScore.vpsMetrics.askPct}%S)`);
+    } else if (
+      (!isLong && liveFlowScore.vpsMetrics.bidPct >= 62) ||
+      (isLong && liveFlowScore.vpsMetrics.askPct >= 62)
+    ) {
+      layer3Score -= 6;
+      warnings.push(`⚠️ VPS Tường kê ngược chiều rất dày (${liveFlowScore.vpsMetrics.bidPct}%L / ${liveFlowScore.vpsMetrics.askPct}%S)`);
     }
   }
 
@@ -1158,24 +1314,23 @@ function calculateConfidence(params) {
       }
     }
 
-    // C. Vùng dãn quá xa VWAP & Đuổi sóng quá đà khỏi EMA20 (tránh mua đỉnh HH/HL, bán đáy LH/LL)
+    // C. Vùng dãn quá xa VWAP & Đuổi sóng quá đà khỏi EMA20 (User Rule #4 — chặn Long đỉnh 1678 / Short đáy 1654 không phụ thuộc RSI!)
     if (marketStructureData.ema20 && !isPredictiveReversal) {
       const emaDist = price - marketStructureData.ema20;
-      if (isLong && emaDist >= 4.5 && (rsiVal === null || rsiVal >= 63)) {
+      if (isLong && emaDist >= 4.5) {
         hardBlockReason = `⚠️ Giá đã chạy quá xa EMA20 (+${emaDist.toFixed(1)}đ, RSI ${rsiVal?.toFixed(1) || 'N/A'}) — Chờ nhịp hồi về EMA20/Fibo mới LONG!`;
-      } else if (!isLong && emaDist <= -4.5 && (rsiVal === null || rsiVal <= 37)) {
+      } else if (!isLong && emaDist <= -4.5) {
         hardBlockReason = `⚠️ Giá đã rơi quá xa EMA20 (-${Math.abs(emaDist).toFixed(1)}đ, RSI ${rsiVal?.toFixed(1) || 'N/A'}) — Chờ nhịp hồi về EMA20/Fibo mới SHORT!`;
       }
     }
 
     if (marketStructureData.vwap) {
       const vwapDiff = price - marketStructureData.vwap;
-      const trend5mAlign = (isLong && indicators?.mtfContext?.trend5m === 'BULL') || (!isLong && indicators?.mtfContext?.trend5m === 'BEAR');
-      const vwapCap = trend5mAlign ? 14.0 : 9.0;
-      if (!isLong && vwapDiff <= -vwapCap && !hardBlockReason && (rsiVal === null || rsiVal <= 28)) {
-        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) & RSI quá bán — ĐỨNG NGOÀI.`;
-      } else if (isLong && vwapDiff >= vwapCap && !hardBlockReason && (rsiVal === null || rsiVal >= 72)) {
-        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) & RSI quá mua — ĐỨNG NGOÀI.`;
+      const vwapCap = 8.5;
+      if (!isLong && vwapDiff <= -vwapCap && !hardBlockReason && !isPredictiveReversal) {
+        hardBlockReason = `⚠️ Giá đã rơi quá xa VWAP (-${Math.abs(vwapDiff).toFixed(1)}đ) — Chờ nhịp hồi mới xét SHORT.`;
+      } else if (isLong && vwapDiff >= vwapCap && !hardBlockReason && !isPredictiveReversal) {
+        hardBlockReason = `⚠️ Giá đã rướn quá xa VWAP (+${vwapDiff.toFixed(1)}đ) — Chờ nhịp nghỉ mới xét LONG.`;
       }
     }
   }
@@ -1285,7 +1440,7 @@ function calculateConfidence(params) {
   else { level = 'VERY_LOW'; levelEmoji = '🚫'; }
 
   const criticalWarnings = warnings.filter(w => w.includes('🚨') || w.includes('💀'));
-  const baseMinConfReq = (isStopHuntReclaim || setupInfo?.type === 'EARLY_DOMINANCE' || setupInfo?.type === 'SPRING' || setupInfo?.type === 'UPTHRUST')
+  const baseMinConfReq = (isStopHuntReclaim || isImpulseThrust || setupInfo?.type === 'EARLY_DOMINANCE' || setupInfo?.type === 'SPRING' || setupInfo?.type === 'UPTHRUST')
     ? 56
     : ((setupInfo?.type === 'TREND_FOLLOWING' || setupInfo?.type === 'SWING_DOUBLE_TOP' || setupInfo?.type === 'SWING_DOUBLE_BOTTOM' || setupInfo?.type === 'FAILED_BREAKOUT') ? 68 : 60);
   // Sau 14:19 (14:20-14:24): chậm lại, nâng chuẩn tin cậy tối thiểu lên 72%
@@ -1984,15 +2139,44 @@ function evaluatePendingRetestWatch(watch, {
       : Number(orderbook.askPct || 0) > 64 && Number(orderbook.totalPending || 0) > 0
   );
 
-  // Closed bar turn confirmation helper
+  // Closed bar turn confirmation helper (chặn lỗi 09:20 mở LONG ngay trên cây ĐỎ Shooting Star râu trên 2.0đ!)
   const barConfirmsTurn = (minWick) => {
     if (!latestBar) return true;
     const isGreen = _barIsGreen(latestBar);
-    const wick = isShort
-      ? (Number.isFinite(Number(latestBar.upperWick)) ? Number(latestBar.upperWick) : (_barHigh(latestBar) - Math.max(_barOpen(latestBar), _barClose(latestBar))))
-      : (Number.isFinite(Number(latestBar.lowerWick)) ? Number(latestBar.lowerWick) : (Math.min(_barOpen(latestBar), _barClose(latestBar)) - _barLow(latestBar)));
-    return isShort ? (!isGreen || wick >= minWick) : (isGreen || wick >= minWick);
+    const barO = _barOpen(latestBar);
+    const barC = _barClose(latestBar);
+    const barH = _barHigh(latestBar);
+    const barL = _barLow(latestBar);
+    const barBody = Math.abs(barC - barO);
+    const upperWick = Number.isFinite(Number(latestBar.upperWick)) ? Number(latestBar.upperWick) : (barH - Math.max(barO, barC));
+    const lowerWick = Number.isFinite(Number(latestBar.lowerWick)) ? Number(latestBar.lowerWick) : (Math.min(barO, barC) - barL);
+    if (!isShort) {
+      if (isGreen) return upperWick <= Math.max(1.2, barBody * 1.6);
+      return lowerWick >= Math.max(minWick, 1.0) && lowerWick > upperWick * 1.3 && barBody <= 0.6;
+    }
+    if (!isGreen) return lowerWick <= Math.max(1.2, barBody * 1.6);
+    return upperWick >= Math.max(minWick, 1.0) && upperWick > lowerWick * 1.3 && barBody <= 0.6;
   };
+
+  // Chặn xác nhận Retest trên nến Sideway vol mỏng < 800 HĐ (trừ khi đã quá hạn timeout thì CANCEL bên dưới)
+  const sidewayRetestLowVol = Boolean(
+    dominanceDayType === 'SIDEWAY' &&
+    latestBar &&
+    Number(latestBar.volume || 0) < 800
+  );
+  const maxBarsCapEarly = Number.isInteger(watch.maxBarsObserved) && watch.maxBarsObserved > 0 ? watch.maxBarsObserved : 2;
+  if (sidewayRetestLowVol) {
+    if (elapsedMs > watch.maxWaitMs || watch.barsObserved >= maxBarsCapEarly) {
+      return {
+        action: 'CANCEL',
+        scenario: 'WATCH_TIMEOUT_REASSESS',
+        reasonCode: 'RETEST_TIMEOUT_NO_ROLLOVER',
+        reasonLabel: RETEST_SCENARIO_LABELS.WATCH_TIMEOUT_REASSESS,
+        stats,
+      };
+    }
+    return { action: 'WAIT', reasonCode: 'SIDEWAY_RETEST_BAR_VOL_UNDER_800', stats };
+  }
 
   // Scenario B (~25%): Weak pullback (15%-65% price, <=65% vol) + roll-over turn
   const reqTurnB = Math.max(0.35, Math.min(0.85, Number((impulseRangePts * 0.18).toFixed(2))));
@@ -2097,10 +2281,202 @@ function evaluatePendingRetestWatch(watch, {
   return { action: 'WAIT', reasonCode: 'WAITING_RETEST_CONFIRMATION', stats };
 }
 
+/**
+ * User Rule #1: Bộ lọc Volume vùng Sideway & Phá biên Sideway (chống dính SL liên tục khi vol mỏng <800 HĐ).
+ * - Không mở lệnh vùng Sideway khi nến 1p < 800 HĐ (trừ 3 nến cùng màu liên tiếp cộng lại >= 2.000 HĐ).
+ * - Khi phá biên hộp Sideway hoặc ngay tâm POC: bắt buộc 1 nến cùng màu >= 1.000 HĐ HOẶC 3 nến cùng màu >= 2.000 HĐ.
+ * - KHÔNG khóa các điểm vào Pullback trong sóng Trend đã có xung lực >= 1.800 HĐ trước đó!
+ */
+function evaluateSidewayVolumeGate({
+  candle,
+  allCandles = [],
+  direction,
+  marketStructureData = null,
+  dominanceResult = null,
+  flowData = null,
+  setupInfo = null,
+} = {}) {
+  if (!candle) return { allowed: true, singleBarOver1k: false, threeConsecutiveOver2k: false };
+  const isLong = direction === 'LONG';
+  const rw = flowData?.rollingWave || null;
+
+  // Không bóp chết điểm vào Pullback thuận sóng lớn đã có lực đẩy >= 1,800 HĐ trước đó
+  if (
+    (isLong && rw?.bullishPullbackResumeNow) ||
+    (!isLong && rw?.bearishPullbackResumeNow) ||
+    setupInfo?.type === 'IMPULSE_THRUST_1800'
+  ) {
+    return { allowed: true, singleBarOver1k: Number(candle.volume || 0) >= 1000, threeConsecutiveOver2k: false, trendPullbackBypass: true };
+  }
+
+  const tailWithCur = Array.isArray(allCandles) ? allCandles.slice() : [];
+  if (tailWithCur.length === 0 || tailWithCur[tailWithCur.length - 1] !== candle) {
+    const last = tailWithCur[tailWithCur.length - 1];
+    if (!last || last.timestamp !== candle.timestamp || last.close !== candle.close) {
+      tailWithCur.push(candle);
+    }
+  }
+
+  const prior15 = tailWithCur.slice(-16, -1);
+  const priorBoxHigh = prior15.length >= 8 ? Math.max(...prior15.map(_barHigh)) : null;
+  const priorBoxLow = prior15.length >= 8 ? Math.min(...prior15.map(_barLow)) : null;
+  const priorBoxSpan = (priorBoxHigh !== null && priorBoxLow !== null) ? (priorBoxHigh - priorBoxLow) : 99;
+
+  const isSidewayRegime = (
+    dominanceResult?.dayType === 'SIDEWAY' ||
+    priorBoxSpan <= 4.8 ||
+    (Number.isFinite(flowData?.efficiency?.value) && flowData.efficiency.value < 0.36)
+  );
+  const isBreakingSidewayBox = Boolean(
+    priorBoxSpan <= 5.5 &&
+    ((isLong && candle.close >= priorBoxHigh - 0.2) || (!isLong && candle.close <= priorBoxLow + 0.2))
+  );
+  const pocPx = marketStructureData?.volumeProfile?.poc;
+  const nearPocChop = Boolean(isSidewayRegime && Number.isFinite(pocPx) && Math.abs(candle.close - pocPx) <= 1.2);
+
+  const curVol = Math.max(0, Number(candle.volume || 0));
+  const sameColorNow = isLong ? _barIsGreen(candle) : !_barIsGreen(candle);
+  const singleBarOver1k = sameColorNow && curVol >= 1000;
+
+  const last3 = tailWithCur.slice(-3);
+  const threeConsecutiveOver2k = Boolean(
+    last3.length === 3 &&
+    last3.every(b => (isLong ? _barIsGreen(b) : !_barIsGreen(b))) &&
+    last3.reduce((s, b) => s + Math.max(0, Number(b.volume || 0)), 0) >= 2000
+  );
+
+  if (isSidewayRegime || isBreakingSidewayBox) {
+    if (curVol < 800 && !threeConsecutiveOver2k) {
+      return {
+        allowed: false,
+        reasonCode: 'SIDEWAY_VOL_BELOW_800',
+        reason: `🚫 Vùng Sideway Vol nến 1p chỉ ${Math.round(curVol)} HĐ (< 800 HĐ, chưa có 3 nến cùng màu ≥ 2.000 HĐ) — Không mở lệnh tránh nhiễu SL!`,
+        singleBarOver1k,
+        threeConsecutiveOver2k,
+      };
+    }
+    if ((isBreakingSidewayBox || nearPocChop) && !singleBarOver1k && !threeConsecutiveOver2k) {
+      return {
+        allowed: false,
+        reasonCode: 'SIDEWAY_BREAK_NEEDS_1K_OR_3BAR_2K',
+        reason: `🚫 Phá biên/giữa tâm Sideway chưa đủ lực (${Math.round(curVol)} HĐ — cần 1 nến ≥ 1.000 HĐ hoặc 3 nến cùng màu ≥ 2.000 HĐ)!`,
+        singleBarOver1k,
+        threeConsecutiveOver2k,
+      };
+    }
+  }
+
+  return {
+    allowed: true,
+    isSidewayRegime,
+    isBreakingSidewayBox,
+    singleBarOver1k,
+    threeConsecutiveOver2k,
+  };
+}
+
+/**
+ * User Rule #4: Chặn Long đỉnh cao trào mua (1678) / Short đáy cao trào bán (1654) & đuổi quá xa EMA20/VWAP.
+ */
+function evaluateClimaxAndExtensionGuard({
+  candle,
+  allCandles = [],
+  direction,
+  marketStructureData = null,
+  indicators = null,
+  timeframe = '1M',
+} = {}) {
+  if (!candle) return { allowed: true };
+  const isLong = direction === 'LONG';
+  const bars = Array.isArray(allCandles) && allCandles.length > 0 ? allCandles : [candle];
+  const tail30 = bars.slice(-30);
+  const low30 = Math.min(...tail30.map(_barLow));
+  const high30 = Math.max(...tail30.map(_barHigh));
+  const runUp30 = candle.close - low30;
+  const runDown30 = high30 - candle.close;
+
+  const vwap = marketStructureData?.vwap ?? null;
+  const ema20 = marketStructureData?.ema20 ?? indicators?.ma20 ?? null;
+  const ema9 = indicators?.ema9 ?? marketStructureData?.ema9 ?? null;
+
+  const recent4 = bars.slice(-4);
+  const priorForBase = bars.slice(-24, -4);
+  const volBase20 = priorForBase.length >= 5
+    ? Math.max(1000, priorForBase.reduce((s, b) => s + Math.max(0, Number(b.volume || 0)), 0) / priorForBase.length)
+    : 1200;
+  const climaxVolThreshold = Math.max(2600, volBase20 * 2.15);
+
+  if (isLong) {
+    const hasRecentBuyingClimax = recent4.some(b => (
+      _barIsGreen(b) &&
+      Number(b.volume || 0) >= climaxVolThreshold &&
+      (
+        (_barHigh(b) - low30) >= 8.0 ||
+        (ema20 !== null && (_barHigh(b) - ema20) >= 3.8) ||
+        (vwap !== null && (_barHigh(b) - vwap) >= 6.5)
+      )
+    )) || (timeframe === '5M' && Number(candle.volume || 0) >= 9500 && runUp30 >= 9.0);
+
+    if (hasRecentBuyingClimax) {
+      return {
+        allowed: false,
+        reasonCode: 'ANTI_BUYING_CLIMAX_TOP',
+        reason: `🚫 CẤM LONG ĐỈNH CAO TRÀO MUA (Buying Climax sau nhịp kéo +${runUp30.toFixed(1)}đ) — Tránh đu đỉnh thanh khoản!`,
+      };
+    }
+
+    if (
+      (ema20 !== null && (candle.close - ema20) >= 4.5) ||
+      (vwap !== null && (candle.close - vwap) >= 8.5) ||
+      (runUp30 >= 12.5 && (ema9 === null || (candle.close - ema9) >= 2.2))
+    ) {
+      return {
+        allowed: false,
+        reasonCode: 'OVEREXTENDED_LONG_CHASE',
+        reason: `🚫 Giá đã kéo quá xa nền/EMA20/VWAP (+${runUp30.toFixed(1)}đ) — Chờ nhịp nghỉ hồi về hỗ trợ mới xét LONG!`,
+      };
+    }
+  } else {
+    const hasRecentSellingClimax = recent4.some(b => (
+      !_barIsGreen(b) &&
+      Number(b.volume || 0) >= climaxVolThreshold &&
+      (
+        (high30 - _barLow(b)) >= 8.0 ||
+        (ema20 !== null && (ema20 - _barLow(b)) >= 3.8) ||
+        (vwap !== null && (vwap - _barLow(b)) >= 6.5)
+      )
+    )) || (timeframe === '5M' && Number(candle.volume || 0) >= 9500 && runDown30 >= 9.0);
+
+    if (hasRecentSellingClimax) {
+      return {
+        allowed: false,
+        reasonCode: 'ANTI_SELLING_CLIMAX_BOTTOM',
+        reason: `🚫 CẤM SHORT ĐÁY CAO TRÀO BÁN (Selling Climax sau nhịp đạp -${runDown30.toFixed(1)}đ) — Tránh bán đáy thanh khoản!`,
+      };
+    }
+
+    if (
+      (ema20 !== null && (ema20 - candle.close) >= 4.5) ||
+      (vwap !== null && (vwap - candle.close) >= 8.5) ||
+      (runDown30 >= 12.5 && (ema9 === null || (ema9 - candle.close) >= 2.2))
+    ) {
+      return {
+        allowed: false,
+        reasonCode: 'OVEREXTENDED_SHORT_CHASE',
+        reason: `🚫 Giá đã rơi quá xa nền/EMA20/VWAP (-${runDown30.toFixed(1)}đ) — Chờ nhịp hồi mới xét SHORT!`,
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
 module.exports = {
   detectVSAPatterns,
   detectPlaybookSetup,
   calculateConfidence,
+  evaluateSidewayVolumeGate,
+  evaluateClimaxAndExtensionGuard,
   generateTradePlan,
   buildSeniorReasoning,
   RETEST_SCENARIO_LABELS,

@@ -228,6 +228,11 @@ class PositionStore {
       isOvernightRestored: Boolean(isOvernightRestored),
       postOpenPriceSynced: postOpenPriceSynced !== null ? Boolean(postOpenPriceSynced) : !Boolean(isOvernightRestored),
       brokerDealVerified: Boolean(brokerDealVerified),
+      brokerStopOrderId: null,
+      brokerStopTriggerPrice: null,
+      brokerStopQty: 0,
+      brokerHardStopArmed: false,
+      brokerHardStopNote: null,
       firstFillTs: this.position?.firstFillTs || effectiveFillTs,
       fillTs: effectiveFillTs,
       signalPrice: Number.isFinite(signalPrice) ? signalPrice : avgEntryPrice,
@@ -474,6 +479,23 @@ class PositionStore {
   markPostOpenPriceSynced() {
     if (!this.position) return false;
     this.position.postOpenPriceSynced = true;
+    this._persistToDisk();
+    return true;
+  }
+
+  setBrokerStopMeta({
+    brokerStopOrderId = null,
+    brokerStopTriggerPrice = null,
+    brokerStopQty = 0,
+    brokerHardStopArmed = false,
+    brokerHardStopNote = null,
+  } = {}) {
+    if (!this.position) return false;
+    this.position.brokerStopOrderId = brokerStopOrderId || null;
+    this.position.brokerStopTriggerPrice = Number.isFinite(Number(brokerStopTriggerPrice)) ? Number(brokerStopTriggerPrice) : null;
+    this.position.brokerStopQty = Number.isInteger(brokerStopQty) ? brokerStopQty : 0;
+    this.position.brokerHardStopArmed = Boolean(brokerHardStopArmed);
+    this.position.brokerHardStopNote = brokerHardStopNote || null;
     this._persistToDisk();
     return true;
   }

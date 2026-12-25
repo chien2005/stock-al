@@ -746,11 +746,22 @@ async function runHistoricalSelfBacktest({
         const msData = intradayOnly.length > 5
           ? marketStructure.buildPriceMap({ intradayF1M: rawSlice })
           : null;
-        const flowCombined = intradayOnly.length > 5 ? {
-          ...flowEngine.analyzeFlow(rawSlice),
-          absorption: flowEngine.detectAbsorption(rawSlice),
-          supplyDemandMTF: flowEngine.analyzeMultiTFSupplyDemand(rawSlice),
-        } : null;
+        const flowCombined = intradayOnly.length > 5 ? (() => {
+          const baseFlow = flowEngine.analyzeFlow(rawSlice);
+          const efficiency = flowEngine.calculateEfficiency(rawSlice);
+          const rollingWaveBase = flowEngine.analyzeRollingWaveAndThrust(rawSlice, null);
+          const estFlowRegime = rollingWaveBase.activeWave === 'STRONG_DEMAND_WAVE'
+            ? 'STRONG_DEMAND_INFLOW'
+            : (rollingWaveBase.activeWave === 'STRONG_SUPPLY_WAVE' ? 'STRONG_SUPPLY_OUTFLOW' : 'NEUTRAL');
+          const rollingWave = flowEngine.analyzeRollingWaveAndThrust(rawSlice, { flowRegime: estFlowRegime });
+          return {
+            ...baseFlow,
+            absorption: flowEngine.detectAbsorption(rawSlice),
+            supplyDemandMTF: flowEngine.analyzeMultiTFSupplyDemand(rawSlice),
+            efficiency,
+            rollingWave,
+          };
+        })() : null;
 
         const ema9Arr = _calcEMA(closes, 9);
         const ema21Arr = _calcEMA(closes, 21);
@@ -853,9 +864,21 @@ async function runHistoricalSelfBacktest({
           }
         }
 
-        const dir = bAuth.counterStrikeSignal?.direction
-          || pred?.signal?.direction
-          || (candle.isGreen ? 'LONG' : 'SHORT');
+        const rwBt = flowCombined?.rollingWave || null;
+        let dir;
+        if (bAuth.counterStrikeSignal?.direction && !(bAuth.counterStrikeSignal.direction === 'SHORT' && rwBt?.isBullishRestPullback) && !(bAuth.counterStrikeSignal.direction === 'LONG' && rwBt?.isBearishRestPullback)) {
+          dir = bAuth.counterStrikeSignal.direction;
+        } else if (pred?.signal?.direction) {
+          dir = pred.signal.direction;
+        } else if (rwBt?.demandThrust1800Now || rwBt?.bullishPullbackResumeNow) {
+          dir = 'LONG';
+        } else if (rwBt?.supplyThrust1800Now || rwBt?.bearishPullbackResumeNow) {
+          dir = 'SHORT';
+        } else if ((rwBt?.isBullishRestPullback && !candle.isGreen) || (rwBt?.isBearishRestPullback && candle.isGreen)) {
+          continue;
+        } else {
+          dir = candle.isGreen ? 'LONG' : 'SHORT';
+        }
         if (!dominanceClassifier.isDirectionAllowed(dir).allowed) continue;
 
         const setupInfo = tradeDecision.detectPlaybookSetup({
@@ -868,6 +891,25 @@ async function runHistoricalSelfBacktest({
           breakoutAuth: bAuth,
           indicators,
         });
+        const swGateBt = tradeDecision.evaluateSidewayVolumeGate({
+          candle,
+          allCandles: intradayOnly,
+          direction: dir,
+          marketStructureData: msData,
+          dominanceResult: domRes,
+          flowData: flowCombined,
+          setupInfo,
+        });
+        if (!swGateBt.allowed) continue;
+        const climaxGateBt = tradeDecision.evaluateClimaxAndExtensionGuard({
+          candle,
+          allCandles: intradayOnly,
+          direction: dir,
+          marketStructureData: msData,
+          indicators,
+          timeframe: '1M',
+        });
+        if (!climaxGateBt.allowed) continue;
         const dec = tradeDecision.calculateConfidence({
           candle,
           allCandles: intradayOnly,

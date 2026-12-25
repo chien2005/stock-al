@@ -743,7 +743,7 @@ test('MTL rejection automatically falls back to Auto-Price Marketable LO (entry 
   await manager.onPriceTick(1774.6, { observedAt: nowTs });
   assert.equal(placedOrders[4].orderType, 'MTL');
   assert.equal(placedOrders[5].orderType, 'LO');
-  assert.equal(placedOrders[5].price, 1776.1, 'SL close SHORT auto-LO should be triggerPrice + 1.5đ');
+  assert.equal(placedOrders[5].price, 1776.6, 'SL close SHORT auto-LO should be triggerPrice + 2.0đ');
   assert.equal(manager.activePosition, null);
   assert.equal(manager.omsState, 'FLAT');
 });
@@ -1850,7 +1850,7 @@ test('Execution Optimization: Milestone tolerance (±0.2đ) for TP1/TP2/TP3 + MO
   assert.deepEqual(submittedTypes, [
     { orderType: 'MOK', price: null },
     { orderType: 'MTL', price: null },
-    { orderType: 'LO', price: 1764.1 },
+    { orderType: 'LO', price: 1764.6 },
   ]);
 });
 

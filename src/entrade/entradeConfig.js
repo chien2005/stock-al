@@ -253,7 +253,10 @@ const riskRules = {
     : 0.2,                      // Sai số quanh mốc TP1/TP2/TP3 & 50% SL (mặc định ±0.2đ tránh hụt kèo 1-2 tick)
   entryAutoLoSlippagePts: 0.6,  // Đệm giá LO tự động khi mở lệnh (0.6đ quanh vùng vào để khớp dứt khoát)
   tpAutoLoSlippagePts: 0.6,     // Đệm giá LO tự động khi chốt TP1/TP2/TP3 & hạ 50% SL (khớp nhanh quanh mốc)
-  slAutoLoSlippagePts: 1.5,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (thoát chắc chắn 100%, chống kéo giật treo lệnh)
+  slAutoLoSlippagePts: 2.0,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (2.0đ chống trượt mạnh như 1670 -> 1674)
+  enableBrokerServerHardStop: parseBoolFlag(process.env.V11_ENABLE_BROKER_HARD_STOP, true),
+  fastProximityStopDistPts: 2.0, // Khi giá cách HardStop <= 2.0đ -> chuyển nhịp poll 1.2s
+  fastProximityTickMs: 1200,
 
   minInitialSL: 3.5,
   maxInitialSL: 5.8,
@@ -289,6 +292,7 @@ const entradeConfig = {
     DEMO: {
       baseUrl: 'https://services.entrade.com.vn/papertrade-entrade-api',
       ordersUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/orders',
+      smartOrdersUrl: 'https://services.entrade.com.vn/papertrade-smart-order/orders',
       dealsUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/deals',
       accountUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/investors/${investorId}/investor_account`,
       balanceUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/account_balances/${investorId}`,
@@ -302,6 +306,7 @@ const entradeConfig = {
     return {
       username: cleanEnvString(process.env.ENTRADE_USERNAME),
       password: cleanEnvString(process.env.ENTRADE_PASSWORD),
+      tradingToken: cleanEnvString(process.env.ENTRADE_TRADING_TOKEN) || null,
       investorId: parsedInvestorId,
       investorIdFromEnv: Number.isSafeInteger(parsedInvestorId),
       investorAccountIdDemo: parseOptionalInt(process.env.ENTRADE_ACCOUNT_ID_DEMO),

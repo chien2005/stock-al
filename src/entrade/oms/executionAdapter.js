@@ -120,7 +120,7 @@ class EntradeDemoExecutionAdapter {
     this.accountId = options.accountId || 'ENTRADE_DEMO';
     // Unverified broker capabilities explicitly false (Section 11.2)
     this.capabilities = Object.freeze({
-      supportsServerStop: false,
+      supportsServerStop: typeof client?.placeSmartStopOrder === 'function',
       supportsReduceOnly: false,
       supportsOrderStream: false,
       supportsClientOrderId: false,
@@ -219,6 +219,37 @@ class EntradeDemoExecutionAdapter {
     } catch (err) {
       return { supported: true, cancelled: false, error: err.message };
     }
+  }
+
+  async placeServerStopOrder({ contractId, closeSide, quantity, triggerPrice, targetPrice, expiredTime = null } = {}) {
+    if (typeof this.client?.placeSmartStopOrder !== 'function') {
+      return { supported: false, success: false, reasonCode: 'SERVER_STOP_NOT_SUPPORTED' };
+    }
+    const res = await this.client.placeSmartStopOrder({
+      symbol: contractId,
+      side: closeSide,
+      quantity,
+      triggerPrice,
+      targetPrice,
+      expiredTime,
+    });
+    return { supported: true, ...res };
+  }
+
+  async cancelServerStopOrder(smartOrderId) {
+    if (!smartOrderId || typeof this.client?.cancelSmartOrder !== 'function') {
+      return { supported: false, success: false, reasonCode: 'CANCEL_SERVER_STOP_NOT_SUPPORTED' };
+    }
+    const res = await this.client.cancelSmartOrder(smartOrderId);
+    return { supported: true, ...res };
+  }
+
+  async fetchServerStopOrders(contractId = null) {
+    if (typeof this.client?.getSmartOrders !== 'function') {
+      return { supported: false, success: false, data: [] };
+    }
+    const res = await this.client.getSmartOrders({ symbol: contractId });
+    return { supported: true, ...res };
   }
 }
 

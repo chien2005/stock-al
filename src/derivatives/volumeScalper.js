@@ -490,6 +490,8 @@ const _state = {
   lastPillarAnalysis: null,      // Cache trạng thái 7 trụ gần nhất
   lastMarketStructure: null,     // Cache Price Map (VWAP/POC/VAH/VAL)
   lastLiquidityInfo: null,       // Cache tốc độ & dự phóng thanh khoản
+  lastLiveOrderFlow: null,       // Cache SSI Delta trượt 1p/3p/5p + VPS Kê chờ
+  lastLiveFlowUpdatedAt: 0,      // Throttle fastTick cập nhật liveOrderFlow mỗi 12s
   // Quant v8.0 Predictive & Dominance
   lastDominanceResult: null,     // Phân loại Dominance (STRONG_BULL, STRONG_BEAR, SIDEWAY...)
   lastPredictiveAnalysis: null,  // Tín hiệu đón đầu thanh khoản (Spring, Upthrust, Quiet Accumulation...)
@@ -1216,7 +1218,10 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       const absorption = flowEngine.detectAbsorption(rawIntraday1m);
       const liquiditySweep = marketStructureData?.levels ? flowEngine.detectLiquiditySweep(rawIntraday1m, marketStructureData.levels) : null;
       const supplyDemandMTF = flowEngine.analyzeMultiTFSupplyDemand(rawIntraday1m);
-      flowCombined = { ...flowData, absorption, liquiditySweep, supplyDemandMTF };
+      const efficiency = flowEngine.calculateEfficiency(rawIntraday1m);
+      const liveOrderFlow = extraData.liveOrderFlow || _state.lastLiveOrderFlow || null;
+      const rollingWave = flowEngine.analyzeRollingWaveAndThrust(rawIntraday1m, liveOrderFlow);
+      flowCombined = { ...flowData, absorption, liquiditySweep, supplyDemandMTF, efficiency, liveOrderFlow, rollingWave };
       _state.lastFlow = flowCombined;
     } catch (e) {
       console.error('   ⚠️ [Scalper] Lỗi analyzeFlow:', e.message);
@@ -1812,9 +1817,15 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       return;
     }
 
-    // Hướng đề xuất: ƯU TIÊN 0 là Săn Hậu Quét SL (Fake Breakout Reclaim), ƯU TIÊN 1 là Đón đầu (Predictive), ƯU TIÊN 2 là Momentum nến
+    // Hướng đề xuất:
+    //   ƯU TIÊN 0: Săn Hậu Quét SL (Fake Breakout Reclaim)
+    //   ƯU TIÊN 1: Đón đầu (Predictive)
+    //   ƯU TIÊN 2: Xung lực đẩy >= 1,800 HĐ / Bật lại sau nhịp nghỉ sóng cầu-cung mạnh (User Rule #3, #5, #6)
+    //   Chặn đề xuất ngược sóng khi đang nghỉ chỉnh vol thấp trong sóng cầu/cung mạnh!
+    //   ƯU TIÊN 3: Momentum nến
     let proposedDirection = null;
     let isPredictiveTrigger = false;
+    const rwNow = flowCombined?.rollingWave || null;
 
     if (breakoutAuth?.counterStrikeSignal) {
       proposedDirection = breakoutAuth.counterStrikeSignal.direction;
@@ -1824,6 +1835,24 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
       proposedDirection = predictiveAnalysis.signal.direction;
       isPredictiveTrigger = true;
       console.log(`   🎯 [Scalper 1M] TÍN HIỆU ĐÓN ĐẦU: ${predictiveAnalysis.signal.type} -> ${proposedDirection} (Conf: ${predictiveAnalysis.signal.confidence}%)`);
+    } else if (rwNow?.demandThrust1800Now || rwNow?.bullishPullbackResumeNow) {
+      proposedDirection = 'LONG';
+      console.log(`   🚀 [Scalper 1M] ĐỊNH HƯỚNG CẦU MẠNH -> LONG (${rwNow.summaryText})`);
+    } else if (rwNow?.supplyThrust1800Now || rwNow?.bearishPullbackResumeNow) {
+      proposedDirection = 'SHORT';
+      console.log(`   🚀 [Scalper 1M] ĐỊNH HƯỚNG CUNG MẠNH -> SHORT (${rwNow.summaryText})`);
+    } else if (rwNow?.isBullishRestPullback && !candle.isGreen) {
+      _recordDiagBlock('BULL_WAVE_REST_WAIT_LONG');
+      _state.position = 'NONE';
+      _state.marketState = 'STAND_ASIDE';
+      _state.standAsideReason = '🟡 Đang nghỉ chỉnh vol thấp trong sóng cầu mạnh — Chờ cây xanh bật lại Long, CẤM Short ngược!';
+      return;
+    } else if (rwNow?.isBearishRestPullback && candle.isGreen) {
+      _recordDiagBlock('BEAR_WAVE_REST_WAIT_SHORT');
+      _state.position = 'NONE';
+      _state.marketState = 'STAND_ASIDE';
+      _state.standAsideReason = '🟡 Đang hồi nhẹ vol thấp trong sóng cung mạnh — Chờ cây đỏ đạp lại Short, CẤM Long ngược!';
+      return;
     } else {
       proposedDirection = candle.isGreen ? 'LONG' : 'SHORT';
     }
@@ -2410,6 +2439,21 @@ async function fastTickCycle() {
 
     // Gọi Tape Reading & Volume Acceleration Engine xử lý gia tốc dồn dập & bẫy lật màu
     tapeAccelerationEngine.onFastTick({ ...futuresPrice, time: now }).catch(e => console.error('   ⚠️ [TapeEngine] tick error:', e.message));
+
+    // Cập nhật bộ nhớ trượt SSI 1p/3p/5p + VPS Kê chờ (throttle 12s để bám sát tốc độ đổi % khớp & tường kê)
+    if (now - (_state.lastLiveFlowUpdatedAt || 0) >= 12000) {
+      _state.lastLiveFlowUpdatedAt = now;
+      try {
+        _state.lastLiveOrderFlow = orderFlowTracker.recordAndAnalyzeRealtimeFlow({
+          rawSsiFlow: _state.lastSsiFlow || null,
+          orderbook: futuresPrice.orderbook || null,
+          totalLot: Number(futuresPrice.lot || 0),
+          nowMs: now,
+          timeLabel: getVnTimeHHMMSS(),
+          tradingDate: new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' }),
+        });
+      } catch (_) { /* non-blocking */ }
+    }
 
     // Đồng bộ giám sát PnL, TP1/TP2/TP3 & ExitArbiter theo thời gian thực trên Entrade Demo + tự động giải cứu lệnh pending
     try {
@@ -3004,6 +3048,21 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       return;
     }
 
+    // User Rule #4: Chặn Breakout 5M đuổi đỉnh cao trào mua (vd 1678.9, 5M nổ 11,652 HĐ) hoặc đáy cao trào bán!
+    const climax5mCheck = tradeDecision.evaluateClimaxAndExtensionGuard({
+      candle: candle5m,
+      allCandles: _state.processedCandles.length >= 6 ? _state.processedCandles : all5mCandles,
+      direction: dir,
+      marketStructureData: _state.lastMarketStructure,
+      indicators: indicators5m,
+      timeframe: '5M',
+    });
+    if (!climax5mCheck.allowed) {
+      _recordDiagBlock(`5M_${climax5mCheck.reasonCode}`);
+      console.log(`   🚫 [5M Engine] ${climax5mCheck.reason}`);
+      return;
+    }
+
     const decision = tradeDecision.calculateConfidence({
       candle: candle5m,
       allCandles: _state.processedCandles.length >= 6 ? _state.processedCandles : all5mCandles,
@@ -3011,6 +3070,7 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
       indicators: indicators5m,
       marketContext: _state.lastMarketContext,
       marketStructureData: _state.lastMarketStructure,
+      flowData: _state.lastFlow || null,
       pillarAnalysis: _state.lastPillarAnalysis,
       dominanceResult: _state.lastDominanceResult,
       liquidityInfo: _state.lastLiquidityInfo,
@@ -3183,6 +3243,18 @@ async function pollCycle() {
     if (ssiFlow) {
       _state.lastSsiFlow = ssiFlow;
     }
+    try {
+      _state.lastLiveOrderFlow = orderFlowTracker.recordAndAnalyzeRealtimeFlow({
+        rawSsiFlow: ssiFlow || _state.lastSsiFlow || null,
+        orderbook: _state.lastQuote?.orderbook || null,
+        m1Data: rawIntraday1m || null,
+        totalLot: Number(_state.lastQuote?.lot || 0),
+        nowMs: Date.now(),
+        timeLabel: getVnTimeHHMMSS(),
+        tradingDate: new Date().toLocaleDateString('vi-VN', { timeZone: config.timezone || 'Asia/Ho_Chi_Minh' }),
+      });
+      _state.lastLiveFlowUpdatedAt = Date.now();
+    } catch (_) { /* non-blocking */ }
 
     const nowSec = Math.floor(Date.now() / 1000);
 
@@ -3368,7 +3440,15 @@ function start() {
       (dayMgr && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) ||
       _state.position !== 'NONE'
     );
-    const delayMs = !inTradingHours ? 60 * 1000 : (hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS);
+    // User Rule #2 (Fast-Proximity SL Guard 1.2s): khi giá cách hardStop <= 2.0đ (vd Short 1668, SL 1672, giá >= 1670) -> poll 1.2s!
+    let delayMs = !inTradingHours ? 60 * 1000 : (hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS);
+    if (inTradingHours && dayMgr?.activePosition && Number.isFinite(_state.lastQuote?.price) && Number.isFinite(dayMgr.activePosition.hardStop)) {
+      const distToSl = Math.abs(_state.lastQuote.price - dayMgr.activePosition.hardStop);
+      const proxDist = entradeConfig.riskRules.fastProximityStopDistPts ?? 2.0;
+      if (distToSl <= proxDist) {
+        delayMs = entradeConfig.riskRules.fastProximityTickMs ?? 1200;
+      }
+    }
     _state.fastTimer = setTimeout(async () => {
       try {
         if (isTradingDay() && dataFetcher.isMarketHours()) {
@@ -3441,6 +3521,8 @@ function reset() {
   _state.lastPillarAnalysis = null;
   _state.lastMarketStructure = null;
   _state.lastLiquidityInfo = null;
+  _state.lastLiveOrderFlow = null;
+  _state.lastLiveFlowUpdatedAt = 0;
   _state.lastSsiFlow = null;
   _state.lastQuote = null;
   _state.pendingEntryWatch = null;

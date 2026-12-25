@@ -120,14 +120,33 @@ function classifyDominance({
     });
   }
   
-  // Cooldown check: Không phân loại lại quá nhanh TRỪ KHI giá đã cắt ngược VWAP kèm dòng lệnh (recentDeltaSum) đảo chiều mạnh!
+  // Cooldown check: Không phân loại lại quá nhanh TRỪ KHI giá đã cắt ngược VWAP kèm dòng lệnh đảo chiều
+  // HOẶC xuất hiện sóng V-Reversal trượt 15–25p (VD đầu chiều 25/12 từ 1654 kéo thẳng lên 1665!)
   const recentDeltaNow = Number(flowData?.delta?.recentSum || 0);
   const vwapNow = marketStructureData?.vwap || null;
+  const ema20Now = marketStructureData?.ema20 || null;
+  const valNow = marketStructureData?.volumeProfile?.val || null;
+  const vahNow = marketStructureData?.volumeProfile?.vah || null;
+  const activeRollingWave = flowData?.rollingWave?.activeWave || null;
+
+  const vReversalBullUnlock = Boolean(
+    activeRollingWave === 'STRONG_DEMAND_WAVE' &&
+    _classificationState.dominantSide === 'BEAR' &&
+    ((valNow && currentPrice >= valNow) || (ema20Now && currentPrice >= ema20Now) || (vwapNow && currentPrice >= vwapNow - 1.5))
+  );
+  const vReversalBearUnlock = Boolean(
+    activeRollingWave === 'STRONG_SUPPLY_WAVE' &&
+    _classificationState.dominantSide === 'BULL' &&
+    ((vahNow && currentPrice <= vahNow) || (ema20Now && currentPrice <= ema20Now) || (vwapNow && currentPrice <= vwapNow + 1.5))
+  );
+
   const urgentReversalFlip = Boolean(
-    vwapNow &&
-    currentPrice &&
-    ((_classificationState.dominantSide === 'BULL' && currentPrice < vwapNow - 0.8 && recentDeltaNow < -300) ||
-     (_classificationState.dominantSide === 'BEAR' && currentPrice > vwapNow + 0.8 && recentDeltaNow > 300))
+    vReversalBullUnlock ||
+    vReversalBearUnlock ||
+    (vwapNow &&
+      currentPrice &&
+      ((_classificationState.dominantSide === 'BULL' && currentPrice < vwapNow - 0.8 && recentDeltaNow < -300) ||
+       (_classificationState.dominantSide === 'BEAR' && currentPrice > vwapNow + 0.8 && recentDeltaNow > 300)))
   );
 
   if (!urgentReversalFlip && now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {

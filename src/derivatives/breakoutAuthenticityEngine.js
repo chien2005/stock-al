@@ -279,10 +279,11 @@ function evaluateBreakoutAuthenticity({
   if (Number.isFinite(refHigh)) {
     const maxRecent4High = Math.max(...recent4.map(_barHigh));
     const sweepAbovePts = Number((maxRecent4High - refHigh).toFixed(2));
-    // Có ít nhất 1 nến trong 4 nến gần nhất đã nhú vượt qua Đỉnh 1 / cản trên từ 0.2đ -> 4.5đ (hốt ổ SL)
-    const sweptAbove = sweepAbovePts >= 0.2 && sweepAbovePts <= 4.5;
-    // Và nến hiện tại ĐÃ ĐÓNG CỬA CHUI NGƯỢC XUỐNG DƯỚI ĐỈNH 1 (Reclaim Inside) kèm áp lực bán!
-    const reclaimedBelowPeak = curClose <= refHigh - 0.15 && (!_barIsGreen(cur) || curUpperWick >= 0.9);
+    // Có ít nhất 1 nến trong 4 nến gần nhất đã nhú vượt qua Đỉnh 1 / cản trên từ 0.5đ -> 4.5đ (hốt ổ SL thật, lọc nhiễu 2 tick)
+    const sweptAbove = sweepAbovePts >= 0.5 && sweepAbovePts <= 4.5;
+    // Và nến hiện tại ĐÃ ĐÓNG CỬA CHUI NGƯỢC XUỐNG DƯỚI ĐỈNH 1 (Reclaim Inside) kèm dòng tiền & từ chối rõ!
+    const hasReclaimVolBear = curVol >= 900 || volRatio >= 0.85;
+    const reclaimedBelowPeak = curClose <= refHigh - 0.15 && hasReclaimVolBear && ((!_barIsGreen(cur) && curBody >= 0.4) || curUpperWick >= 1.1);
     const notStrongBullAcceptance = !(dominanceResult?.dayType === 'STRONG_BULL' && flowBull && !pillarsRejectLong && curUpperWick < 0.8);
 
     if (sweptAbove && reclaimedBelowPeak && notStrongBullAcceptance) {
@@ -326,8 +327,9 @@ function evaluateBreakoutAuthenticity({
   if (Number.isFinite(refLow)) {
     const minRecent4Low = Math.min(...recent4.map(_barLow));
     const sweepBelowPts = Number((refLow - minRecent4Low).toFixed(2));
-    const sweptBelow = sweepBelowPts >= 0.2 && sweepBelowPts <= 4.5;
-    const reclaimedAboveTrough = curClose >= refLow + 0.15 && (_barIsGreen(cur) || curLowerWick >= 0.9);
+    const sweptBelow = sweepBelowPts >= 0.5 && sweepBelowPts <= 4.5;
+    const hasReclaimVolBull = curVol >= 900 || volRatio >= 0.85;
+    const reclaimedAboveTrough = curClose >= refLow + 0.15 && hasReclaimVolBull && ((_barIsGreen(cur) && curBody >= 0.4) || curLowerWick >= 1.1);
     const notStrongBearAcceptance = !(dominanceResult?.dayType === 'STRONG_BEAR' && flowBear && !pillarsRejectShort && curLowerWick < 0.8);
 
     if (sweptBelow && reclaimedAboveTrough && notStrongBearAcceptance) {
