@@ -8,7 +8,7 @@
  */
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
-const { SEED_INSTRUMENTS, getInstrumentMeta } = require('../config/universeSeed');
+const { SEED_INSTRUMENTS, getInstrumentMeta, mergeDynamicVn30Instruments } = require('../config/universeSeed');
 const { toVnComponents, sessionAt, isTradingDay, isContinuousSession } = require('../core/calendar');
 const {
   refreshDailyCache,
@@ -21,6 +21,11 @@ const {
 const { loadSmartMoneyCache, refreshSmartMoneyCache } = require('../data/smartMoneyProvider');
 const { loadEventsCache, refreshEventsCache, buildEventFlagsBySymbol } = require('../data/eventCalendarService');
 const {
+  loadFundamentalsCache,
+  refreshFundamentalsCache,
+  buildRuntimeMetadataOverrides,
+} = require('../data/fundamentalValuationProvider');
+const {
   loadNewsCatalystCache,
   pollVietnamNewsCatalysts,
   recordPushedBreakingNews,
@@ -29,6 +34,11 @@ const { loadTodayMacroContext, getDerivativesCrossContext } = require('./context
 const { buildActiveUniverse } = require('../engines/universe');
 const { IntradayShockDetector } = require('../engines/intradayShockDetector');
 const { runDecisionPipeline } = require('../engines/decisionEngine');
+const {
+  runMorningTriTierReport,
+  checkAndNotifyIntradayTriTierTriggers,
+} = require('./morningTriTierService');
+const { fetchLiveVN30Symbols } = require('../../vn30Resolver');
 const { evaluateExitForSymbol } = require('../engines/exitEngine');
 const { LedgerService } = require('./ledgerService');
 const { StateStore } = require('./stateStore');
@@ -112,18 +122,22 @@ function buildAtrPctMap(dailyBarsBySymbol = {}) {
 }
 
 async function refreshPreMarketCache(force = true) {
-  console.log('\n🌅 [StockHunter V4.0] Cập nhật Cache 1D + Smart Money 10D + Lịch GDKHQ + Tin Nóng VN...');
-  const symbols = SEED_INSTRUMENTS.map(i => i.symbol);
-  const [cache, smCache, evCache, newsRes] = await Promise.all([
-    refreshDailyCache(SEED_INSTRUMENTS, force),
+  console.log('\n🌅 [StockHunter V6.0] Cập nhật Cache 1D (~3.2 năm) + VN30 Động + Cơ bản/Định giá + Smart Money 10D + GDKHQ + Tin Nóng...');
+  const liveVn30 = await fetchLiveVN30Symbols().catch(() => []);
+  const activeInstruments = mergeDynamicVn30Instruments(liveVn30);
+  const symbols = activeInstruments.map(i => i.symbol);
+  const [cache, fundCache, smCache, evCache, newsRes] = await Promise.all([
+    refreshDailyCache(activeInstruments, force),
+    refreshFundamentalsCache(symbols, force).catch(() => loadFundamentalsCache()),
     refreshSmartMoneyCache(symbols, force).catch(() => loadSmartMoneyCache()),
     refreshEventsCache(symbols, force).catch(() => loadEventsCache()),
     pollVietnamNewsCatalysts({ useAI: true }).catch(() => ({ activeCatalysts: loadNewsCatalystCache().catalysts || [] })),
   ]);
   console.log(
     `   ✅ Cache 1D: ${Object.keys(cache.barsBySymbol || {}).length} mã | ` +
+    `Cơ bản/Sàn: ${Object.keys(fundCache?.bySymbol || {}).length} mã | ` +
     `SmartMoney: ${Object.keys(smCache?.foreignBySymbol || {}).length} mã | ` +
-    `Sự kiện sắp tới: ${(evCache?.events || []).length} | ` +
+    `Sự kiện: ${(evCache?.events || []).length} | ` +
     `Tin nóng 24h: ${(newsRes?.activeCatalysts || []).length}`
   );
   return cache;
@@ -203,7 +217,13 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEarlyR
   const smCache = loadSmartMoneyCache();
   const evCache = loadEventsCache();
   const newsCache = loadNewsCatalystCache();
-  const metadataBySymbol = buildEventFlagsBySymbol(evCache.events || [], asOf);
+  const fundCache = loadFundamentalsCache();
+  const eventFlags = buildEventFlagsBySymbol(evCache.events || [], asOf);
+  const runtimeStatusFlags = buildRuntimeMetadataOverrides(fundCache);
+  const metadataBySymbol = { ...runtimeStatusFlags };
+  for (const [sym, ev] of Object.entries(eventFlags)) {
+    metadataBySymbol[sym] = { ...(metadataBySymbol[sym] || {}), ...ev };
+  }
   const macroContext = loadTodayMacroContext(asOf);
   const derivContext = getDerivativesCrossContext(asOf);
 
@@ -336,6 +356,14 @@ async function runStockHunterScan({ label = null, isMainReport = false, isEarlyR
         stateStore.markSent(radarKey, nowMs);
       }
     }
+
+    // 9d. V6.0: Cảnh báo Tinh gọn khi cổ phiếu chạm đúng Vùng Rũ DNA (Tầng 1) hoặc Vùng Phục Kích Bắt Đáy (Tầng 3) từ kế hoạch 08:10 sáng
+    await checkAndNotifyIntradayTriTierTriggers({
+      quotesBySymbol,
+      stateStore,
+      asOf,
+      sendTelegram: true,
+    }).catch((e) => console.warn('⚠️ [TriTier Intraday Trigger]:', e.message));
   }
 
   return result;
@@ -482,8 +510,20 @@ async function runNewsCatalystPoll({ sendTelegram = false } = {}) {
   }
 }
 
+async function runMorningStockStrategyReport({ label = '08:10 SÁNG', sendTelegram = true, forceRefresh = false } = {}) {
+  return runMorningTriTierReport({
+    label,
+    sendTelegram,
+    forceRefresh,
+    ledgerService: getLedgerService(),
+    stateStore: getStateStore(),
+    agentBridge: getAgentMemoryBridge(),
+  });
+}
+
 module.exports = {
   runStockHunterScan,
+  runMorningStockStrategyReport,
   runFastPositionGuardian,
   runIntradayShockCheck,
   runNewsCatalystPoll,

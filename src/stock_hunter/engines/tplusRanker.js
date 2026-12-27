@@ -15,6 +15,7 @@
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { roundToTick, getTickSize } = require('../core/tickRules');
+const { evaluateDnaEntryPlan } = require('./dnaEntryPlanner');
 
 const GRADE_META = {
   S: {
@@ -424,22 +425,51 @@ function gradeSingleStockTPlus({
   }
   bonusPts = clamp(bonusPts, 0, 12);
 
-  // (g) Anti-Chase & Market Panic Adjustment
-  let penaltyPts = 0;
+  // (g) V6.0: DNA-Adaptive Entry Tactic & Dual-MA Strong Trend Leader Persistence (Khỏe kép MA9 & MA20)
+  const dnaPlan = evaluateDnaEntryPlan({
+    symbol: sym,
+    exchange: inst.exchange,
+    sectorCode: inst.sectorCode,
+    feature,
+    dna,
+    sectorState,
+    quote,
+  });
+
+  if (dnaPlan.isTrueTrendLeader) {
+    passedTags.unshift('Khỏe kép MA9>MA20');
+  }
+  if (dnaPlan.entryTactic === 'LOOSE_BASE_RETEST_READY') {
+    passedTags.unshift('Retest nền chặt cạn vol');
+  } else if (dnaPlan.entryTactic === 'NO_BUY_LOOSE_EXTENDED') {
+    missingTags.unshift('Biên lỏng thiếu nền — cấm đuổi');
+  } else if (dnaPlan.entryTactic === 'WAIT_DEEP_BASE_RETEST') {
+    missingTags.unshift('Biên lỏng vừa trần — chờ retest MA9/nền');
+  }
+
+  let penaltyPts = dnaPlan.chasePenaltyPts || 0;
   const changePct = feature.changePct ?? 0;
   const nearCeiling = Boolean(quote?.ceilingVnd && price >= quote.ceilingVnd * 0.992);
-  if (nearCeiling || changePct > (STOCK_HUNTER_CONFIG.strategies.maxSingleDayGainChase || 5.5)) {
-    penaltyPts += 10;
-    missingTags.push('Tăng nóng trong phiên — chờ nhịp chỉnh');
-  }
   if (marketRegime?.regime === 'PANIC') {
     penaltyPts += 15;
     missingTags.push('TT đang hoảng loạn (PANIC)');
-  } else if (marketRegime?.regime === 'DOWNTREND' && !approvedBuy?.isEarlyProactive) {
+  } else if (marketRegime?.regime === 'DOWNTREND' && !approvedBuy?.isEarlyProactive && !dnaPlan.isTrueTrendLeader) {
     penaltyPts += 5;
   }
 
-  let tplusScore = clamp(Math.round(trendPts + rsPts + sdPts + smPts + rrPts + bonusPts - penaltyPts), 0, 100);
+  // Ghi đè vùng đón mua theo DNA (rũ nông cho FPT/VNM biên chặt, hoặc vùng retest MA9/50% nến cho BSI biên lỏng) khi chưa có lệnh BUY cứng
+  if (!approvedBuy && plan && dnaPlan.customEntryZone) {
+    plan.entryZone = dnaPlan.customEntryZone;
+    const minSafeStopBelowZone = roundToTick(dnaPlan.customEntryZone.min * 0.968, inst.exchange, 'floor');
+    if (plan.stopVnd >= dnaPlan.customEntryZone.min * 0.988) {
+      plan.stopVnd = Math.min(plan.stopVnd, minSafeStopBelowZone);
+      const worst = dnaPlan.customEntryZone.max;
+      plan.stopDistancePct = worst > 0 ? parseFloat((((worst - plan.stopVnd) / worst) * 100).toFixed(2)) : plan.stopDistancePct;
+    }
+  }
+
+  const persistenceAndRetestPts = (dnaPlan.isHealthyRestingDip ? 6 : (dnaPlan.isTrueTrendLeader ? 3 : 0)) + (dnaPlan.retestBonusPts || 0);
+  let tplusScore = clamp(Math.round(trendPts + rsPts + sdPts + smPts + rrPts + bonusPts + persistenceAndRetestPts - penaltyPts), 0, 100);
   // Nếu đã lọt approvedBuy với điểm cao hơn, tôn trọng điểm chuẩn tối thiểu
   if (approvedBuy && Number.isFinite(approvedBuy.score)) {
     tplusScore = Math.max(tplusScore, Math.min(100, approvedBuy.score));
@@ -447,7 +477,7 @@ function gradeSingleStockTPlus({
 
   // ── 3. PHÂN HẠNG MINH BẠCH S / A / B / C / D ──
   const isMarketPanic = marketRegime?.regime === 'PANIC';
-  const isOverextended = nearCeiling || changePct > (STOCK_HUNTER_CONFIG.strategies.maxSingleDayGainChase || 5.5);
+  const isBlockedChaseByDna = Boolean(dnaPlan.capMaxGrade) || (dnaPlan.dnaClass !== 'TIGHT_DNA' && (nearCeiling || changePct > (STOCK_HUNTER_CONFIG.strategies.maxSingleDayGainChase || 5.5)));
   const rrNet = plan?.rrNet ?? 0;
 
   let grade = 'D';
@@ -455,7 +485,7 @@ function gradeSingleStockTPlus({
     grade = 'S';
   } else if (
     !isMarketPanic &&
-    !isOverextended &&
+    !isBlockedChaseByDna &&
     (approvedBuy || (tplusScore >= 72 && stage !== 'STAGE_4_MARKDOWN' && (aboveMA9 || aboveMA20) && rrNet >= 1.35))
   ) {
     grade = 'A';
@@ -465,6 +495,12 @@ function gradeSingleStockTPlus({
     grade = 'C';
   } else {
     grade = 'D';
+  }
+
+  // Áp trần hạng theo kỷ luật DNA (ví dụ mã biên lỏng tăng không nền tối đa hạng C — Quan sát, không cho mua đuổi)
+  const gradeOrder = { S: 5, A: 4, B: 3, C: 2, D: 1, F: 0 };
+  if (!approvedBuy && dnaPlan.capMaxGrade && gradeOrder[grade] > gradeOrder[dnaPlan.capMaxGrade]) {
+    grade = dnaPlan.capMaxGrade;
   }
 
   const pattern = inferTPlusPatternTag({
@@ -484,18 +520,20 @@ function gradeSingleStockTPlus({
     sector: inst.sector,
     sectorCode: inst.sectorCode,
     exchange: inst.exchange,
+    isVn30: Boolean(inst.isVn30),
     qualityTier: inst.qualityTier || 'TIER_B',
     grade,
     icon: meta.icon,
     gradeLabelVi: meta.labelVi,
     actionSuggestion: approvedBuy
       ? (grade === 'S' ? 'MUA CHỦ ĐỘNG (Đạt chuẩn)' : 'MUA T+ (Đạt chuẩn)')
-      : meta.actionVi,
+      : (dnaPlan.tacticActionVi || meta.actionVi),
     sizeHint: meta.sizeHint,
     isApprovedBuy: Boolean(approvedBuy),
+    isTrueTrendLeader: dnaPlan.isTrueTrendLeader,
     isHeld,
     tplusScore,
-    scoreBreakdown: { trendPts, rsPts, sdPts, smPts, rrPts, bonusPts, penaltyPts },
+    scoreBreakdown: { trendPts, rsPts, sdPts, smPts, rrPts, bonusPts, persistenceAndRetestPts, penaltyPts },
     setupTag: pattern.tag,
     setupLabelVi: pattern.labelVi,
     stage,
@@ -505,7 +543,8 @@ function gradeSingleStockTPlus({
     rs5: feature.rs5 ?? null,
     rs20: feature.rs20 ?? null,
     foreignNet5dBil: smartMoney?.foreignNet5dBil ?? null,
-    dnaTagVi: dna?.dnaTagVi || null,
+    dnaTagVi: dna?.dnaTagVi || dnaPlan.dnaLabelVi,
+    dnaPlan,
     plan,
     passedTags: Array.from(new Set(passedTags)).slice(0, 3),
     missingTags: Array.from(new Set(missingTags)).slice(0, 2),
@@ -576,13 +615,14 @@ function buildTop10TPlusRanking({
   }
 
   // Sắp xếp ứng viên vào Top 10: CHỈ lấy hạng S / A / B / C (tuyệt đối loại F & D)
-  // Ưu tiên: Hạng cao hơn (S > A > B > C) -> đã đạt chuẩn mua -> chưa nắm giữ -> điểm T+ cao -> R:R cao -> RS5 cao
+  // V6.0 Ưu tiên: Hạng cao hơn (S > A > B > C) -> đã đạt chuẩn mua -> Khỏe kép MA9>MA20 (True Trend Leader) -> chưa nắm giữ -> điểm T+ cao
   const gradeRank = { S: 5, A: 4, B: 3, C: 2, D: 1, F: 0 };
   const eligibleForTop10 = gradedAll
     .filter(item => ['S', 'A', 'B', 'C'].includes(item.grade))
     .sort((a, b) =>
       (gradeRank[b.grade] - gradeRank[a.grade]) ||
       (Number(b.isApprovedBuy) - Number(a.isApprovedBuy)) ||
+      (Number(Boolean(b.isTrueTrendLeader)) - Number(Boolean(a.isTrueTrendLeader))) ||
       (Number(a.isHeld) - Number(b.isHeld)) ||
       (b.tplusScore - a.tplusScore) ||
       ((b.plan?.rrNet || 0) - (a.plan?.rrNet || 0)) ||

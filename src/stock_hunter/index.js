@@ -1,13 +1,23 @@
 /**
- * AI STOCK HUNTER V4.0 - Public Module Entry Point
+ * AI STOCK HUNTER V6.0 - Public Module Entry Point
  */
 
 const { STOCK_HUNTER_CONFIG, HOLIDAYS_BY_YEAR } = require('./config/stockHunterConfig');
-const { SEED_INSTRUMENTS, SEED_GROUPS, SEED_MAP, getInstrumentMeta } = require('./config/universeSeed');
+const {
+  VN30_DEFAULT_SYMBOLS,
+  VN30_DEFAULT_SET,
+  SEED_INSTRUMENTS,
+  SEED_GROUPS,
+  SEED_MAP,
+  getInstrumentMeta,
+  mergeDynamicVn30Instruments,
+} = require('./config/universeSeed');
+const qualityProfiles = require('./config/qualityProfiles');
 const calendar = require('./core/calendar');
 const tickRules = require('./core/tickRules');
 const marketDataProvider = require('./data/marketDataProvider');
 const smartMoneyProvider = require('./data/smartMoneyProvider');
+const fundamentalValuationProvider = require('./data/fundamentalValuationProvider');
 const eventCalendarService = require('./data/eventCalendarService');
 const vnNewsRadarService = require('./data/vnNewsRadarService');
 const universe = require('./engines/universe');
@@ -26,7 +36,10 @@ const tradePlan = require('./engines/tradePlan');
 const riskEngine = require('./engines/riskEngine');
 const exitEngine = require('./engines/exitEngine');
 const decisionEngine = require('./engines/decisionEngine');
+const dnaEntryPlanner = require('./engines/dnaEntryPlanner');
 const tplusRanker = require('./engines/tplusRanker');
+const mediumTermEngine = require('./engines/mediumTermEngine');
+const contrarianBottomEngine = require('./engines/contrarianBottomEngine');
 const { LedgerService } = require('./services/ledgerService');
 const { StateStore } = require('./services/stateStore');
 const { ShadowTrackerService } = require('./services/shadowTrackerService');
@@ -34,20 +47,26 @@ const contextBridge = require('./services/contextBridge');
 const journalSyncService = require('./services/journalSyncService');
 const notifierService = require('./services/notifierService');
 const newsDigestAgentService = require('./services/newsDigestAgentService');
+const morningTriTierService = require('./services/morningTriTierService');
 const scanService = require('./services/scanService');
 const stockLearning = require('./learning/stockAgentMemoryBridge');
 
 module.exports = {
   STOCK_HUNTER_CONFIG,
   HOLIDAYS_BY_YEAR,
+  VN30_DEFAULT_SYMBOLS,
+  VN30_DEFAULT_SET,
   SEED_INSTRUMENTS,
   SEED_GROUPS,
   SEED_MAP,
   getInstrumentMeta,
+  mergeDynamicVn30Instruments,
+  qualityProfiles,
   calendar,
   tickRules,
   marketDataProvider,
   smartMoneyProvider,
+  fundamentalValuationProvider,
   eventCalendarService,
   vnNewsRadarService,
   universe,
@@ -66,7 +85,10 @@ module.exports = {
   riskEngine,
   exitEngine,
   decisionEngine,
+  dnaEntryPlanner,
   tplusRanker,
+  mediumTermEngine,
+  contrarianBottomEngine,
   LedgerService,
   StateStore,
   ShadowTrackerService,
@@ -75,6 +97,7 @@ module.exports = {
   notifierService,
   newsDigestAgentService,
   runScheduledNewsDigest: newsDigestAgentService.runScheduledNewsDigest,
+  morningTriTierService,
   stockLearning,
   ...scanService,
 };

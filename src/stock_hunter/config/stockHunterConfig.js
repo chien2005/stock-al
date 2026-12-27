@@ -37,21 +37,21 @@ const HOLIDAYS_BY_YEAR = {
 const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
 
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '5.1',
-  ruleVersion: '5.1.0',
+  schemaVersion: '6.0',
+  ruleVersion: '6.0.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
     timezone: process.env.TZ || 'Asia/Ho_Chi_Minh',
     scanIntervalMinutes: 15,
-    reports: ['09:30', '11:30', '13:30', '14:00', '14:20', '14:50'],
+    reports: ['08:10', '09:30', '11:30', '13:30', '14:00', '14:20', '14:50'],
     earlyNoChaseBeforeHhmm: 945, // Không giục mua đuổi trước 09:45
     finalBarOnly: true,
     minUniverseCoverage: 0.92,   // V3.0: Cho phép tối đa ~10 mã lỗi lẻ/tạm ngừng GD không khóa toàn sàn
     minMarketCoverage: 0.90,
     fastGuardianPollSeconds: 45,
     staleQuoteSeconds: 90,
-    dailyLookbackDays: 850,        // 850 ngày cho nến D/W/M & Backtest
+    dailyLookbackDays: 1150,       // V6.0: 1,150 ngày (~3.2 năm) cho Đỉnh/Đáy chu kỳ 2N + Fibo & Bollinger Tuần/Tháng
     intraday15mLookbackDays: 45,   // 45 ngày lần đầu; sau đó incremental 2 ngày
     intraday15mIncrementalDays: 2,
     scanAll15mUniverse: process.env.SH_SCAN_ALL_15M === 'true', // V3.0 mặc định false -> Top 30 + Held + SpecialWatch
@@ -203,6 +203,44 @@ const STOCK_HUNTER_CONFIG = {
     shakeoutProbationScoreMin: 50,   // Điểm đưa vào SHAKEOUT_PROBATION (Early Radar)
     earlyTrancheRatioWeakMkt: 0.50,  // Nhịp 1 thăm dò 50% size cho S08/S09/S10 khi TT yếu/sideway
     earlyTrancheRatioReversal: 0.50, // Nhịp 1 thăm dò 50% size cho S09 Intraday Reversal
+  },
+
+  // V6.0: Morning 08:10 Tri-Tier Hunter (T+ DNA | Trung Hạn Định Giá | Bắt Đáy Sớm Buffett + List Chuẩn Bị Bắt Đáy)
+  triTierMorning: {
+    enabled: process.env.SH_TRITIER_ENABLED !== 'false',
+    preMarketRefreshCron: process.env.SH_PREMARKET_CRON || '2 8 * * 1-5',
+    morningReportCron: process.env.SH_MORNING_TRITIER_CRON || '10 8 * * 1-5',
+    // Tầng 1: Trading T+ theo DNA Chặt/Lỏng & Khiên giữ Top MA9+MA20
+    tightDnaMaxAtrPct: 2.35,         // FPT (biên chặt), VNM, ACB, VCB, MBB, REE...
+    looseDnaMinAtrPct: 3.00,         // BSI, FTS, CTS, VIX, HSG, NKG, FRT...
+    tightDnaMaxWhipsaw: 0.24,
+    looseDnaMinWhipsaw: 0.28,
+    maxTightBaseWidth15dPct: 15.0,   // Bắt buộc nền tích lũy 15p <= 15% trước cây nổ trần cho mã DNA lỏng
+    maxPreSurgeDistMa20Pct: 6.5,     // Trước khi trần không được kéo rướn xa MA20 > 6.5%
+    leaderPersistenceBonusPts: 10,   // Khiên giữ Top cho mã khỏe kép Giá >= MA9 >= MA20 hướng lên
+    topTPlusDisplayCount: 6,
+    // Tầng 2: Trung hạn (3-9 tháng) Nền tảng tốt & Định giá chiết khấu
+    mediumTermMinDiscount2YPct: -18.0,
+    mediumTermMaxPercentile3Y: 0.45,
+    topMediumTermDisplayCount: 5,
+    // Tầng 3A & 3B: Bắt đáy sớm Buffett (Weekly/Monthly Fibo & Bollinger + Anti-Shark Undercut)
+    bottomDeepFiboMax: 0.382,        // Vùng Fibo chu kỳ 0.00 - 0.382 (tương ứng thoái lui >= 61.8% sóng tăng)
+    bottomPrimeFiboMax: 0.236,       // Vùng Fibo 0.236 cực sâu
+    weeklyBbTouchBufferPct: 2.2,     // Chạm hoặc nằm trong +2.2% phía trên Lower Bollinger Band Tuần
+    prepareBottomMaxDistPct: 7.5,    // Tầng 3B (Chuẩn bị bắt đáy): Cách vùng BB Tuần / Fibo <= 7.5%
+    bottomWeeklyRsiMax: 37,
+    bottomDailyRsiMax: 31,
+    bottomTrancheWeights: [0.30, 0.30, 0.40], // Gom 3 nhịp 30% - 30% - 40%
+    bottomUndercutAddDropPct: -6.0,           // Nhịp 2 khi cá mập đạp rũ thêm -6% hoặc đánh thủng giả Đáy 1
+    bottomHarvestTp1Pct: 15.0,                // Thu hoạch 50% tại sóng hồi +15%
+    bottomHarvestTp2Pct: 28.0,                // Thu hoạch 50% còn lại tại sóng hồi +28% (khóa lãi +5% sau TP1)
+    bottomRunnerProfitLockPct: 5.0,
+    bottomCatastropheStopPct: -17.5,          // Cắt lỗ bảo hiểm thảm họa -17.5% từ giá vốn TB
+    bottomMaxPortfolioAllocPct: 0.35,         // Tối đa 35% NAV cho tổng sổ Bắt đáy sớm
+    bottomMaxPerSymbolAllocPct: 0.12,         // Tối đa 12% NAV / mã bắt đáy
+    topActiveBottomDisplayCount: 6,
+    topPrepareBottomDisplayCount: 6,
+    intradayTriggerAlertEnabled: process.env.SH_TRITIER_INTRADAY_ALERT !== 'false',
   },
 };
 

@@ -21,6 +21,7 @@ const { runDailyGlobalSummaryReport } = require('./globalMarketService');
 const { startBotHandler, stopBotHandler } = require('./botHandler');
 const {
   runStockHunterScan,
+  runMorningStockStrategyReport,
   runFastPositionGuardian,
   runIntradayShockCheck,
   runNewsCatalystPoll,
@@ -125,10 +126,11 @@ async function main() {
   if (isCurrentInstanceActive()) {
     try {
       await sendTelegramMessage(
-        `🟢 <b>AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion} đã khởi động!</b>\n` +
+        `🟢 <b>AI Stock Hunter V${STOCK_HUNTER_CONFIG.schemaVersion} (3 Tầng 08:10 &amp; Anti-Shark) đã khởi động!</b>\n` +
         `🕐 ${startupTime}\n` +
-        `📊 Universe: ${SEED_INSTRUMENTS.length} mã | Chế độ: <b>${STOCK_HUNTER_CONFIG.mode.toUpperCase()}</b>\n` +
-        `⏰ Báo cáo chính: ${STOCK_HUNTER_CONFIG.market.reports.join(' | ')}\n` +
+        `📊 Universe: ${SEED_INSTRUMENTS.length} mã (Đầy đủ 30/30 VN30 + Ngành chủ lực) | Chế độ: <b>${STOCK_HUNTER_CONFIG.mode.toUpperCase()}</b>\n` +
+        `🌅 <b>08:10 sáng:</b> Lên danh mục T+ (DNA Chặt/Lỏng) • Trung hạn • Bắt đáy sớm + List chuẩn bị bắt đáy\n` +
+        `⏰ Báo cáo phiên: ${STOCK_HUNTER_CONFIG.market.reports.join(' | ')}\n` +
         `📰 Tin tức 24/24 lưu ngầm → AI Tổng hợp CP & Backtest: <b>07:55 sáng &amp; 20:00 tối</b> (tự xóa cache sau 24h)\n` +
         `🛡️ Fast Position Guardian: mỗi 45s trong phiên`
       );
@@ -144,8 +146,9 @@ async function main() {
     }
   }
 
-  // ─── 1. PRE-MARKET CACHE & EOD RECONCILE (CƠ SỞ T+) ─────────
-  cron.schedule('45 8 * * 1-5', async () => {
+  // ─── 1. PRE-MARKET CACHE (08:02), CHIẾN LƯỢC 3 TẦNG ĐẦU NGÀY (08:10) & EOD RECONCILE (15:05) ─────────
+  const preMarketCron = STOCK_HUNTER_CONFIG.triTierMorning?.preMarketRefreshCron || '2 8 * * 1-5';
+  cron.schedule(preMarketCron, async () => {
     if (!isCurrentInstanceActive() || !isWeekday()) return;
     if (isDuplicate('shPreMarketCache')) return;
     try {
@@ -153,7 +156,22 @@ async function main() {
       jobLastSuccess['shPreMarketCache'] = Date.now();
     } catch (err) {
       jobLastError['shPreMarketCache'] = { time: Date.now(), message: err.message };
-      console.error('❌ [StockHunter 08:45 Cache]:', err.message);
+      console.error('❌ [StockHunter 08:02 Cache]:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  const morningTriTierCron = STOCK_HUNTER_CONFIG.triTierMorning?.morningReportCron || '10 8 * * 1-5';
+  cron.schedule(morningTriTierCron, async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (STOCK_HUNTER_CONFIG.triTierMorning?.enabled === false) return;
+    if (isDuplicate('shMorningTriTier0810')) return;
+    console.log('\n🌅 [StockHunter V6.0 08:10] Bắt đầu xuất Bản tin Chiến lược Cơ sở 3 Tầng + List Chuẩn bị Bắt đáy...');
+    try {
+      await runMorningStockStrategyReport({ label: '08:10 SÁNG', sendTelegram: true });
+      jobLastSuccess['shMorningTriTier0810'] = Date.now();
+    } catch (err) {
+      jobLastError['shMorningTriTier0810'] = { time: Date.now(), message: err.message };
+      console.error('❌ [StockHunter 08:10 Tri-Tier]:', err.message);
     }
   }, { scheduled: true, timezone: config.timezone });
 

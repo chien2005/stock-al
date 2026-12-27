@@ -230,6 +230,7 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     sector: instrument.sector,
     sectorCode: instrument.sectorCode,
     exchange,
+    isVn30: Boolean(instrument.isVn30),
     trackOnly: Boolean(instrument.trackOnly || !cfg.supportedExchanges.includes(exchange)),
     riskCluster: instrument.riskCluster,
     eligibleForBuy: failReasons.length === 0 && qualityPermitted,
@@ -249,13 +250,14 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
 /**
  * Lọc toàn bộ Seed Universe tại thời điểm hiện tại với ngưỡng thanh khoản ĐỘNG
  */
-function buildActiveUniverse(dailyBarsBySymbol = {}, quotesBySymbol = new Map(), metadataBySymbol = {}) {
-  const marketLiqContext = computeMarketLiquidityContext(dailyBarsBySymbol, SEED_INSTRUMENTS);
+function buildActiveUniverse(dailyBarsBySymbol = {}, quotesBySymbol = new Map(), metadataBySymbol = {}, instruments = SEED_INSTRUMENTS) {
+  const activeSeed = Array.isArray(instruments) && instruments.length > 0 ? instruments : SEED_INSTRUMENTS;
+  const marketLiqContext = computeMarketLiquidityContext(dailyBarsBySymbol, activeSeed);
   const eligible = [];
   const rejected = [];
   let tradeableSeedCount = 0;
 
-  for (const inst of SEED_INSTRUMENTS) {
+  for (const inst of activeSeed) {
     const bars = dailyBarsBySymbol[inst.symbol] || [];
     const quote = quotesBySymbol instanceof Map ? quotesBySymbol.get(inst.symbol) : quotesBySymbol[inst.symbol];
     const profile = getQualityProfile(inst.symbol);

@@ -407,7 +407,7 @@ function computeSymbolFeatures({
     ? Math.round((quote.volumeShares || 0) / Math.max(0.05, getSessionElapsedWeight(asOf)))
     : (currentBarD?.volume || 0);
 
-  // Khung Tuần (chỉ tính trên các tuần đã đóng final để tránh look-ahead)
+  // Khung Tuần (MA20W/MA50W tính trên tuần đã đóng final; BB20W & RSI14W phản ánh cả giá hiện tại point-in-time không look-ahead)
   const closedWeekly = weeklyBars.filter(b => b.final);
   const closesW = closedWeekly.map(b => b.close);
   const ma20W = computeSMA(closesW, 20);
@@ -416,6 +416,17 @@ function computeSymbolFeatures({
     ? (closesW[closesW.length - 1] > ma20W ? 'UP' : 'DOWN')
     : 'UNKNOWN';
 
+  const weeklyClosesPointInTime = Number.isFinite(currentPrice) && currentPrice > 0
+    ? [...closesW, currentPrice]
+    : closesW;
+  const bb20W = computeBollingerBands(weeklyClosesPointInTime, 20, 2.0, currentPrice);
+  const rsi14W = weeklyClosesPointInTime.length >= 15 ? computeWilderRSI(weeklyClosesPointInTime, 14) : null;
+  const atr4W = closedWeekly.length >= 6 ? computeWilderATR(closedWeekly, 4).atr : null;
+  const atr16W = closedWeekly.length >= 18 ? computeWilderATR(closedWeekly, 16).atr : null;
+  const weeklyAtrCompression = atr4W && atr16W && atr16W > 0
+    ? parseFloat((atr4W / atr16W).toFixed(2))
+    : null;
+
   // Khung Tháng
   const closedMonthly = monthlyBars.filter(b => b.final);
   const closesM = closedMonthly.map(b => b.close);
@@ -423,6 +434,20 @@ function computeSymbolFeatures({
   const monthlyContext = ma12M && closesM.length > 0
     ? (closesM[closesM.length - 1] > ma12M ? 'ABOVE_MA12M' : 'BELOW_MA12M')
     : 'UNKNOWN';
+
+  const monthlyClosesPointInTime = Number.isFinite(currentPrice) && currentPrice > 0
+    ? [...closesM, currentPrice]
+    : closesM;
+  const bb20M = monthlyClosesPointInTime.length >= 20
+    ? computeBollingerBands(monthlyClosesPointInTime, 20, 2.0, currentPrice)
+    : computeBollingerBands(monthlyClosesPointInTime, 12, 2.0, currentPrice);
+  const rsi14M = monthlyClosesPointInTime.length >= 15 ? computeWilderRSI(monthlyClosesPointInTime, 14) : null;
+
+  // V6.0: Chu kỳ 1-3 năm, Fibonacci chu kỳ lớn, Độ chặt nền tích lũy 15p trước nổ & Tín hiệu Cá mập đánh thủng Đáy 1 giả
+  const ma200D = computeSMA(closesD, 200);
+  const cycle = computeCycleAndMacroSupport(baseDaily, currentPrice, dayLow);
+  const surgeBase = computeRecentSurgeAndBaseTightness(baseDaily, ma20SeriesD, currentBarD, prevCloseD);
+  const undercutSignal = computeUndercutAndDivergence(baseDaily, rsiSeriesD, currentBarD, currentPrice, dayLow, rsi14D);
 
   // Khung 15m (chỉ dùng các nến đã đóng final !== false)
   let m15 = null;
@@ -482,6 +507,7 @@ function computeSymbolFeatures({
       ma20: ma20D ? Math.round(ma20D) : null,
       ma26: ma26D ? Math.round(ma26D) : null,
       ma50: ma50D ? Math.round(ma50D) : null,
+      ma200: ma200D ? Math.round(ma200D) : null,
       ma9SlopePct: ma9SlopeD !== null ? parseFloat(ma9SlopeD.toFixed(2)) : null,
       ma20SlopePct: ma20SlopeD !== null ? parseFloat(ma20SlopeD.toFixed(2)) : null,
       ma50SlopePct: ma50SlopeD !== null ? parseFloat(ma50SlopeD.toFixed(2)) : null,
@@ -515,6 +541,8 @@ function computeSymbolFeatures({
       reboundAtrMultiple,
       lowFromRefPct,
       redToGreenFlip,
+      surgeBase,
+      undercutSignal,
     },
     weekly: {
       closedCount: closedWeekly.length,
@@ -524,17 +552,250 @@ function computeSymbolFeatures({
       trend: weeklyTrend,
       high20W: closedWeekly.length > 0 ? Math.max(...closedWeekly.slice(-20).map(b => b.high)) : null,
       low20W: closedWeekly.length > 0 ? Math.min(...closedWeekly.slice(-20).map(b => b.low)) : null,
+      rsi14: rsi14W,
+      bb20: bb20W,
+      atrCompressionRatio: weeklyAtrCompression,
     },
     monthly: {
       closedCount: closedMonthly.length,
       ma12M: ma12M ? Math.round(ma12M) : null,
       context: monthlyContext,
+      rsi14: rsi14M,
+      bb20: bb20M,
     },
+    cycle,
     m15,
     rs5,
     rs20,
     foreignNetValueVnd: quote?.foreignNetValueVnd ?? null,
     spreadPct: quote?.spreadPct ?? null,
+  };
+}
+
+/**
+ * V6.0: Tính Bollinger Bands chuẩn không look-ahead cho khung Tuần / Tháng / Ngày
+ */
+function computeBollingerBands(closes = [], period = 20, mult = 2.0, refPrice = null) {
+  if (!Array.isArray(closes) || closes.length < period) return null;
+  const slice = closes.slice(-period);
+  if (!slice.every(Number.isFinite)) return null;
+  const mid = slice.reduce((s, v) => s + v, 0) / period;
+  if (mid <= 0) return null;
+  let variance = 0;
+  for (const v of slice) variance += (v - mid) ** 2;
+  const std = Math.sqrt(variance / period);
+  const upper = mid + mult * std;
+  const minSliceVal = Math.min(...slice);
+  const lower = Math.max(Math.round(minSliceVal * 0.72), Math.round(mid - mult * std));
+  const px = Number.isFinite(refPrice) && refPrice > 0 ? refPrice : slice[slice.length - 1];
+  const bandSpan = Math.max(1, upper - lower);
+  const pctB = parseFloat(((px - lower) / bandSpan).toFixed(3));
+  const distToLowerPct = lower > 0 ? parseFloat((((px - lower) / lower) * 100).toFixed(2)) : null;
+  const bandwidthPct = parseFloat((((upper - lower) / mid) * 100).toFixed(2));
+  return {
+    period,
+    upper: Math.round(upper),
+    mid: Math.round(mid),
+    lower: Math.round(lower),
+    std: Math.round(std),
+    pctB,
+    distToLowerPct,
+    bandwidthPct,
+  };
+}
+
+/**
+ * V6.0: Phân tích Đỉnh/Đáy Chu kỳ 1-3 Năm & Thang Fibonacci Chu Kỳ (Zero Look-Ahead)
+ */
+function computeCycleAndMacroSupport(baseDaily = [], currentPrice = null, currentDayLow = null) {
+  if (!Array.isArray(baseDaily) || baseDaily.length < 40 || !Number.isFinite(currentPrice) || currentPrice <= 0) {
+    return null;
+  }
+  const win1Y = baseDaily.slice(-252);
+  const win2Y = baseDaily.slice(-500);
+  const win3Y = baseDaily.slice(-760);
+
+  const high1Y = Math.max(...win1Y.map(b => b.high));
+  const low1Y = Math.min(...win1Y.map(b => b.low));
+  const high2Y = Math.max(...win2Y.map(b => b.high));
+  const low2Y = Math.min(...win2Y.map(b => b.low));
+  const high3Y = Math.max(...win3Y.map(b => b.high));
+  const low3Y = Math.min(...win3Y.map(b => b.low));
+
+  const drawdown1YPct = high1Y > 0 ? parseFloat((((currentPrice - high1Y) / high1Y) * 100).toFixed(2)) : null;
+  const drawdown2YPct = high2Y > 0 ? parseFloat((((currentPrice - high2Y) / high2Y) * 100).toFixed(2)) : null;
+  const percentile3Y = high3Y > low3Y
+    ? parseFloat(Math.max(0, Math.min(1, (currentPrice - low3Y) / (high3Y - low3Y))).toFixed(3))
+    : 0.5;
+
+  // Tìm đỉnh chu kỳ 2 năm và chân sóng lớn TRƯỚC đỉnh đó để kẻ Fibonacci thoái lui chu kỳ thật sự
+  const peakIdx = win2Y.findIndex(b => b.high === high2Y);
+  const peakBar = win2Y[peakIdx] || win2Y[win2Y.length - 1];
+  const prePeakWindow = peakIdx >= 25
+    ? win2Y.slice(0, peakIdx + 1)
+    : win2Y.slice(0, Math.max(10, win2Y.length - 40));
+  const cycleAnchorLow = prePeakWindow.length > 0
+    ? Math.min(...prePeakWindow.map(b => b.low))
+    : low2Y;
+  const cycleSpan = Math.max(0, high2Y - cycleAnchorLow);
+  const meaningfulWave = cycleAnchorLow > 0 && (cycleSpan / cycleAnchorLow) >= 0.25;
+
+  // cycleFibPos = 1.0 tại đỉnh chu kỳ, 0.382 khi đã chỉnh 61.8% sóng tăng, 0.236 khi đã chỉnh 76.4% sóng tăng, 0.0 tại chân sóng lớn
+  const effLow = Number.isFinite(currentDayLow) && currentDayLow > 0 ? Math.min(currentPrice, currentDayLow) : currentPrice;
+  const cycleFibPos = cycleSpan > 0
+    ? parseFloat(((currentPrice - cycleAnchorLow) / cycleSpan).toFixed(3))
+    : 0.5;
+  const cycleFibLowPos = cycleSpan > 0
+    ? parseFloat(((effLow - cycleAnchorLow) / cycleSpan).toFixed(3))
+    : cycleFibPos;
+
+  return {
+    barsAnalyzed: win3Y.length,
+    high1Y: Math.round(high1Y),
+    low1Y: Math.round(low1Y),
+    high2Y: Math.round(high2Y),
+    low2Y: Math.round(low2Y),
+    high3Y: Math.round(high3Y),
+    low3Y: Math.round(low3Y),
+    peakDate2Y: peakBar?.dateStr || null,
+    drawdown1YPct,
+    drawdown2YPct,
+    percentile3Y,
+    meaningfulWave,
+    cycleAnchorLow: Math.round(cycleAnchorLow),
+    cyclePeakHigh: Math.round(high2Y),
+    cycleFibPos,
+    cycleFibLowPos,
+    fibLevels: {
+      fib618: Math.round(cycleAnchorLow + 0.618 * cycleSpan),
+      fib500: Math.round(cycleAnchorLow + 0.500 * cycleSpan),
+      fib382: Math.round(cycleAnchorLow + 0.382 * cycleSpan),
+      fib236: Math.round(cycleAnchorLow + 0.236 * cycleSpan),
+      cycleLow: Math.round(cycleAnchorLow),
+    },
+  };
+}
+
+/**
+ * V6.0: Kiểm định cây nến nổ gần nhất (trong 6 phiên) & Độ chặt của Nền Tích Lũy 15 phiên TRƯỚC cây nổ
+ * (Phục vụ phân hóa DNA Chặt FPT vs DNA Lỏng BSI/FTS/Chứng khoán sau phiên tăng trần +5.5%..+7%)
+ */
+function computeRecentSurgeAndBaseTightness(baseDaily = [], ma20Series = [], currentBarD = null, prevCloseD = null) {
+  if (!Array.isArray(baseDaily) || baseDaily.length < 22) return null;
+
+  // Ghép nến hôm nay nếu là nến mới sau chuỗi baseDaily
+  const series = [...baseDaily];
+  if (currentBarD && currentBarD.dateStr && series[series.length - 1]?.dateStr !== currentBarD.dateStr) {
+    series.push(currentBarD);
+  }
+  const n = series.length;
+
+  // Quét ngược tối đa 6 phiên gần nhất để tìm phiên bùng nổ >= +4.2%
+  let surgeIdx = -1;
+  let surgePct = 0;
+  for (let i = n - 1; i >= Math.max(18, n - 6); i--) {
+    const prevC = series[i - 1]?.close || 0;
+    if (prevC <= 0) continue;
+    const chg = ((series[i].close - prevC) / prevC) * 100;
+    if (chg >= 4.2) {
+      surgeIdx = i;
+      surgePct = parseFloat(chg.toFixed(2));
+      break;
+    }
+  }
+
+  // Đo độ chặt của 15 phiên ngay trước điểm đang xét (hoặc ngay trước cây nổ nếu vừa có cây nổ)
+  const anchorIdx = surgeIdx >= 16 ? surgeIdx : n - 1;
+  const baseSlice = series.slice(Math.max(0, anchorIdx - 15), anchorIdx);
+  if (baseSlice.length < 10) return null;
+
+  const baseHigh = Math.max(...baseSlice.map(b => b.high));
+  const baseLow = Math.min(...baseSlice.map(b => b.low));
+  const baseWidthPct = baseLow > 0 ? parseFloat((((baseHigh - baseLow) / baseLow) * 100).toFixed(2)) : 99;
+  const preIdx = Math.min(anchorIdx - 1, ma20Series.length - 1);
+  const preMa20 = preIdx >= 0 ? ma20Series[preIdx] : null;
+  const preClose = series[anchorIdx - 1]?.close || null;
+  const preSurgeDistMa20Pct = preMa20 && preClose
+    ? parseFloat((((preClose - preMa20) / preMa20) * 100).toFixed(2))
+    : 0;
+
+  const surgeBar = surgeIdx >= 0 ? series[surgeIdx] : null;
+  const surgeMidpointVnd = surgeBar ? Math.round((surgeBar.open + surgeBar.close) / 2) : null;
+
+  return {
+    hasRecentSurge: surgeIdx >= 0,
+    daysSinceSurge: surgeIdx >= 0 ? (n - 1 - surgeIdx) : null,
+    surgeDate: surgeBar?.dateStr || null,
+    surgePct,
+    surgeOpenVnd: surgeBar ? Math.round(surgeBar.open) : null,
+    surgeCloseVnd: surgeBar ? Math.round(surgeBar.close) : null,
+    surgeLowVnd: surgeBar ? Math.round(surgeBar.low) : null,
+    surgeMidpointVnd,
+    baseHighVnd: Math.round(baseHigh),
+    baseLowVnd: Math.round(baseLow),
+    baseWidth15dPct: baseWidthPct,
+    preSurgeDistMa20Pct,
+    isTightPriorBase: baseWidthPct <= (STOCK_HUNTER_CONFIG.triTierMorning?.maxTightBaseWidth15dPct || 15.0) &&
+      preSurgeDistMa20Pct <= (STOCK_HUNTER_CONFIG.triTierMorning?.maxPreSurgeDistMa20Pct || 6.5),
+  };
+}
+
+/**
+ * V6.0: Nhận diện Chiêu Trò Cá Mập Đánh Thủng Đáy 1 Giả (Undercut + Phân kỳ dương RSI / Rút chân)
+ * & Đạp Gãy Nền Ngang 2-3 Đáy Cuối Chu Kỳ (Triple-Bottom Final Washout)
+ */
+function computeUndercutAndDivergence(baseDaily = [], rsiSeriesD = [], currentBarD = null, currentPrice = null, dayLow = null, curRsiD = null) {
+  if (!Array.isArray(baseDaily) || baseDaily.length < 30 || !Number.isFinite(currentPrice)) return null;
+
+  // Vùng đáy tham chiếu (Đáy 1) trong cửa sổ [-28 .. -4] phiên trước (cách tối thiểu 3 phiên để là 2 nhịp đáy riêng biệt)
+  const n = baseDaily.length;
+  const startIdx = Math.max(5, n - 28);
+  const endIdx = Math.max(startIdx + 3, n - 3);
+  let bottom1Low = Infinity;
+  let bottom1Idx = -1;
+  for (let i = startIdx; i < endIdx; i++) {
+    if (baseDaily[i].low < bottom1Low) {
+      bottom1Low = baseDaily[i].low;
+      bottom1Idx = i;
+    }
+  }
+  if (!Number.isFinite(bottom1Low) || bottom1Idx < 0) return null;
+
+  const bottom1Rsi = Number.isFinite(rsiSeriesD[bottom1Idx]) ? rsiSeriesD[bottom1Idx] : null;
+  const recent3Lows = baseDaily.slice(-3).map(b => b.low);
+  const probeLow = Math.min(Number.isFinite(dayLow) && dayLow > 0 ? dayLow : currentPrice, ...recent3Lows);
+  const undercutDepthPct = parseFloat((((probeLow - bottom1Low) / bottom1Low) * 100).toFixed(2));
+
+  // Thủng nhẹ hoặc chớm thủng Đáy 1 từ +0.4% tới -7.5%
+  const didUndercutBottom1 = undercutDepthPct <= 0.4 && undercutDepthPct >= -7.5;
+  const reclaimedBottom1 = didUndercutBottom1 && currentPrice >= bottom1Low * 0.996;
+  const bullishRsiDivergence = didUndercutBottom1 &&
+    Number.isFinite(curRsiD) &&
+    Number.isFinite(bottom1Rsi) &&
+    curRsiD >= bottom1Rsi + 1.2 &&
+    bottom1Rsi <= 38;
+
+  // Nhận diện 2-3 đáy đi ngang rồi rũ cuối (đếm số cụm ngày chạm quanh bottom1Low ±2.2% trong 30 phiên)
+  let touchClusters = 0;
+  let lastClusterIdx = -10;
+  for (let i = startIdx; i < n; i++) {
+    if (i - lastClusterIdx >= 4 && Math.abs(baseDaily[i].low - bottom1Low) / bottom1Low <= 0.022) {
+      touchClusters++;
+      lastClusterIdx = i;
+    }
+  }
+  const isMultiBottomWashout = touchClusters >= 2 && undercutDepthPct <= -0.5 && undercutDepthPct >= -7.0;
+
+  return {
+    bottom1LowVnd: Math.round(bottom1Low),
+    bottom1Date: baseDaily[bottom1Idx]?.dateStr || null,
+    bottom1Rsi,
+    undercutDepthPct,
+    didUndercutBottom1,
+    reclaimedBottom1,
+    bullishRsiDivergence,
+    touchClusters,
+    isMultiBottomWashout,
   };
 }
 
@@ -548,8 +809,13 @@ module.exports = {
   computeWilderATR,
   computeWilderRSI,
   computeWilderRSISeries,
+  computeBollingerBands,
+  computeCycleAndMacroSupport,
+  computeRecentSurgeAndBaseTightness,
+  computeUndercutAndDivergence,
   computeRVOL15,
   computeDailyRVOL,
   computeRelativeStrength,
   computeSymbolFeatures,
 };
+

@@ -83,6 +83,34 @@ function evaluateSectorRotation(featureList = [], universeMap = new Map(), suppl
     const stabilityScore = concentrationRisk ? 3 : lowSample ? 5 : 10;
     const score = Math.round(rs20Score + rs5Score + breadthScore + demandScore + stabilityScore);
 
+    // V6.0: Đánh giá Độ Chặt / Biên Lỏng của cả Khối Ngành (Sector Tightness & Cohesion)
+    const atrPctVals = items.map(i => i.daily?.atr14Pct).filter(Number.isFinite);
+    const medianSectorAtrPct = atrPctVals.length > 0 ? parseFloat(median(atrPctVals).toFixed(2)) : null;
+    let dispersion5dPct = 0;
+    if (rs5Vals.length >= 2) {
+      const mean5 = avgRs5;
+      const variance5 = rs5Vals.reduce((s, v) => s + (v - mean5) ** 2, 0) / rs5Vals.length;
+      dispersion5dPct = parseFloat(Math.sqrt(variance5).toFixed(2));
+    }
+
+    let tightnessState = 'BALANCED';
+    let tightnessLabelVi = 'Cân bằng';
+    if (
+      (medianSectorAtrPct !== null && medianSectorAtrPct >= 3.05) ||
+      dispersion5dPct >= 4.2 ||
+      concentrationRisk
+    ) {
+      tightnessState = 'LOOSE_VOLATILE';
+      tightnessLabelVi = 'Biên lỏng / Phân hóa';
+    } else if (
+      (medianSectorAtrPct === null || medianSectorAtrPct <= 2.50) &&
+      breadthMA20 >= 50 &&
+      dispersion5dPct <= 2.8
+    ) {
+      tightnessState = 'TIGHT_COHESIVE';
+      tightnessLabelVi = 'Chặt & Đồng thuận';
+    }
+
     sectorStates.push({
       sector: bucket.sector,
       sectorCode: bucket.sectorCode,
@@ -95,6 +123,10 @@ function evaluateSectorRotation(featureList = [], universeMap = new Map(), suppl
       avgReturnPct: parseFloat(avgReturn.toFixed(2)),
       medianReturnPct: parseFloat(medReturn.toFixed(2)),
       breadthMA20Pct: parseFloat(breadthMA20.toFixed(1)),
+      medianSectorAtrPct,
+      dispersion5dPct,
+      tightnessState,
+      tightnessLabelVi,
       demandCount,
       supplyWarnCount,
       state,

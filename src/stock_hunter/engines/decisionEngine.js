@@ -26,6 +26,8 @@ const { computeSmartMoneyProfile } = require('../data/smartMoneyProvider');
 const { evaluateSymbolCatalyst } = require('../data/vnNewsRadarService');
 const { computeStockDnaProfile, scoreDnaStrategyFit } = require('../learning/stockDnaProfiler');
 const { buildTop10TPlusRanking } = require('./tplusRanker');
+const { evaluateMediumTermCandidates } = require('./mediumTermEngine');
+const { evaluateContrarianBottomFishing } = require('./contrarianBottomEngine');
 
 function scoreCandidate({
   setup,
@@ -765,6 +767,31 @@ function runDecisionPipeline({
     maxPerSector: cfg.notifications.maxTop10PerSector || 3,
   });
 
+  // 8. V6.0 Tri-Tier: Tầng 2 (Trung hạn Định giá rẻ) & Tầng 3A/3B (Bắt đáy sớm Buffett + List chuẩn bị bắt đáy)
+  const mediumTermEval = evaluateMediumTermCandidates({
+    allInstruments,
+    featuresMap,
+    smartMoneyMap,
+    catalystEvalMap,
+    quotesBySymbol,
+    metadataBySymbol,
+    topN: cfg.triTierMorning?.topMediumTermDisplayCount || 5,
+    maxPerSector: 2,
+  });
+
+  const bottomEval = evaluateContrarianBottomFishing({
+    allInstruments,
+    featuresMap,
+    smartMoneyMap,
+    orderbookMap,
+    catalystEvalMap,
+    quotesBySymbol,
+    metadataBySymbol,
+    topActiveN: cfg.triTierMorning?.topActiveBottomDisplayCount || 6,
+    topPrepareN: cfg.triTierMorning?.topPrepareBottomDisplayCount || 6,
+    maxPerSector: 3,
+  });
+
   const overallAction = approvedBuys.length > 0
     ? (isSessionOpenContinuous ? 'BUY_OPPORTUNITIES' : 'NEXT_SESSION_PREP')
     : (earlyRadarList.length > 0 ? 'EARLY_RADAR_WATCH' : 'NO_TRADE');
@@ -783,6 +810,16 @@ function runDecisionPipeline({
     top10TPlus: tplusRanking.top10,
     tplusGradeCounts: tplusRanking.gradeCounts,
     opportunityFunnel: tplusRanking.opportunityFunnel,
+    mediumTermPicks: mediumTermEval.mediumTermPicks,
+    activeBottomList: bottomEval.activeBottomList,
+    prepareBottomList: bottomEval.prepareBottomList,
+    excludedBottomSamples: bottomEval.excludedWeakSamples,
+    triTierCounts: {
+      tplusCount: tplusRanking.top10.length,
+      mediumTermTotal: mediumTermEval.allQualifiedCount,
+      activeBottomTotal: bottomEval.allActiveCount,
+      prepareBottomTotal: bottomEval.allPrepareCount,
+    },
     earlyRadarList,
     watchList: topWatch,
     specialWatchList: specialWatchList.slice(0, cfg.notifications.topSpecialWatch),

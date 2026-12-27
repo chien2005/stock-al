@@ -783,21 +783,28 @@ test('V40-01', 'Weinstein Stage + Shakeout Classifier (100% Data-Driven): Phân 
   assert.strictEqual(shkDown.stage, 'STAGE_4_MARKDOWN');
   assert.strictEqual(shkDown.verdict, 'REAL_BREAKDOWN_SOW');
 
-  // 2) Kiểm chứng trên dữ liệu thực tế sh_cache_d.json (nếu có trên máy)
+  // 2) Kiểm chứng trên dữ liệu thực tế sh_cache_d.json (nếu có trên máy — chọn động mã đang trên MA20>MA50 vs dưới MA9<MA20<MA50 để không phụ thuộc chu kỳ tháng)
   const cache = sh.marketDataProvider.loadDailyCache();
-  if (cache?.barsBySymbol?.VNINDEX && cache.barsBySymbol.TCB && cache.barsBySymbol.VCB && cache.barsBySymbol.PLX) {
+  if (cache?.barsBySymbol?.VNINDEX) {
     const vni = cache.barsBySymbol.VNINDEX;
-    const evalReal = (sym) => {
-      const bars = cache.barsBySymbol[sym];
+    let checkedUp = 0;
+    let checkedDown = 0;
+    for (const [sym, bars] of Object.entries(cache.barsBySymbol)) {
+      if (sym === 'VNINDEX' || sym === 'VN30' || !Array.isArray(bars) || bars.length < 120) continue;
       const f = sh.features.computeSymbolFeatures({ symbol: sym, dailyBars: bars, benchmarkDailyBars: vni });
-      return sh.shakeoutClassifier.classifyDropOrShakeout({ feature: f });
-    };
-    const rTcb = evalReal('TCB');
-    const rVcb = evalReal('VCB');
-    const rPlx = evalReal('PLX');
-    assert.notStrictEqual(rTcb.stage, 'STAGE_4_MARKDOWN', `TCB hiện không phải Stage 4, nhận ${rTcb.stage}`);
-    assert.strictEqual(rVcb.stage, 'STAGE_4_MARKDOWN', `VCB hiện đang ở Stage 4, nhận ${rVcb.stage}`);
-    assert.strictEqual(rPlx.stage, 'STAGE_4_MARKDOWN', `PLX hiện đang ở Stage 4, nhận ${rPlx.stage}`);
+      const d = f.daily;
+      if (!d?.ma9 || !d?.ma20 || !d?.ma50) continue;
+      const res = sh.shakeoutClassifier.classifyDropOrShakeout({ feature: f });
+      if (checkedUp < 3 && f.currentPrice > d.ma20 && d.ma20 > d.ma50 && (d.ma20SlopePct ?? 0) > 0) {
+        assert.notStrictEqual(res.stage, 'STAGE_4_MARKDOWN', `${sym} đang Uptrend (Giá>MA20>MA50) không được nhận STAGE_4_MARKDOWN`);
+        checkedUp++;
+      } else if (checkedDown < 3 && f.currentPrice < d.ma9 * 0.98 && d.ma9 < d.ma20 && d.ma20 < d.ma50 && (d.ma50SlopePct ?? 0) < -1.0) {
+        assert.strictEqual(res.stage, 'STAGE_4_MARKDOWN', `${sym} đang Markdown rõ rệt phải nhận STAGE_4_MARKDOWN, nhận ${res.stage}`);
+        checkedDown++;
+      }
+      if (checkedUp >= 3 && checkedDown >= 3) break;
+    }
+    assert(checkedDown >= 1 || checkedUp >= 1, 'Phải kiểm chứng được ít nhất 1 mã thực tế từ sh_cache_d.json');
   }
 });
 
@@ -1500,8 +1507,263 @@ test('V51-03', 'Anti-Overfiltering NAV 60tr: Mở khóa ADVISORY_MIN_LOT_100 cho
   assert.strictEqual(alloc.allocated[0].recommendedQty, 100);
 });
 
+// ═══════════════════════════════════════════════════════════════
+// V6.0: MORNING 08:10 TRI-TIER HUNTER & ANTI-SHARK CONTRARIAN TESTS
+// ═══════════════════════════════════════════════════════════════
+
+test('V60-01', 'Universe V6.0: Đầy đủ 100% 30/30 mã VN30 trên sàn HOSE (kể cả TCX, MCH, BSR, VPL) + >100 mã ngành chủ lực', () => {
+  const vn30Required = [
+    'ACB', 'BID', 'BSR', 'CTG', 'FPT', 'GAS', 'GVR', 'HDB', 'HPG', 'LPB',
+    'MBB', 'MCH', 'MSN', 'MWG', 'SAB', 'SHB', 'SSB', 'SSI', 'STB', 'TCB',
+    'TCX', 'VCB', 'VHM', 'VIB', 'VIC', 'VJC', 'VNM', 'VPB', 'VPL', 'VRE',
+  ];
+  assert(sh.SEED_INSTRUMENTS.length >= 130, `Universe phải có >= 130 mã chủ lực (hiện tại: ${sh.SEED_INSTRUMENTS.length})`);
+  for (const sym of vn30Required) {
+    const meta = sh.SEED_MAP.get(sym);
+    assert(meta, `Thiếu mã VN30 ${sym} trong SEED_MAP`);
+    assert.strictEqual(meta.exchange, 'HOSE', `Mã VN30 ${sym} phải thuộc sàn HOSE (thực tế: ${meta.exchange})`);
+    assert.strictEqual(meta.trackOnly, false, `Mã VN30 ${sym} không được bị khóa trackOnly`);
+    assert.strictEqual(meta.isVn30, true, `Mã VN30 ${sym} phải gắn cờ isVn30=true`);
+  }
+  // 30 mã đầu tiên trong danh sách ưu tiên phải đều là VN30
+  assert(sh.SEED_INSTRUMENTS.slice(0, 30).every(i => i.isVn30), '30 mã đầu tiên của SEED_INSTRUMENTS phải ưu tiên rổ VN30');
+
+  // Dynamic VN30 injection khi HOSE thêm mã mới
+  const dyn = sh.mergeDynamicVn30Instruments([...vn30Required, 'NEWVN30']);
+  assert.strictEqual(dyn[0].symbol, 'NEWVN30');
+  assert.strictEqual(dyn[0].isVn30, true);
+});
+
+test('V60-02', 'Quality & Blacklist V6.0: Mở khóa bắt đáy cho Core (VCB, TCB, SSI, FPT, HPG) & Chặn cứng BĐS yếu / Thủy sản / Dược kéo xả', () => {
+  for (const good of ['VCB', 'BID', 'CTG', 'TCB', 'MBB', 'ACB', 'SSI', 'TCX', 'FPT', 'VNM', 'MCH', 'HPG', 'DGC', 'REE']) {
+    assert.strictEqual(sh.qualityProfiles.isEligibleForBottomFishing(good), true, `${good} phải đủ chuẩn bắt đáy sớm`);
+    assert.strictEqual(sh.qualityProfiles.isEligibleForMediumTerm(good), true, `${good} phải đủ chuẩn danh mục trung hạn`);
+  }
+  for (const trashOrSpec of ['NVL', 'HBC', 'DIG', 'PDR', 'CEO', 'DXG', 'ANV', 'FMC', 'VHC', 'DHG', 'IMP', 'DBD', 'BSI', 'FTS', 'VIX']) {
+    assert.strictEqual(sh.qualityProfiles.isEligibleForBottomFishing(trashOrSpec), false, `${trashOrSpec} phải bị CẤM bắt đáy sớm Tầng 3`);
+  }
+});
+
+test('V60-03', 'Features V6.0 (Zero Look-Ahead): Chu kỳ 2N Fibo, Bollinger & RSI Tuần/Tháng, Nền 15p & Tín hiệu Cá mập Undercut Đáy 1', () => {
+  // Tạo chuỗi 260 phiên: tăng từ 20k lên 40k rồi chỉnh sâu về 24k (Fibo 0.20 < 0.236, chạm BB Dưới Tuần) kèm Undercut rút chân
+  const bars = [];
+  let cursor = new Date('2025-11-01T14:30:00+07:00');
+  for (let i = 0; i < 260; i++) {
+    while (cursor.getDay() === 0 || cursor.getDay() === 6) cursor = new Date(cursor.getTime() + 86400000);
+    let close;
+    if (i < 120) close = 20000 + Math.round((i / 120) * 20000); // 20k -> 40k
+    else if (i < 245) close = 40000 - Math.round(((i - 120) / 125) * 15500); // 40k -> 24.5k
+    else if (i === 248) close = 24000; // Đáy 1 tại 24,000
+    else if (i < 257) close = 25000;   // Nảy nhẹ lên 25,000
+    else close = 24100;                // Phiên cuối đạp thủng Đáy 1 xuống low=23,600 rồi rút chân lên 24,100
+    const low = i === 248 ? 23900 : (i === 259 ? 23600 : close - 250);
+    const high = close + 300;
+    bars.push({
+      symbol: 'TCB', exchange: 'HOSE', timeframe: '1D',
+      timestamp: Math.floor(cursor.getTime() / 1000),
+      dateStr: sh.calendar.toVnComponents(cursor).dateStr,
+      open: close + 100, high, low, close, volume: 3000000, matchedValueVnd: close * 3000000, final: true, quality: 'VALID',
+    });
+    cursor = new Date(cursor.getTime() + 86400000);
+  }
+  const asOfStr = bars[bars.length - 1].dateStr;
+  const wBars = sh.marketDataProvider.aggregateTimeframeBars(bars, '1W', asOfStr);
+  const mBars = sh.marketDataProvider.aggregateTimeframeBars(bars, '1M', asOfStr);
+  const lastB = bars[bars.length - 1];
+  const feat = sh.features.computeSymbolFeatures({
+    symbol: 'TCB',
+    dailyBars: bars,
+    weeklyBars: wBars,
+    monthlyBars: mBars,
+    quote: { priceVnd: lastB.close, openVnd: lastB.open, highVnd: lastB.high, lowVnd: lastB.low, volumeShares: lastB.volume, changePct: -1.2, quality: 'VALID' },
+    asOf: new Date(`${asOfStr}T14:50:00+07:00`),
+  });
+
+  assert(feat.cycle && feat.cycle.drawdown2YPct <= -38, `Phải đo đúng chiết khấu chu kỳ <= -38% (thực tế: ${feat.cycle?.drawdown2YPct}%)`);
+  assert(feat.cycle.cycleFibPos <= 0.25, `Vị trí Fibo chu kỳ phải nằm vùng sâu <= 0.25 (thực tế: ${feat.cycle.cycleFibPos})`);
+  assert(feat.weekly.bb20 && feat.weekly.bb20.lower > 0, 'Phải tính được Bollinger Bands khung Tuần');
+  assert(Number.isFinite(feat.weekly.rsi14), 'Phải tính được RSI14 khung Tuần');
+  assert(feat.daily.undercutSignal && feat.daily.undercutSignal.didUndercutBottom1 === true, 'Phải phát hiện cú đạp thủng giả Đáy 1');
+  assert.strictEqual(feat.daily.undercutSignal.reclaimedBottom1, true, 'Phải phát hiện rút chân lấy lại Đáy 1');
+});
+
+test('V60-04', 'DNA Entry Planner V6.0: FPT DNA Chặt +5% cho canh rũ nông vs BSI DNA Lỏng +6% thiếu nền bị khóa C, có nền chặt chờ Retest', () => {
+  // 1) FPT DNA Chặt (ATR 1.8%), MA9 > MA20, vừa tăng +4.9% (45 -> 47.2)
+  const fptPlan = sh.dnaEntryPlanner.evaluateDnaEntryPlan({
+    symbol: 'FPT', exchange: 'HOSE', sectorCode: 'TECH',
+    feature: {
+      currentPrice: 47200, changePct: 4.9, rs5: 3.2, rs20: 4.5,
+      daily: { ma9: 46100, ma20: 45200, ma9SlopePct: 0.6, ma20SlopePct: 0.3, atr14Pct: 1.85, distMA20Atr: 1.9, rvolPartial: 1.4 },
+    },
+    dna: { medianAtrPct: 1.82, whipsawIndex: 0.14, fakeoutRate: 0.20 },
+    sectorState: { tightnessState: 'TIGHT_COHESIVE', tightnessLabelVi: 'Chặt & Đồng thuận' },
+  });
+  assert.strictEqual(fptPlan.dnaClass, 'TIGHT_DNA');
+  assert.strictEqual(fptPlan.isTrueTrendLeader, true);
+  assert.strictEqual(fptPlan.entryTactic, 'BUY_SHALLOW_SHAKEOUT');
+  assert(fptPlan.chasePenaltyPts <= 2, 'DNA Chặt bứt nền không bị phạt nặng -10đ');
+  assert(fptPlan.customEntryZone && fptPlan.customEntryZone.max < 47200, 'Vùng đón mua FPT là canh rũ nông dưới giá đóng cửa');
+
+  // 2) BSI DNA Lỏng (ATR 3.6%), tăng trần +6.4% KHÔNG có nền chặt (biên nền 22%)
+  const bsiNoBase = sh.dnaEntryPlanner.evaluateDnaEntryPlan({
+    symbol: 'BSI', exchange: 'HOSE', sectorCode: 'SECURITIES',
+    feature: {
+      currentPrice: 28200, changePct: 6.4, rs5: 4.0, rs20: 2.0,
+      daily: {
+        ma9: 26800, ma20: 26000, ma9SlopePct: 0.5, ma20SlopePct: 0.2, atr14Pct: 3.65, rvolPartial: 1.8,
+        surgeBase: { hasRecentSurge: true, daysSinceSurge: 0, surgePct: 6.4, baseWidth15dPct: 22.5, isTightPriorBase: false, surgeMidpointVnd: 27300, baseHighVnd: 27000 },
+      },
+    },
+    dna: { medianAtrPct: 3.55, whipsawIndex: 0.32 },
+    sectorState: { tightnessState: 'LOOSE_VOLATILE', tightnessLabelVi: 'Biên lỏng / Phân hóa' },
+  });
+  assert.strictEqual(bsiNoBase.dnaClass, 'LOOSE_DNA');
+  assert.strictEqual(bsiNoBase.entryTactic, 'NO_BUY_LOOSE_EXTENDED');
+  assert.strictEqual(bsiNoBase.capMaxGrade, 'C');
+
+  // 3) BSI DNA Lỏng, T+3 sau khi trần từ nền tích lũy chặt (biên 11.5%), đang retest cạn vol (RVOL 0.72x) về MA9 / 50% thân nến nổ!
+  const bsiRetestOk = sh.dnaEntryPlanner.evaluateDnaEntryPlan({
+    symbol: 'BSI', exchange: 'HOSE', sectorCode: 'SECURITIES',
+    feature: {
+      currentPrice: 27200, changePct: -1.1, rs5: 2.5, rs20: 3.1,
+      daily: {
+        ma9: 27000, ma20: 26200, ma9SlopePct: 0.5, ma20SlopePct: 0.25, atr14Pct: 3.4, rvolPartial: 0.72,
+        surgeBase: { hasRecentSurge: true, daysSinceSurge: 3, surgePct: 6.5, baseWidth15dPct: 11.5, isTightPriorBase: true, surgeMidpointVnd: 27150, baseHighVnd: 26800 },
+      },
+    },
+    dna: { medianAtrPct: 3.45, whipsawIndex: 0.26 },
+  });
+  assert.strictEqual(bsiRetestOk.entryTactic, 'LOOSE_BASE_RETEST_READY');
+  assert(bsiRetestOk.retestBonusPts >= 6, 'Phải cộng điểm thưởng khi mã biên lỏng hoàn tất retest cạn cung trên nền chặt');
+});
+
+test('V60-05 & V60-06', 'Medium-Term & Contrarian Bottom V6.0: Lọc đúng Tầng 2, Tầng 3A (30-30-40), Tầng 3B (Chuẩn bị bắt đáy) & Loại bỏ NVL/ANV/DHG', () => {
+  const allInstruments = [
+    sh.SEED_MAP.get('FPT'),
+    sh.SEED_MAP.get('VCB'),
+    sh.SEED_MAP.get('CTG'),
+    sh.SEED_MAP.get('NVL'),
+    sh.SEED_MAP.get('ANV'),
+    sh.SEED_MAP.get('DHG'),
+  ];
+  const featuresMap = new Map([
+    // FPT: Đã chiết khấu -55%, vừa lấy lại MA20/MA9 -> Hạng đầu Tầng 2 Trung hạn!
+    ['FPT', {
+      symbol: 'FPT', currentPrice: 47100, changePct: 3.5, matchedValueVnd: 650_000_000_000,
+      daily: { ma9: 47000, ma20: 46800, ma50: 51000, ma200: 72000, ma9SlopePct: 0.3, rsi14: 47, medianVal20: 500_000_000_000, upDownVolRatio8d: 1.25, vcpContractionRatio: 0.85 },
+      weekly: { rsi14: 34, atrCompressionRatio: 0.82, bb20: { lower: 40100, mid: 52000, upper: 63900 } },
+      monthly: { rsi14: 40, bb20: { lower: 39000 } },
+      cycle: { high1Y: 95000, low1Y: 43000, high2Y: 115000, low2Y: 43000, high3Y: 115000, low3Y: 40000, drawdown1YPct: -50.4, drawdown2YPct: -59.0, percentile3Y: 0.095, meaningfulWave: true, cycleFibPos: 0.08, fibLevels: { fib382: 70500, fib236: 59900 } },
+    }],
+    // VCB: Chiết khấu -43%, xuyên dưới BB Tuần 45.1k, RSI Ngày 21 / Tuần 20 + Undercut Đáy 1 -> Tầng 3A Bắt Đáy Sớm Chủ Động!
+    ['VCB', {
+      symbol: 'VCB', currentPrice: 43950, changePct: -1.8, matchedValueVnd: 220_000_000_000,
+      daily: {
+        ma9: 45800, ma20: 47600, ma50: 52000, ma200: 61000, rsi14: 21, low20D: 43800, medianVal20: 180_000_000_000,
+        undercutSignal: { bottom1LowVnd: 44100, didUndercutBottom1: true, bullishRsiDivergence: true, reclaimedBottom1: false, touchClusters: 2, isMultiBottomWashout: true },
+      },
+      weekly: { rsi14: 20, bb20: { lower: 45100, mid: 52000, upper: 58900 } },
+      monthly: { rsi14: 31, bb20: { lower: 43500 } },
+      cycle: { high1Y: 78000, low1Y: 43800, high2Y: 78150, low2Y: 43800, high3Y: 78150, low3Y: 42000, drawdown1YPct: -43.6, drawdown2YPct: -43.8, percentile3Y: 0.054, meaningfulWave: true, cycleFibPos: 0.05, fibLevels: { fib382: 56900, fib236: 51900 } },
+    }],
+    // CTG: Đang giảm -28%, còn cách BB Dưới Tuần 27.2k khoảng ~4.2% (RSI_D = 36) -> Tầng 3B List Chuẩn Bị Bắt Đáy!
+    ['CTG', {
+      symbol: 'CTG', currentPrice: 28400, changePct: -0.9, matchedValueVnd: 190_000_000_000,
+      daily: { ma9: 29100, ma20: 29800, ma50: 32500, ma200: 34000, rsi14: 36, low20D: 28000, medianVal20: 170_000_000_000 },
+      weekly: { rsi14: 39, bb20: { lower: 27200, mid: 31500, upper: 35800 } },
+      monthly: { rsi14: 44, bb20: { lower: 25500 } },
+      cycle: { high1Y: 40000, low1Y: 27000, high2Y: 42800, low2Y: 24000, high3Y: 42800, low3Y: 22000, drawdown1YPct: -29.0, drawdown2YPct: -33.6, percentile3Y: 0.307, meaningfulWave: true, cycleFibPos: 0.44, fibLevels: { fib382: 31180, fib236: 27500 } },
+    }],
+    // NVL, ANV, DHG: Giảm -55% và RSI=20 nhưng nằm trong Blacklist -> Phải bị chặn sạch!
+    ...['NVL', 'ANV', 'DHG'].map(s => [s, {
+      symbol: s, currentPrice: 10000, changePct: -4.0, matchedValueVnd: 50_000_000_000,
+      daily: { ma9: 11000, ma20: 12000, rsi14: 20, medianVal20: 40_000_000_000 },
+      weekly: { rsi14: 22, bb20: { lower: 10500 } },
+      cycle: { high1Y: 22000, low1Y: 9800, high2Y: 24000, low2Y: 9800, high3Y: 25000, low3Y: 9500, drawdown1YPct: -54.5, drawdown2YPct: -58.3, percentile3Y: 0.03, meaningfulWave: true, cycleFibPos: 0.02, fibLevels: { fib382: 15000, fib236: 12500 } },
+    }]),
+  ]);
+
+  const quotes = new Map(Array.from(featuresMap.entries()).map(([s, f]) => [s, { priceVnd: f.currentPrice, quality: 'VALID', isLimitDownLocked: false }]));
+
+  const medRes = sh.mediumTermEngine.evaluateMediumTermCandidates({ allInstruments, featuresMap, quotesBySymbol: quotes });
+  assert(medRes.mediumTermPicks.some(p => p.symbol === 'FPT'), 'FPT chiết khấu sâu lấy lại MA20 phải lọt Danh mục Trung hạn');
+  assert(!medRes.mediumTermPicks.some(p => ['NVL', 'ANV', 'DHG'].includes(p.symbol)), 'Cổ phiếu yếu/kéo xả không được vào Trung hạn');
+
+  const botRes = sh.contrarianBottomEngine.evaluateContrarianBottomFishing({ allInstruments, featuresMap, quotesBySymbol: quotes });
+  assert.strictEqual(botRes.activeBottomList.length, 1);
+  assert.strictEqual(botRes.activeBottomList[0].symbol, 'VCB', 'VCB xuyên BB Tuần + RSI 21 + Undercut phải vào Tầng 3A Bắt đáy sớm');
+  assert.deepStrictEqual(botRes.activeBottomList[0].tranchePlan.weightsPct, [30, 30, 40]);
+  assert(botRes.activeBottomList[0].sharkSignals.length >= 2, 'Phải bắt được tín hiệu Cá mập đạp thủng giả Đáy 1 trên VCB');
+
+  assert.strictEqual(botRes.prepareBottomList.length, 1);
+  assert.strictEqual(botRes.prepareBottomList[0].symbol, 'CTG', 'CTG đang tiến sát BB Dưới Tuần phải vào Tầng 3B List Chuẩn bị bắt đáy');
+  assert(!botRes.activeBottomList.some(x => ['NVL', 'ANV', 'DHG'].includes(x.symbol)), 'Tuyệt đối chặn NVL/ANV/DHG khỏi Tầng 3A');
+  assert(!botRes.prepareBottomList.some(x => ['NVL', 'ANV', 'DHG'].includes(x.symbol)), 'Tuyệt đối chặn NVL/ANV/DHG khỏi Tầng 3B');
+  assert.strictEqual(botRes.excludedWeakSamples.length, 3, 'Ghi nhận minh bạch 3 mã yếu bị loại để nhắc nhà đầu tư tránh xa');
+});
+
+test('V60-07 & V60-08', 'Pre-Market 08:10 Quote Hydration (chống lỗi 0-volume trước ATO) & Định dạng Bản tin Telegram 08:10 4 khối', () => {
+  const insts = [sh.SEED_MAP.get('FPT')];
+  const dailyBySym = {
+    VNINDEX: [
+      { dateStr: '2026-12-24', open: 1580, high: 1590, low: 1568, close: 1571.11, volume: 650000000 },
+      { dateStr: '2026-12-25', open: 1571, high: 1579, low: 1566, close: 1573.14, volume: 610000000 },
+    ],
+    FPT: [
+      { dateStr: '2026-12-24', open: 46800, high: 47000, low: 45400, close: 45500, volume: 8200000 },
+      { dateStr: '2026-12-25', open: 45600, high: 47400, low: 45500, close: 47100, volume: 11500000 },
+    ],
+  };
+  // Giả lập lúc 08:10 sáng Thứ Hai 2026-12-28 khi bảng điện VPS trả volumeShares = 0
+  const rawQuotes = new Map([['FPT', { symbol: 'FPT', priceVnd: 47100, refPriceVnd: 47100, ceilingVnd: 50350, floorVnd: 43850, volumeShares: 0, changePct: 0, noTrade: true, quality: 'VALID' }]]);
+  const hydrated = sh.morningTriTierService.hydratePreMarketQuotesAndAnchorDate(
+    insts,
+    dailyBySym,
+    rawQuotes,
+    new Date('2026-12-28T08:10:00+07:00')
+  );
+  assert.strictEqual(hydrated.usePreMarketBarAnchor, true);
+  const qFpt = hydrated.hydratedQuotes.get('FPT');
+  assert.strictEqual(qFpt.volumeShares, 11500000, 'Lúc 08:10 sáng phải giữ đúng khối lượng phiên đóng cửa gần nhất thay vì 0');
+  assert.strictEqual(qFpt.changePct, 3.52, 'Phải giữ đúng % tăng +3.52% (45.5 -> 47.1) của phiên vừa đóng để DNA Planner phân tích');
+
+  const html = sh.notifierService.formatMorningTriTierReport({
+    asOf: '2026-12-28T08:10:00+07:00',
+    marketRegime: { regime: 'DOWNTREND', vnindex: { index: 1573.14, changePct: 0.13 } },
+    opportunityFunnel: { universeTotal: 136 },
+    top10TPlus: [{
+      symbol: 'VNM', isVn30: true, isTrueTrendLeader: true, grade: 'A', icon: '🟢', tplusScore: 78,
+      priceVnd: 53200, changePct: -0.5, actionSuggestion: 'Top ưu tiên T+: Mua gom vùng rũ nông 52,400–53,100đ',
+      dnaPlan: { dnaLabelVi: 'Biên chặt (1.76%)', sectorTightnessLabelVi: 'Chặt & Đồng thuận' },
+      plan: { entryZone: { min: 52400, max: 53100 }, stopVnd: 50600, stopDistancePct: 4.5, tp1Vnd: 56800, rrNet: 1.65 },
+    }],
+    mediumTermPicks: [{
+      symbol: 'FPT', isVn30: true, sector: 'Công nghệ', priceVnd: 47100, drawdown2YPct: -59.0,
+      impliedMultipleLabel: 'P/E ước tính ~14.2x (TB 3N: 21x)', phaseLabelVi: 'Đã lấy lại MA9 & MA20 từ đáy chiết khấu',
+      accumulationZone: { min: 45600, max: 46500 }, targetRangeVnd: { min: 58000, max: 66000 }, expectedGainRangePct: { min: 23.1, max: 40.1 },
+    }],
+    activeBottomList: [{
+      symbol: 'VCB', isVn30: true, priceVnd: 43950, drawdown2YPct: -43.8, bottomScore: 86,
+      supportConfluenceTags: ['Xuyên dưới BB Tuần (45,100đ)', 'Quá bán cực hạn RSI Ngày 21 / Tuần 20'],
+      sharkSignals: [{ code: 'SHARK_FAKE_BOTTOM1_UNDERCUT', labelVi: 'Đạp thủng giả Đáy 1 tạo Phân kỳ dương RSI' }],
+      tranchePlan: { tranche1Zone: { min: 43100, max: 44100 }, tranche2AmbushVnd: 41300, harvestTp1Vnd: 50500, harvestTp1Pct: 15, harvestTp2Vnd: 56200, harvestTp2Pct: 28, catastropheStopVnd: 36250 },
+    }],
+    prepareBottomList: [{
+      symbol: 'CTG', isVn30: true, priceVnd: 28400, drawdown2YPct: -33.6, rsi14D: 36, rsi14W: 37,
+      ambushZone: { min: 27100, max: 27700 }, requiredDropPct: -2.46, supportAnchorLabelVi: 'BB Dưới Tuần (27,500đ)',
+    }],
+    excludedBottomSamples: [{ symbol: 'NVL', drawdown2YPct: -55.2 }, { symbol: 'ANV', drawdown2YPct: -48.0 }],
+  }, '08:10 SÁNG');
+
+  assert(html.includes('1. TOP CỔ PHIẾU TRADING T+') && html.includes('VNM [VN30]'));
+  assert(html.includes('2. CỔ PHIẾU TRUNG HẠN') && html.includes('FPT [VN30]'));
+  assert(html.includes('3A. BẮT ĐÁY SỚM CHỦ ĐỘNG') && html.includes('VCB [VN30]'));
+  assert(html.includes('3B. LIST CHUẨN BỊ BẮT ĐÁY') && html.includes('CTG [VN30]'));
+  assert(html.includes('NVL (-55.20%)'));
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
-console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V5.1: ${passed} PASSED | ${failed} FAILED`);
+console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V6.0: ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 if (failed > 0) process.exit(1);

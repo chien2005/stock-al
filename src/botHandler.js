@@ -19,6 +19,7 @@ const TelegramBot = require('node-telegram-bot-api');
 const { config } = require('./config');
 const {
   runStockHunterScan,
+  runMorningStockStrategyReport,
   runIntradayShockCheck,
   getLedgerService,
   getStateStore,
@@ -29,6 +30,7 @@ const {
   smartMoneyProvider,
   vnNewsRadarService,
   newsDigestAgentService,
+  morningTriTierService,
   features,
   zones,
   supplyDemand,
@@ -86,6 +88,7 @@ function startBotHandler() {
     bot.onText(/^\/help/, handleHelpCommand);
     bot.onText(/^\/gia\s+(.+)/i, handlePriceCommand);
     bot.onText(/^\/quet/i, handleScanCommand);
+    bot.onText(/^\/(plan_cs|tritier|batday|trunghan|list0810)\b/i, handleMorningTriTierCommand);
     bot.onText(/^\/(top10|tplus|rank)\b/i, handleTop10TPlusCommand);
     bot.onText(/^\/mua\s+(.+)/i, handleBuyFillCommand);
     bot.onText(/^\/ban\s+(.+)/i, handleSellFillCommand);
@@ -128,7 +131,7 @@ function startBotHandler() {
       }
     });
 
-    console.log('💬 Interactive Bot Handler v5.0 đã khởi động (polling mode)');
+    console.log('💬 Interactive Bot Handler v6.0 đã khởi động (polling mode)');
     return bot;
   } catch (error) {
     console.error('❌ Không thể khởi động Bot Handler:', error.message);
@@ -142,9 +145,10 @@ async function handleStartCommand(msg) {
 
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
-  const help = `📖 <b>AI STOCK HUNTER v5.0 (AI AGENT CƠ SỞ T+) &amp; VN30F</b>\n\n` +
-    `<b>📌 Lệnh Cơ sở T+:</b>\n` +
-    `<code>/quet</code> - Quét toàn bộ Universe (131 mã) kèm Top 10 T+ &amp; Trí nhớ AI Agent\n` +
+  const help = `📖 <b>AI STOCK HUNTER v6.0 (CHIẾN LƯỢC 3 TẦNG 08:10 &amp; ANTI-SHARK) &amp; VN30F</b>\n\n` +
+    `<b>📌 Lệnh Cơ sở (VN30 + &gt;100 mã ngành chủ lực):</b>\n` +
+    `<code>/plan_cs</code> (hoặc <code>/tritier</code>, <code>/batday</code>) - Bản tin Chiến lược 3 Tầng đầu ngày (T+ DNA | Trung hạn Định giá | Bắt đáy sớm Buffett + List chuẩn bị bắt đáy)\n` +
+    `<code>/quet</code> - Quét toàn bộ Universe (136 mã) kèm Top 10 T+ &amp; Trí nhớ AI Agent\n` +
     `<code>/top10</code> (hoặc <code>/tplus</code>) - Bảng xếp hạng Top 10 CP Trading T+ theo mức độ (S/A/B/C)\n` +
     `<code>/som</code> - Radar phát hiện sớm bám MA9 / Rũ bỏ lấy lại nền (S08/S09/S10)\n` +
     `<code>/hoso FPT</code> - Hồ sơ AI Agent 1 mã (DNA biến động + Nhật ký đa phiên + Luận điểm)\n` +
@@ -153,7 +157,7 @@ async function handleHelpCommand(msg) {
     `<code>/tin</code> - Tin nóng nội địa tác động TTCK 24h (AI Catalyst Radar)\n` +
     `<code>/gia VCB,FPT</code> - Xem giá realtime + spread\n` +
     `<code>/phantich FPT</code> - Phân tích nhanh 1 mã (Weinstein Stage + MA9 + VWAP + NN)\n` +
-    `<code>/nganh</code> - Xếp hạng luân chuyển 16 nhóm ngành\n` +
+    `<code>/nganh</code> - Xếp hạng luân chuyển 17 nhóm ngành &amp; Độ chặt khối ngành\n` +
     `<code>/kietban</code> - Danh sách Săn đáy &amp; Kiệt bán (B1–B5)\n` +
     `<code>/global</code> - Báo cáo TTCK Quốc tế + Big Tech Mỹ + Giá Vàng\n` +
     `<code>/mua VCB 200 62.5 60.0</code> - Ghi nhận mua (MÃ SL GIÁ_NGHÌN [SL_NGHÌN])\n` +
@@ -168,11 +172,12 @@ async function handleHelpCommand(msg) {
     `<code>/psnoti</code> - Bắn ngay bản tin Radar PS đầy đủ vào nhóm PS\n` +
     `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
     `<code>/oi</code> | <code>/atc</code> | <code>/overnight</code>\n\n` +
-    `<b>⏰ Lịch báo cáo T+ tự động:</b>\n` +
-    `• 08:00 Quốc tế + Big Tech + Vàng (Hàng ngày)\n` +
+    `<b>⏰ Lịch báo cáo tự động:</b>\n` +
+    `• 08:00 Quốc tế + Big Tech + Vàng | 08:02 Nạp dữ liệu 3 năm\n` +
+    `• <b>08:10 Chiến lược Cơ sở 3 Tầng (T+ DNA | Trung hạn | Bắt đáy sớm + Chuẩn bị bắt đáy)</b>\n` +
     `• 09:30 | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)\n` +
     `• Radar sớm MA9: 10:30 | 13:45 | 14:10\n` +
-    `• Ngầm: 3p Shock | 5p News AI | 15p Scan + Self-Learning | 45s Guardian`;
+    `• Ngầm: 3p Shock | 5p News AI | 15p Scan &amp; Nhắc điểm hứng 08:10 | 45s Guardian`;
 
   await bot.sendMessage(chatId, help, { parse_mode: 'HTML' });
 }
@@ -213,6 +218,20 @@ async function handleScanCommand(msg) {
     await sendSafeTelegramMessage(chatId, report);
   } catch (error) {
     await bot.sendMessage(chatId, `❌ Lỗi quét: ${error.message}`);
+  }
+}
+
+async function handleMorningTriTierCommand(msg) {
+  const chatId = msg.chat.id;
+  await bot.sendMessage(chatId, '⏳ Đang phân tích Chiến lược Cơ sở 3 Tầng (T+ DNA • Trung hạn Định giá • Bắt đáy sớm Buffett + List chuẩn bị bắt đáy) trên 100% VN30 & các ngành chủ lực...');
+  try {
+    const { formattedMsg } = await runMorningStockStrategyReport({
+      label: 'THEO YÊU CẦU',
+      sendTelegram: false,
+    });
+    await sendSafeTelegramMessage(chatId, formattedMsg);
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi chạy Chiến lược 3 Tầng: ${error.message}`);
   }
 }
 

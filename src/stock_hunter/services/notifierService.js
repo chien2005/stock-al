@@ -678,10 +678,149 @@ function formatBreakingNewsAlert(items = [], asOf = new Date()) {
   return lines.join('\n').trim();
 }
 
+/**
+ * V6.0: Bản tin Chiến lược Cơ sở Đầu Ngày 08:10 Sáng — 3 Tầng (T+ DNA | Trung Hạn Định Giá | Bắt Đáy Sớm Buffett) + List Chuẩn Bị Bắt Đáy Cạnh Dưới
+ */
+function formatMorningTriTierReport(result, label = '08:10 SÁNG') {
+  const vn = toVnComponents(new Date(result?.asOf || Date.now()));
+  const mr = result?.marketRegime || {};
+  const vni = mr.vnindex || {};
+  const regimeVi = REGIME_LABELS[mr.regime] || mr.regime || 'Chưa rõ';
+  const cfg = STOCK_HUNTER_CONFIG.triTierMorning || {};
+
+  const topTPlus = (result?.top10TPlus || []).slice(0, cfg.topTPlusDisplayCount || 6);
+  const mediumPicks = (result?.mediumTermPicks || []).slice(0, cfg.topMediumTermDisplayCount || 5);
+  const activeBottom = (result?.activeBottomList || []).slice(0, cfg.topActiveBottomDisplayCount || 6);
+  const prepareBottom = (result?.prepareBottomList || []).slice(0, cfg.topPrepareBottomDisplayCount || 6);
+  const excludedSamples = (result?.excludedBottomSamples || []).slice(0, 7);
+
+  const topSectors = (result?.sectorRotation || [])
+    .slice(0, 3)
+    .map(s => `${escHtml(s.sector)} (${escHtml(s.tightnessLabelVi || s.state)})`)
+    .join(' | ');
+
+  const lines = [
+    `🌅 <b>CHIẾN LƯỢC CƠ SỞ ĐẦU NGÀY V6.0 — ${escHtml(label)} (${vn.dateStr})</b>`,
+    `📊 <b>VN-Index:</b> ${vni.index ? vni.index.toFixed(2) : 'N/A'} (${fmtSignedPct(vni.changePct)}) | <b>Trạng thái:</b> ${escHtml(regimeVi)}`,
+    `🌐 <b>Rổ quét:</b> ${result?.opportunityFunnel?.universeTotal || 136} mã (Đầy đủ 30/30 VN30 + Ngành chủ lực)`,
+  ];
+  if (topSectors) {
+    lines.push(`🧭 <b>Khối ngành nổi bật:</b> ${topSectors}`);
+  }
+
+  // ── TẦNG 1: TRADING T+ ĐỘT PHÁ (NEO TOP MA9 & MA20 + PHÂN HÓA DNA CHẶT / LỎNG) ──
+  lines.push('', '━━━━━━━━━━━━━━━━━━');
+  lines.push('🔥 <b>1. TOP CỔ PHIẾU TRADING T+ (Khỏe kép MA9 &amp; MA20 — Phân hóa DNA Chặt/Lỏng)</b>');
+  if (topTPlus.length === 0) {
+    lines.push('• <i>Hiện chưa có cổ phiếu đạt cấu trúc T+ an toàn (ưu tiên giữ tiền hoặc xem Tầng 2 &amp; Tầng 3 bên dưới).</i>');
+  } else {
+    topTPlus.forEach((item, idx) => {
+      const vn30Tag = item.isVn30 ? ' [VN30]' : '';
+      const leaderBadge = item.isTrueTrendLeader ? ' 🛡️Khỏe MA9>MA20' : '';
+      const dnaLabel = item.dnaPlan?.dnaLabelVi || item.dnaTagVi || 'DNA Chuẩn';
+      const secTight = item.dnaPlan?.sectorTightnessLabelVi ? ` | Ngành: ${item.dnaPlan.sectorTightnessLabelVi}` : '';
+      const p = item.plan;
+      const planTxt = p
+        ? `Vùng đón: <b>${fmtK(p.entryZone.min)}–${fmtK(p.entryZone.max)}</b> | SL: <b>${fmtK(p.stopVnd)}</b> (-${p.stopDistancePct}%) | TP1: <b>${fmtK(p.tp1Vnd)}</b>`
+        : `Giá: <b>${fmtK(item.priceVnd)}</b>`;
+      lines.push(
+        `${idx + 1}. ${item.icon} <b>${item.symbol}${vn30Tag}</b> (${fmtK(item.priceVnd)} | ${fmtSignedPct(item.changePct)}) — <b>[Hạng ${item.grade} • ${item.tplusScore}đ]</b>${leaderBadge}\n` +
+        `   ↳ <i>DNA: ${escHtml(dnaLabel)}${escHtml(secTight)}</i>\n` +
+        `   ↳ <b>Chiến thuật:</b> ${escHtml(item.actionSuggestion)}\n` +
+        `   ↳ ${planTxt}`
+      );
+    });
+  }
+
+  // ── TẦNG 2: DANH MỤC TRUNG HẠN (3–9 THÁNG) — DOANH NGHIỆP TỐT ĐỊNH GIÁ CHIẾT KHẤU ──
+  lines.push('', '━━━━━━━━━━━━━━━━━━');
+  lines.push('🏛️ <b>2. CỔ PHIẾU TRUNG HẠN (3–9 Tháng — Nền Tảng Tốt &amp; Định Giá Chiết Khấu)</b>');
+  if (mediumPicks.length === 0) {
+    lines.push('• <i>Mặt bằng cổ phiếu cơ bản đang ở vùng định giá cao — tạm ngừng gom mới trung hạn.</i>');
+  } else {
+    mediumPicks.forEach((m, idx) => {
+      const vn30Tag = m.isVn30 ? ' [VN30]' : '';
+      const multStr = m.impliedMultipleLabel ? ` | ${escHtml(m.impliedMultipleLabel)}` : '';
+      lines.push(
+        `${idx + 1}. 💎 <b>${m.symbol}${vn30Tag}</b> (${escHtml(m.sector)} | Giá: <b>${fmtK(m.priceVnd)}</b> | Đỉnh 2N: <b>${fmtSignedPct(m.drawdown2YPct)}</b>${multStr})\n` +
+        `   ↳ <i>Trạng thái:</i> ${escHtml(m.phaseLabelVi)}\n` +
+        `   ↳ <b>Vùng gom tích sản:</b> <b>${fmtK(m.accumulationZone.min)}–${fmtK(m.accumulationZone.max)}</b> | Kỳ vọng sóng 3–9T: <b>${fmtK(m.targetRangeVnd.min)}–${fmtK(m.targetRangeVnd.max)}</b> (+${m.expectedGainRangePct.min}%..+${m.expectedGainRangePct.max}%)`
+      );
+    });
+  }
+
+  // ── TẦNG 3A: BẮT ĐÁY SỚM CHỦ ĐỘNG (PHONG CÁCH BUFFETT + PHÁ BẪY CÁ MẬP) ──
+  lines.push('', '━━━━━━━━━━━━━━━━━━');
+  lines.push('🦅 <b>3A. BẮT ĐÁY SỚM CHỦ ĐỘNG (Buffett Contrarian — Cho phép mạo hiểm ăn sóng hồi 15%–35%)</b>');
+  lines.push('<i>(Chỉ chọn Doanh nghiệp Đầu ngành tốt chạm Fibo/Bollinger Tuần-Tháng — Không chờ Breakout sách vở)</i>');
+  if (activeBottom.length === 0) {
+    lines.push('• <i>Sáng nay chưa có mã Đầu ngành nào chạm điểm cực hạn Bắt đáy sớm Tầng 3A (xem List Chuẩn Bị Bắt Đáy ngay bên dưới).</i>');
+  } else {
+    activeBottom.forEach((b, idx) => {
+      const vn30Tag = b.isVn30 ? ' [VN30]' : '';
+      const tp = b.tranchePlan;
+      const confTxt = (b.supportConfluenceTags || []).slice(0, 2).join(' | ');
+      const sharkTxt = (b.sharkSignals || []).length > 0
+        ? `\n   ↳ 🦈 <b>Bắt bài Tạo lập:</b> ${escHtml(b.sharkSignals.map(s => s.labelVi).join('; '))}`
+        : '';
+      lines.push(
+        `${idx + 1}. 🦅 <b>${b.symbol}${vn30Tag}</b> (Giá: <b>${fmtK(b.priceVnd)}</b> | Chiết khấu: <b>${fmtSignedPct(b.drawdown2YPct)}</b> | Điểm đáy: <b>${b.bottomScore}/100</b>)\n` +
+        `   ↳ <i>Hỗ trợ lớn:</i> ${escHtml(confTxt)}${sharkTxt}\n` +
+        `   ↳ <b>Gom 3 nhịp (30-30-40):</b> Nhịp 1 (30%) vùng <b>${fmtK(tp.tranche1Zone.min)}–${fmtK(tp.tranche1Zone.max)}</b> | Nhịp 2 (30%) nếu rũ về <b>${fmtK(tp.tranche2AmbushVnd)}</b>\n` +
+        `   ↳ <b>Thu hoạch sóng hồi:</b> Chốt 50% tại <b>${fmtK(tp.harvestTp1Vnd)}</b> (+${tp.harvestTp1Pct}%) • Chốt 50% tại <b>${fmtK(tp.harvestTp2Vnd)}</b> (+${tp.harvestTp2Pct}%) | Bảo hiểm: ${fmtK(tp.catastropheStopVnd)}`
+      );
+    });
+  }
+
+  // ── TẦNG 3B (ĐẶT CẠNH DƯỚI): LIST CHUẨN BỊ BẮT ĐÁY (CHO PHÉP MẠO HIỂM PHỤC KÍCH TRƯỚC) ──
+  lines.push('', '━━━━━━━━━━━━━━━━━━');
+  lines.push('🎯 <b>3B. LIST CHUẨN BỊ BẮT ĐÁY (Đặt cạnh dưới — Sẵn sàng hứng khi cá mập đạp nốt vào vùng Fibo/BB)</b>');
+  if (prepareBottom.length === 0) {
+    lines.push('• <i>Chưa có thêm mã Đầu ngành nào đang áp sát vùng phục kích bắt đáy.</i>');
+  } else {
+    prepareBottom.forEach((p, idx) => {
+      const vn30Tag = p.isVn30 ? ' [VN30]' : '';
+      const floorNote = p.isFloorLocked ? ' ⚠️Đang khóa sàn — chờ mở thanh khoản mới hứng' : '';
+      lines.push(
+        `${idx + 1}. 🎯 <b>${p.symbol}${vn30Tag}</b> (Hiện tại: <b>${fmtK(p.priceVnd)}</b> | Đỉnh 2N: ${fmtSignedPct(p.drawdown2YPct)} | RSI Ngày ${Math.round(p.rsi14D)}/Tuần ${Math.round(p.rsi14W)})\n` +
+        `   ↳ <b>Vùng phục kích bắt đáy:</b> <b>${fmtK(p.ambushZone.min)}–${fmtK(p.ambushZone.max)}</b> (${fmtSignedPct(p.requiredDropPct)} từ giá hiện tại) — <i>Đỡ bởi: ${escHtml(p.supportAnchorLabelVi)}</i>${floorNote}`
+      );
+    });
+  }
+
+  if (excludedSamples.length > 0) {
+    const exStr = excludedSamples.map(e => `${e.symbol} (${fmtSignedPct(e.drawdown2YPct)})`).join(', ');
+    lines.push('', `⛔ <i>Đã lọc bỏ CP yếu / BĐS nợ cao / Thủy sản / Dược kéo xả khỏi list bắt đáy: ${escHtml(exStr)}</i>`);
+  }
+
+  lines.push('', '💡 <i>Gõ <code>/plan_cs</code> xem lại kế hoạch 3 tầng | <code>/top10</code> xem bảng T+ | <code>/hoso MÃ</code> xem DNA chi tiết</i>');
+  return lines.join('\n').trim();
+}
+
+/**
+ * V6.0: Cảnh báo Tinh gọn Trong Phiên khi Cổ phiếu chạm Vùng Đón Mua DNA (Tầng 1) hoặc Vùng Phục Kích Bắt Đáy (Tầng 3)
+ */
+function formatTriTierIntradayTriggerAlert(triggers = [], asOf = new Date()) {
+  const vn = toVnComponents(asOf);
+  const lines = [
+    `🎯 <b>[${vn.timeLabel} | KHỚP VÙNG ĐÓN KẾ HOẠCH 08:10 SÁNG]</b>`,
+  ];
+  for (const t of triggers.slice(0, 4)) {
+    const icon = t.triggerTier === 'TIER1_DNA' ? '🔥' : '🦅';
+    lines.push(
+      `${icon} <b>${t.symbol}</b> chạm giá <b>${fmtK(t.livePriceVnd)}</b> (${fmtSignedPct(t.changePct)}) — Vào đúng vùng <b>${fmtK(t.zoneMin)}–${fmtK(t.zoneMax)}</b>\n` +
+      `   ↳ <b>Kế hoạch:</b> ${escHtml(t.actionDetailVi)}`
+    );
+  }
+  return lines.join('\n').trim();
+}
+
 module.exports = {
   formatMainScanReport,
   formatTop10TPlusReport,
   formatTop10TPlusLine,
+  formatMorningTriTierReport,
+  formatTriTierIntradayTriggerAlert,
   formatCompactBuyAlert,
   formatShockAlert,
   formatBreakingNewsAlert,
