@@ -9,10 +9,11 @@
 
 const { config } = require('../config');
 const { addBreadthSnapshot, getBreadthSnapshots } = require('./dataFetcher');
+const { VN30_FREE_FLOAT_WEIGHTS, TOP12_HEAVY_VN30 } = require('./v16/cashBasketBasisEngine');
 
 const PILLAR_SYMBOLS = ['VCB', 'VIC', 'VHM', 'BID', 'CTG', 'FPT', 'MWG', 'GAS', 'HPG', 'STB', 'TCB', 'LPB'];
 const VIN_SYMBOLS = ['VIC', 'VHM', 'VRE'];
-const BANK_SYMBOLS = ['VCB', 'BID', 'CTG', 'TCB', 'MBB', 'VPB', 'STB', 'ACB'];
+const BANK_SYMBOLS = ['VCB', 'BID', 'CTG', 'TCB', 'MBB', 'VPB', 'STB', 'ACB', 'HDB', 'LPB', 'VIB', 'SHB', 'SSB'];
 
 /**
  * Phân tích Breadth đầy đủ (mở rộng từ v3.0)
@@ -41,13 +42,14 @@ function analyzeBreadth(realtimeVN30) {
     const changePct = ((price - refPrice) / refPrice) * 100;
     const absPct = Math.abs(changePct);
 
+    const effectiveWeight = VN30_FREE_FLOAT_WEIGHTS[comp.sym] ?? comp.weight ?? 1;
     const item = {
       sym: comp.sym,
       changePct: parseFloat(changePct.toFixed(2)),
       price,
       refPrice,
-      weight: comp.weight || 1,
-      isPillar: PILLAR_SYMBOLS.includes(comp.sym),
+      weight: effectiveWeight,
+      isPillar: PILLAR_SYMBOLS.includes(comp.sym) || TOP12_HEAVY_VN30.includes(comp.sym),
     };
     details.push(item);
 
@@ -65,10 +67,20 @@ function analyzeBreadth(realtimeVN30) {
       neutralCount++;
     }
 
-    if (PILLAR_SYMBOLS.includes(comp.sym)) {
+    if (item.isPillar) {
       pillarDetails.push(item);
     }
   }
+
+  // ─── Free-Float Weighted Breadth & Top-12 Heavy Movers (V16) ──
+  const totalWeight = details.reduce((s, d) => s + (d.weight || 1), 0);
+  const bullWeight = details.filter(d => d.changePct > 0.05).reduce((s, d) => s + (d.weight || 1), 0);
+  const bearWeight = details.filter(d => d.changePct < -0.05).reduce((s, d) => s + (d.weight || 1), 0);
+  const weightedBullPct = totalWeight > 0 ? parseFloat(((bullWeight / totalWeight) * 100).toFixed(2)) : 0;
+  const weightedBearPct = totalWeight > 0 ? parseFloat(((bearWeight / totalWeight) * 100).toFixed(2)) : 0;
+  const top12Details = details.filter(d => TOP12_HEAVY_VN30.includes(d.sym));
+  const top12Green = top12Details.filter(d => d.changePct > 0.05).length;
+  const top12Red = top12Details.filter(d => d.changePct < -0.05).length;
 
   // ─── Breadth Snapshot & Acceleration ──────────────
   const snapshot = { green: greenCount, red: redCount, neutral: neutralCount };
@@ -138,6 +150,8 @@ function analyzeBreadth(realtimeVN30) {
 
   return {
     greenCount, redCount, neutralCount,
+    weightedBullPct, weightedBearPct,
+    top12: { greenCount: top12Green, redCount: top12Red, totalCount: top12Details.length },
     bands: { strongBull, bull, mildBull, strongBear, bear, mildBear, maxGreenPct: parseFloat(maxGreenPct.toFixed(2)), maxRedPct: parseFloat(maxRedPct.toFixed(2)), avgGreenPct: parseFloat(avgGreenPct.toFixed(2)), avgRedPct: parseFloat(avgRedPct.toFixed(2)) },
     acceleration: { value: acceleration, trend, snapshots: snapshots.slice(-5) },
     concentration: { topContributors, top3Contribution: parseFloat(top3Contribution.toFixed(2)), ratio: parseFloat(concentrationRatio.toFixed(2)), level: concentrationLevel },
@@ -284,6 +298,8 @@ function analyzeLiquidity(realtimeVN30, dailyVNIndex) {
 function _emptyBreadth() {
   return {
     greenCount: 0, redCount: 0, neutralCount: 0,
+    weightedBullPct: 0, weightedBearPct: 0,
+    top12: { greenCount: 0, redCount: 0, totalCount: 0 },
     bands: { strongBull: 0, bull: 0, mildBull: 0, strongBear: 0, bear: 0, mildBear: 0, maxGreenPct: 0, maxRedPct: 0, avgGreenPct: 0, avgRedPct: 0 },
     acceleration: { value: 0, trend: 'STABLE', snapshots: [] },
     concentration: { topContributors: [], top3Contribution: 0, ratio: 0, level: 'LOW' },
@@ -302,4 +318,6 @@ module.exports = {
   PILLAR_SYMBOLS,
   BANK_SYMBOLS,
   VIN_SYMBOLS,
+  TOP12_HEAVY_VN30,
+  VN30_FREE_FLOAT_WEIGHTS,
 };

@@ -116,7 +116,7 @@ async function main() {
   ║   🧲 Radar sớm MA9: 10:30 | 13:45 | 14:10                 ║
   ║   🌍 TTCK+BigTech+Vàng: 08:00 (Mỗi ngày)                  ║
   ║   🌅 VN30F Morning Plan V2.0 (Gemini): 08:05 (T2–T6)      ║
-  ║   🔮 Phái sinh VN30F: Active                              ║
+  ║   🦅 Phái sinh VN30F V16 Apex Sniper: 4+1 Harvest Active  ║
   ╚═══════════════════════════════════════════════════════════╝
   `);
 
@@ -366,6 +366,39 @@ async function main() {
     }
   }, { scheduled: true, timezone: config.timezone });
 
+  // 11:23 Pre-Lunch Shield (V16 Apex Sniper): Không bao giờ giữ 5 HĐ lửng lơ / chưa chốt TP1 qua giờ nghỉ trưa 11:30–13:00
+  cron.schedule('23 11 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
+    try {
+      const { runV16PreLunchShieldCheck, syncStateFromOms } = require('./derivatives/volumeScalper');
+      const res = await runV16PreLunchShieldCheck();
+      syncStateFromOms();
+      jobLastSuccess['v16PreLunchShield1123'] = Date.now();
+      if (res?.action && res.action !== 'NONE') {
+        console.log(`🛡️ [V16 11:23 Pre-Lunch Shield] Action=${res.action}`);
+      }
+    } catch (err) {
+      jobLastError['v16PreLunchShield1123'] = { time: Date.now(), message: err.message };
+      console.error('🛡️ [V16 11:23 Pre-Lunch Shield] Lỗi:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
+  // 12:55 Midday Macro Re-Anchor (V16 Apex Sniper): Quét tin tức 11:20–12:55 & xóa độ trễ 10 phút mở cửa chiều 13:00
+  cron.schedule('55 12 * * 1-5', async () => {
+    if (!isCurrentInstanceActive() || !isWeekday()) return;
+    if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
+    try {
+      const { runV16MiddayMacroReAnchor } = require('./derivatives/volumeScalper');
+      const res = await runV16MiddayMacroReAnchor();
+      jobLastSuccess['v16MiddayReAnchor1255'] = Date.now();
+      console.log(`🧭 [V16 12:55 Midday Macro Re-Anchor] Shock=${res?.shock?.state || 'NEUTRAL'} | Override=${Boolean(res?.dominanceOverridden)}`);
+    } catch (err) {
+      jobLastError['v16MiddayReAnchor1255'] = { time: Date.now(), message: err.message };
+      console.error('🧭 [V16 12:55 Midday Re-Anchor] Lỗi:', err.message);
+    }
+  }, { scheduled: true, timezone: config.timezone });
+
   cron.schedule('28 14 * * 1-5', async () => {
     if (!config.entradeDemoEnabled || !isCurrentInstanceActive() || !isWeekday()) return;
     if (!require('./stock_hunter/core/calendar').isTradingDay()) return;
@@ -540,7 +573,7 @@ async function main() {
       res.end(JSON.stringify({
         status: 'ok',
         revision: process.env.RENDER_GIT_COMMIT || null,
-        bot: `AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion} & VN30F V11.1`,
+        bot: `AI Stock Hunter T+ v${STOCK_HUNTER_CONFIG.schemaVersion} & VN30F V16 Apex Sniper`,
         mode: STOCK_HUNTER_CONFIG.mode,
         v11ExecutionMode: config.executionMode,
         entradeDemoEnabled: config.entradeDemoEnabled,
@@ -548,6 +581,7 @@ async function main() {
         disablePsGroupNotifications: config.telegram.disablePsGroupNotifications,
         entradeDemo,
         scalperRuntime,
+        v16Sniper: scalperRuntime?.v16Status || null,
         breakingNews247: vnNewsRadarService.getNewsRadarStats(),
         v112Knowledge: getMarketKnowledgeBridge().getHealthSummary(),
         active: isCurrentInstanceActive(),

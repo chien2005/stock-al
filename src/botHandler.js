@@ -121,6 +121,7 @@ function startBotHandler() {
     bot.onText(/^\/(f1ssi|psflow|ke|f1ke)\b/i, handleF1SsiVpsCommand);
     bot.onText(/^\/(psnoti|radar)\b/i, handlePsNotiCommand);
     bot.onText(/^\/(demo|psdemo|entrade)(?:\s+(sync|reconcile))?\b/i, handleEntradeDemoCommand);
+    bot.onText(/^\/(v16|v16status|sniper)(?:\s+(apex|active|lunch_runner|lunch_close))?\b/i, handleV16SniperCommand);
     bot.onText(/^\/v14status\b/i, handleV14StatusCommand);
     bot.onText(/^\/v14report\b/i, handleV14ReportCommand);
     bot.onText(/^\/(morningplan|planf1|analystv2)\b/i, handleMorningPlanV2Command);
@@ -131,7 +132,7 @@ function startBotHandler() {
       }
     });
 
-    console.log('💬 Interactive Bot Handler v6.0 đã khởi động (polling mode)');
+    console.log('💬 Interactive Bot Handler v6.0 + VN30F V16 Apex Sniper đã khởi động (polling mode)');
     return bot;
   } catch (error) {
     console.error('❌ Không thể khởi động Bot Handler:', error.message);
@@ -145,7 +146,7 @@ async function handleStartCommand(msg) {
 
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
-  const help = `📖 <b>AI STOCK HUNTER v6.0 (CHIẾN LƯỢC 3 TẦNG 08:10 &amp; ANTI-SHARK) &amp; VN30F</b>\n\n` +
+  const help = `📖 <b>AI STOCK HUNTER v6.0 (CHIẾN LƯỢC 3 TẦNG 08:10 &amp; ANTI-SHARK) &amp; VN30F V16 APEX SNIPER</b>\n\n` +
     `<b>📌 Lệnh Cơ sở (VN30 + &gt;100 mã ngành chủ lực):</b>\n` +
     `<code>/plan_cs</code> (hoặc <code>/tritier</code>, <code>/batday</code>) - Bản tin Chiến lược 3 Tầng đầu ngày (T+ DNA | Trung hạn Định giá | Bắt đáy sớm Buffett + List chuẩn bị bắt đáy)\n` +
     `<code>/quet</code> - Quét toàn bộ Universe (136 mã) kèm Top 10 T+ &amp; Trí nhớ AI Agent\n` +
@@ -164,8 +165,10 @@ async function handleHelpCommand(msg) {
     `<code>/ban VCB 200 66.0</code> - Ghi nhận bán FIFO (tự nạp kinh nghiệm vào AI)\n` +
     `<code>/sl VCB 63.0</code> - Nâng Stop Loss thủ công (không hạ thấp hơn SL cũ)\n` +
     `<code>/danhmuc</code> | <code>/thongke</code> | <code>/resetkill</code>\n\n` +
-    `<b>📌 Lệnh Phái sinh VN30F:</b>\n` +
-    `<code>/demo</code> (hoặc <code>/demo sync</code>) - Kiểm tra &amp; đối soát nhanh Entrade Demo OMS\n` +
+    `<b>📌 Lệnh Phái sinh VN30F (V16 Apex Sniper):</b>\n` +
+    `<code>/v16</code> (hoặc <code>/sniper</code>) - Bảng điều hành V16 Apex Sniper (Hộp cân bằng AM/PM, Ổ phục kích, 30 mã VN30 Cơ Sở, Basis Stretch, 11:23/12:55 News Shield, Gemini Gate)\n` +
+    `<code>/v16 apex</code> | <code>/v16 active</code> - Chuyển chế độ chọn lọc Bắn tỉa Cực Khắt Khe (80%+ OOS) / Linh hoạt\n` +
+    `<code>/demo</code> (hoặc <code>/demo sync</code>) - Kiểm tra &amp; đối soát nhanh Entrade Demo OMS (Thu hoạch 4+1 Bất bại)\n` +
     `<code>/v14status</code> | <code>/v14report</code> - Bảng điều hành V14/V15 (Regime, FSM, watchedSetup, Good Skip, Noise SL)\n` +
     `<code>/morningplan</code> (hoặc <code>/planf1</code>) - Chạy ngay Trading Analyst V2.0 (15 phần + Tin Mỹ/Thế giới + GAP ATO/ATC)\n` +
     `<code>/f1ssi</code> (hoặc <code>/ke</code>) - Số HĐ đã khớp (SSI) &amp; đang kê (VPS) + Δ\n` +
@@ -173,11 +176,12 @@ async function handleHelpCommand(msg) {
     `<code>/f1</code> | <code>/f1flow</code> | <code>/f1zones</code> | <code>/f1path</code> | <code>/f1stats</code>\n` +
     `<code>/oi</code> | <code>/atc</code> | <code>/overnight</code>\n\n` +
     `<b>⏰ Lịch báo cáo tự động:</b>\n` +
-    `• 08:00 Quốc tế + Big Tech + Vàng | 08:02 Nạp dữ liệu 3 năm\n` +
+    `• 08:00 Quốc tế + Big Tech + Vàng | 08:02 Nạp dữ liệu 3 năm | 08:05 Plan VN30F V2.0\n` +
     `• <b>08:10 Chiến lược Cơ sở 3 Tầng (T+ DNA | Trung hạn | Bắt đáy sớm + Chuẩn bị bắt đáy)</b>\n` +
+    `• <b>11:23 Lá chắn nghỉ trưa V16</b> | <b>12:55 Định vị lại Vĩ mô giữa phiên V16</b>\n` +
     `• 09:30 | 11:30 | 13:30 | 14:00 | 14:20 (Pre-ATC) | 14:50 (EOD)\n` +
     `• Radar sớm MA9: 10:30 | 13:45 | 14:10\n` +
-    `• Ngầm: 3p Shock | 5p News AI | 15p Scan &amp; Nhắc điểm hứng 08:10 | 45s Guardian`;
+    `• Ngầm: 4s FastTick Sniper | 3p Shock | 90s News AI | 15p Scan | 45s Guardian`;
 
   await bot.sendMessage(chatId, help, { parse_mode: 'HTML' });
 }
@@ -1128,6 +1132,24 @@ async function handleEntradeDemoCommand(msg, match) {
           `• <b>Tín hiệu hôm nay:</b> Ứng viên <b>${diag.candidateSignalsToday}</b> | Gửi mở <b>${diag.openAttemptsToday}</b> | Khớp mở <b>${diag.openSuccessToday}</b> | Regime: <code>${diag.dominanceDayType || 'SIDEWAY'}</code>`,
           retestLine
         );
+        if (diag.v16Enabled && diag.v16Status) {
+          const v16s = diag.v16Status.sniper || {};
+          const v16b = diag.v16Status.cashAndBasis?.basket || null;
+          const v16m = diag.v16Status.cashAndBasis?.metrics || null;
+          const amBox = v16s.boxes?.AM ? `${v16s.boxes.AM.fLow}–${v16s.boxes.AM.fHigh}` : 'Đang lập';
+          const pmBox = v16s.boxes?.PM ? `${v16s.boxes.PM.fLow}–${v16s.boxes.PM.fHigh}` : 'Chờ 13:15';
+          const ambTxt = v16s.armedAmbush
+            ? `🎯 Đang gài <b>${v16s.armedAmbush.side}</b> @ <b>${v16s.armedAmbush.limitPrice}</b> (rũ &lt;= ${v16s.armedAmbush.ambushTriggerPx})`
+            : `Gài ${v16s.stats?.ambushesArmedToday ?? 0} | Khớp ${v16s.stats?.ambushesFilledToday ?? 0} | Hủy 0đ ${v16s.stats?.ambushesCancelledByCashToday ?? 0}`;
+          const cashTxt = v16b?.available
+            ? `Top12 🟢${v16b.top12Green}/🔴${v16b.top12Red} | Bull ${v16b.weightedBullPct}%`
+            : 'Chờ bảng điện';
+          const stretchTxt = v16m?.available ? `${v16m.basisStretch3m >= 0 ? '+' : ''}${v16m.basisStretch3m}đ` : 'N/A';
+          lines.push(
+            `• <b>🦅 V16 Apex Sniper (${v16s.selectivityMode || 'APEX_SNIPER'}):</b> Hộp AM <code>${amBox}</code> | PM <code>${pmBox}</code> | ${ambTxt}`,
+            `  └ <b>Rổ VN30 Cơ Sở:</b> ${cashTxt} | BasisStretch 3p: <code>${stretchTxt}</code> | Dùng <code>/v16</code> xem chi tiết`
+          );
+        }
       }
     } catch (_) { /* optional diagnostics */ }
     const svcName = process.env.RENDER_SERVICE_NAME || 'local';
@@ -1136,6 +1158,100 @@ async function handleEntradeDemoCommand(msg, match) {
     await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
   } catch (e) {
     await bot.sendMessage(chatId, `❌ Lỗi kiểm tra Entrade Demo: ${e.message}`);
+  }
+}
+
+function formatV16StatusMessage(v16Status, scalperState = null) {
+  const s = v16Status?.sniper || {};
+  const cb = v16Status?.cashAndBasis || {};
+  const m = cb.metrics || null;
+  const b = cb.basket || null;
+  const ns = v16Status?.newsShock || {};
+  const gg = v16Status?.geminiGate || {};
+  const am = s.boxes?.AM || null;
+  const pm = s.boxes?.PM || null;
+  const amb = s.armedAmbush || null;
+  const stats = s.stats || {};
+
+  const amTxt = am
+    ? `F1 <b>${am.fLow}–${am.fHigh}</b> (${am.fWidth}đ)${am.hasSpot ? ` | Spot <code>${am.sLow}–${am.sHigh}</code>` : ''}`
+    : '⏳ Chưa hoàn tất (khóa nhiễu 09:00–09:30)';
+  const pmTxt = pm
+    ? `F1 <b>${pm.fLow}–${pm.fHigh}</b> (${pm.fWidth}đ)${pm.hasSpot ? ` | Spot <code>${pm.sLow}–${pm.sHigh}</code>` : ''}`
+    : '⏳ Chờ dựng hộp 13:00–13:15';
+
+  const lines = [
+    `🦅 <b>VN30F1M V16 APEX SNIPER — EXECUTIVE DASHBOARD</b>`,
+    `• <b>Trạng thái:</b> ${v16Status?.enabled ? '🟢 ACTIVE (4+1 Harvest Bất Bại)' : '⚪ OFF'} | Chế độ lọc: <code>${s.selectivityMode || 'APEX_SNIPER'}</code> | Nghỉ trưa 11:23: <code>${ns.lunchMode || 'PROTECTED_RUNNER_ONLY'}</code>`,
+    `• <b>Hộp Cân Bằng Sáng (AM 09:00–09:30):</b> ${amTxt}`,
+    `• <b>Hộp Cân Bằng Chiều (PM 13:00–13:15):</b> ${pmTxt}`,
+  ];
+
+  if (amb) {
+    lines.push(
+      `• <b>🎯 Ổ Phục Kích Đang Gài:</b> <b>${amb.side}</b> [${amb.windowTag}] @ Limit <b>${amb.limitPrice}</b> (Kích hoạt rũ: <code>${amb.ambushTriggerPx}</code> | SL: <code>${amb.hardStop}</code> | Score: <b>${amb.sniperScore}</b>)`
+    );
+  } else {
+    lines.push(
+      `• <b>🎯 Ổ Phục Kích:</b> Đang rình phá hộp thật (${scalperState?.standAsideReason || 'Chưa gài ổ'})`
+    );
+  }
+
+  if (b?.available) {
+    lines.push(
+      `• <b>🏦 Rổ 30 Mã VN30 (Free-Float Weighted):</b> Xanh <b>${b.greenCount}</b> / Đỏ <b>${b.redCount}</b> (${b.totalStocks} mã) | Top-12 Trụ: 🟢<b>${b.top12Green}</b> / 🔴<b>${b.top12Red}</b> | Trọng số Mua <b>${b.weightedBullPct}%</b> vs Bán <b>${b.weightedBearPct}%</b>`
+    );
+  } else {
+    lines.push(`• <b>🏦 Rổ 30 Mã VN30:</b> Đang chờ luồng bảng điện 30 mã cơ sở...`);
+  }
+
+  if (m?.available) {
+    const flagTxt = m.manipulationFlag
+      ? ` 🚨 <b>${m.manipulationFlag}</b>`
+      : ' ✅ Đồng pha';
+    lines.push(
+      `• <b>📐 Độ Căng Basis (F1 vs VN30 Spot):</b> F1 <b>${m.f1Price}</b> | Spot <b>${m.spotPrice}</b> | Basis <code>${m.basis >= 0 ? '+' : ''}${m.basis}đ</code> | Stretch 1p/3p/5p: <code>${m.basisStretch1m >= 0 ? '+' : ''}${m.basisStretch1m}đ / ${m.basisStretch3m >= 0 ? '+' : ''}${m.basisStretch3m}đ / ${m.basisStretch5m >= 0 ? '+' : ''}${m.basisStretch5m}đ</code>${flagTxt}`
+    );
+  }
+
+  const shockState = ns.lastEvaluatedShock?.state || 'NEUTRAL';
+  lines.push(
+    `• <b>📰 Cầu Chì Tin Vĩ Mô 24/7 &amp; 12:55 Re-Anchor:</b> Shock: <code>${shockState}</code> | Re-Anchor trưa: <code>${ns.lastMiddayReAnchorDate || 'Chưa tới 12:55'}</code>`,
+    `• <b>🧠 Gemini Sniper Gate (&lt;1.8s):</b> ${v16Status?.geminiGateEnabled ? '🟢 ON' : '⚪ OFF'} | Duyệt <b>${gg.approvedCount ?? 0}</b> | Chặn Trap <b>${gg.vetoedCount ?? 0}</b> | Fallback <b>${gg.fallbackCount ?? 0}</b>`,
+    `• <b>📊 Kỷ Luật Phiên Hôm Nay:</b> Gài ổ <b>${stats.ambushesArmedToday ?? 0}</b> | Khớp <b>${stats.ambushesFilledToday ?? 0}</b> | Hủy bẫy 0đ nhờ Cơ sở <b>${stats.ambushesCancelledByCashToday ?? 0}</b> | Bắt Trap Basis <b>${stats.basisTrapSignalsToday ?? 0}</b>`,
+    `• <i>Đổi chế độ nhanh: <code>/v16 apex</code> (Chuẩn 80%+ WR) | <code>/v16 active</code> | <code>/v16 lunch_runner</code> | <code>/v16 lunch_close</code></i>`
+  );
+
+  return lines.join('\n');
+}
+
+async function handleV16SniperCommand(msg, match) {
+  const chatId = msg.chat.id;
+  const subArg = String(match?.[2] || '').trim().toLowerCase();
+  try {
+    const volumeScalper = require('./derivatives/volumeScalper');
+    const engines = volumeScalper.getV16Engines();
+    let notice = '';
+
+    if (subArg === 'apex') {
+      engines.sniperEngine.setSelectivityMode('APEX_SNIPER');
+      notice = '✅ Đã chuyển V16 sang chế độ <b>APEX_SNIPER</b> (Bắn tỉa cực khắt khe 1–2 lệnh/ngày, ưu tiên tỷ lệ thắng ≥ 80% + Thu hoạch 4+1).\n\n';
+    } else if (subArg === 'active') {
+      engines.sniperEngine.setSelectivityMode('ACTIVE_SNIPER');
+      notice = '✅ Đã chuyển V16 sang chế độ <b>ACTIVE_SNIPER</b> (Linh hoạt 2–4 lệnh/ngày, vẫn giữ khóa 30 mã VN30 Cơ Sở &amp; Thu hoạch 4+1).\n\n';
+    } else if (subArg === 'lunch_runner') {
+      engines.newsBridge.setLunchMode('PROTECTED_RUNNER_ONLY');
+      notice = '✅ Đã đặt Lá chắn 11:23: <b>PROTECTED_RUNNER_ONLY</b> (Đóng mọi vị thế chưa chốt TP1, chỉ giữ tối đa 1 HĐ Runner đệm ≥ +4.5đ).\n\n';
+    } else if (subArg === 'lunch_close') {
+      engines.newsBridge.setLunchMode('CLOSE_ALL_1123');
+      notice = '✅ Đã đặt Lá chắn 11:23: <b>CLOSE_ALL_1123</b> (Đóng sạch 100% vị thế trước 11:25 nghỉ trưa).\n\n';
+    }
+
+    const v16Status = volumeScalper.getV16Status();
+    const scalperState = volumeScalper.getState();
+    await bot.sendMessage(chatId, notice + formatV16StatusMessage(v16Status, scalperState), { parse_mode: 'HTML' });
+  } catch (e) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc /v16: ${e.message}`);
   }
 }
 
@@ -1259,6 +1375,7 @@ async function handleMorningPlanV2Command(msg) {
 module.exports = {
   startBotHandler,
   stopBotHandler,
+  formatV16StatusMessage,
   formatV14StatusMessage,
   formatV14ReportMessage,
 };

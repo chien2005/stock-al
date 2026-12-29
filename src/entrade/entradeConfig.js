@@ -105,6 +105,9 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V14_ADAPTIVE_ENTRY_ENABLED: parseBoolFlag(env?.V14_ADAPTIVE_ENTRY_ENABLED, false),
     V14_EXECUTION_ENABLED: parseBoolFlag(env?.V14_EXECUTION_ENABLED, false),
     V14_SCALE_IN_ENABLED: parseBoolFlag(env?.V14_SCALE_IN_ENABLED, false),
+    // V16 Apex Sniper (Shakeout Ambush + Full VN30 Cash Basket + 4+1 Asymmetric Harvest + News Shock Bridge)
+    V16_APEX_SNIPER_ENABLED: parseBoolFlag(env?.V16_APEX_SNIPER_ENABLED, true),
+    V16_GEMINI_GATE_ENABLED: parseBoolFlag(env?.V16_GEMINI_GATE_ENABLED, true),
   };
 }
 
@@ -253,8 +256,24 @@ const strategyRules = {
   rsiOversold: 25,
 };
 
+const v16SniperRules = {
+  harvestProfile: 'V16_ASYMMETRIC_4_1',
+  selectivityMode: cleanEnvString(process.env.VN30F_V16_SELECTIVITY_MODE).toUpperCase() || 'APEX_SNIPER',
+  lunchMode: cleanEnvString(process.env.VN30F_V16_LUNCH_MODE).toUpperCase() || 'PROTECTED_RUNNER_ONLY',
+  tp1Points: cleanEnvString(process.env.V16_TP1_POINTS) ? Number(process.env.V16_TP1_POINTS) : 4.0,
+  tp1ScaleOutRatio: cleanEnvString(process.env.V16_TP1_SCALE_OUT_RATIO) ? Number(process.env.V16_TP1_SCALE_OUT_RATIO) : 0.80,
+  tp1LockOffset: cleanEnvString(process.env.V16_TP1_RUNNER_LOCK_OFFSET) ? Number(process.env.V16_TP1_RUNNER_LOCK_OFFSET) : -1.2,
+  singleContractTp1LockOffset: cleanEnvString(process.env.V16_1C_TP1_LOCK_OFFSET) ? Number(process.env.V16_1C_TP1_LOCK_OFFSET) : 1.2,
+  tp2Points: 6.5,
+  tp2ScaleOutRatio: 0.0,
+  tp2LockOffset: 4.0,
+  tp3Points: 11.5,
+  minInitialSL: 3.2,
+  maxInitialSL: 6.2,
+};
+
 function computeConfigHash(extra = {}) {
-  const payload = JSON.stringify({ riskRules, strategyRules, ...extra });
+  const payload = JSON.stringify({ riskRules, strategyRules, v16SniperRules, ...extra });
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 16);
 }
 
@@ -297,6 +316,7 @@ const entradeConfig = {
 
   riskRules,
   strategyRules,
+  v16SniperRules,
 
   validateExecutionMode,
   getExecutionMode,

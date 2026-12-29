@@ -35,6 +35,12 @@ const { MicrostructureRecorder } = require('./data/microstructureRecorder');
 const orderFlowTracker = require('./orderFlowTracker');
 const googleSheetService = require('./googleSheetService');
 const { V14ShadowRunner, V14LiveContextAdapter, V14ExecutionBridge } = require('./v14');
+const {
+  CashBasketBasisEngine,
+  V16ApexSniperEngine,
+  GeminiSniperGate,
+  NewsMacroShockBridge,
+} = require('./v16');
 const { EXIT_PRIORITY } = require('./execution/exitArbiter');
 const { resolveRegimeMaxStopPoints } = require('./execution/stopGeometry');
 const { sendDerivativesMessage: _rawSendDerivativesMessage, defaultOutbox } = require('../telegramService');
@@ -58,6 +64,48 @@ let _v14ExecutionBridge = null;
 let _v14LastWarnAt = 0;
 let _v14LastFlushDate = null;
 let _v14CyclesSinceFlush = 0;
+let _v16CashEngine = null;
+let _v16NewsBridge = null;
+let _v16GeminiGate = null;
+let _v16SniperEngine = null;
+
+function isV16SniperEnabled() {
+  return entradeConfig.isFlagEnabled('V16_APEX_SNIPER_ENABLED');
+}
+
+function getV16Engines() {
+  if (!_v16CashEngine) _v16CashEngine = new CashBasketBasisEngine();
+  if (!_v16NewsBridge) _v16NewsBridge = new NewsMacroShockBridge();
+  if (!_v16GeminiGate) {
+    _v16GeminiGate = new GeminiSniperGate({
+      enabled: entradeConfig.isFlagEnabled('V16_GEMINI_GATE_ENABLED'),
+    });
+  }
+  if (!_v16SniperEngine) {
+    _v16SniperEngine = new V16ApexSniperEngine({
+      cashBasketEngine: _v16CashEngine,
+      newsBridge: _v16NewsBridge,
+    });
+  }
+  return {
+    cashEngine: _v16CashEngine,
+    newsBridge: _v16NewsBridge,
+    geminiGate: _v16GeminiGate,
+    sniperEngine: _v16SniperEngine,
+  };
+}
+
+function getV16Status() {
+  const engines = getV16Engines();
+  return {
+    enabled: isV16SniperEnabled(),
+    geminiGateEnabled: entradeConfig.isFlagEnabled('V16_GEMINI_GATE_ENABLED'),
+    sniper: engines.sniperEngine.getStatusSummary(),
+    cashAndBasis: engines.cashEngine.getSnapshotSummary(),
+    newsShock: engines.newsBridge.getStatusSummary(),
+    geminiGate: engines.geminiGate.stats,
+  };
+}
 
 const V14_SHADOW_JOURNAL_PATH = path.join(__dirname, '../../data/v14_shadow_journal.jsonl');
 
@@ -706,6 +754,209 @@ async function _executeConfirmedEntry({
   }
 }
 
+async function _applyV16ExitProposal(proposal, candleOrTime = null) {
+  if (!proposal) return false;
+  const { sniperEngine } = getV16Engines();
+  if (config.entradeDemoEnabled) {
+    const dayMgr = getDayManager();
+    if (dayMgr && dayMgr.activePosition) {
+      await dayMgr.submitExitProposal(proposal);
+      _syncStateFromOms();
+      if (!dayMgr.activePosition) {
+        sniperEngine.clearActivePositionThesis();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // Standalone (non-OMS) mode
+  if (_state.position !== 'NONE' && proposal.action === 'CLOSE') {
+    const exitPx = Number(proposal.triggerPrice || _state.entryPrice);
+    const pnl = _state.position === 'LONG' ? (exitPx - _state.entryPrice) : (_state.entryPrice - exitPx);
+    _state.tradeLog.push({
+      type: _state.position,
+      entryTime: _state.entryTime,
+      entryPrice: _state.entryPrice,
+      exitTime: typeof candleOrTime === 'string' ? candleOrTime : (candleOrTime?.time || getVnTimeHHMM()),
+      exitPrice: exitPx,
+      pnl: Number(pnl.toFixed(2)),
+      reason: proposal.reasonText || proposal.reasonCode,
+      maxProfit: Number(_state.maxProfit.toFixed(2)),
+    });
+    _state.position = 'NONE';
+    _state.marketState = 'STAND_ASIDE';
+    _state.standAsideReason = proposal.reasonText || proposal.reasonCode;
+    _state.currentPlan = null;
+    sniperEngine.clearActivePositionThesis();
+    return true;
+  }
+  return false;
+}
+
+async function _executeV16SniperCandidate(candidate, {
+  candle = null,
+  oiData = null,
+  now = Date.now(),
+} = {}) {
+  if (!candidate || _watchExecLock || _state.position !== 'NONE' || _state.preventRetroactiveEntry) {
+    return false;
+  }
+  _watchExecLock = true;
+  try {
+    const { cashEngine, newsBridge, geminiGate, sniperEngine } = getV16Engines();
+    _state.diagnostics.candidateSignalsToday += 1;
+
+    // Tầng kiểm duyệt cuối bằng Gemini 2.5 Flash (Timeout cứng 1800ms, lỗi mạng tự fallback về điểm định lượng)
+    if (entradeConfig.isFlagEnabled('V16_GEMINI_GATE_ENABLED')) {
+      geminiGate.enabled = true;
+      const gateRes = await geminiGate.evaluateSniperCandidate({
+        candidate,
+        cashSummary: cashEngine.getSnapshotSummary(),
+        oiData,
+        macroShock: newsBridge.lastEvaluatedShock || newsBridge.evaluateRecentMacroShock({ nowMs: now, lookbackMinutes: 120 }),
+        morningPlan: newsBridge.readMorningPlanContext(),
+        orderbook: _state.lastQuote?.orderbook || null,
+      });
+      if (!gateRes.allowed) {
+        sniperEngine.stats.geminiVetoesToday += 1;
+        _recordDiagBlock('V16_GEMINI_VETO_TRAP');
+        _state.standAsideReason = `🧠 [Gemini Sniper Gate VETO] Chặn ${candidate.side} @ ${candidate.entryPrice}: ${gateRes.reason}`;
+        console.log(`   🧠 [V16 Gemini Gate] VETO_TRAP ${candidate.side} @ ${candidate.entryPrice} (${gateRes.latencyMs}ms): ${gateRes.reason}`);
+        return false;
+      }
+    }
+
+    const direction = candidate.side;
+    const entryPrice = candidate.entryPrice;
+    let entryOpened = !config.entradeDemoEnabled;
+    let actualEntryPrice = entryPrice;
+    let confirmedPos = null;
+    const harvest = candidate.harvestRules || entradeConfig.v16SniperRules;
+    const tp1Pct = Math.round((harvest.tp1ScaleOutRatio ?? 0.8) * 100);
+    const runnerPct = Math.max(0, 100 - tp1Pct);
+    const reasonText = `${candidate.label} (Score: ${candidate.sniperScore}/100 | Khóa Lãi 4+1)`;
+
+    if (config.entradeDemoEnabled) {
+      try {
+        const dayMgr = getDayManager();
+        if (dayMgr.activePosition || dayMgr.omsState !== 'FLAT') {
+          _syncStateFromOms();
+          return false;
+        }
+        const adaptiveQty = _computeAdaptiveContractQty(candidate.slDistance, dayMgr);
+        const freshQuote = (_state.lastQuote && (Date.now() - _state.lastQuote.ts) <= 15000)
+          ? { bid: _state.lastQuote.bid, ask: _state.lastQuote.ask }
+          : null;
+        _state.diagnostics.openAttemptsToday += 1;
+        confirmedPos = await dayMgr.openPosition({
+          side: direction,
+          quantity: adaptiveQty,
+          entryPrice,
+          signalPrice: entryPrice,
+          decisionQuote: freshQuote,
+          slPrice: candidate.hardStop,
+          hardStop: candidate.hardStop,
+          softStop: candidate.softStop ?? candidate.hardStop,
+          tp1: candidate.tp1,
+          tp2: candidate.tp2,
+          tp3: candidate.tp3,
+          harvestRules: harvest,
+          setupId: candidate.setupId,
+          tpTarget: `TP1 ${candidate.tp1} (+${harvest.tp1Points}đ, chốt ${tp1Pct}%) | TP2 ${candidate.tp2} (+${harvest.tp2Points}đ, khóa +4đ) | TP3 ${candidate.tp3} (Runner ${runnerPct}%)`,
+          reason: reasonText,
+          confidence: candidate.sniperScore,
+          timeframe: '1M',
+          orderTime: candle?.time || getVnTimeHHMM(),
+        }, { enforceReentryCooldown: true });
+        entryOpened = Boolean(confirmedPos);
+        if (confirmedPos) {
+          actualEntryPrice = confirmedPos.avgEntryPrice;
+          _state.diagnostics.openSuccessToday += 1;
+        } else {
+          _state.diagnostics.lastOpenRejectReason = dayMgr.lastEntryRejectReason || 'OMS_OR_BROKER_REJECTED';
+          _recordDiagBlock(`OMS_${_state.diagnostics.lastOpenRejectReason}`);
+        }
+      } catch (err) {
+        entryOpened = false;
+        _state.diagnostics.lastOpenRejectReason = err.message;
+        console.error('   ⚠️ [V16 Sniper Entrade] Lỗi mở lệnh:', err.message);
+      }
+    }
+
+    if (entryOpened) {
+      sniperEngine.recordEntryFilled(candidate, confirmedPos);
+      _state.position = direction;
+      _state.marketState = direction === 'LONG' ? 'HOLD_LONG' : 'HOLD_SHORT';
+      _state.standAsideReason = null;
+      _state.entryPrice = actualEntryPrice;
+      _state.entryTime = candle?.time || getVnTimeHHMM();
+      _state.maxProfit = 0;
+      _state.breakevenActive = false;
+      _state.currentPlan = {
+        valid: true,
+        entry: actualEntryPrice,
+        sl: candidate.hardStop,
+        hardStop: candidate.hardStop,
+        softStop: candidate.softStop ?? candidate.hardStop,
+        tp1: candidate.tp1,
+        tp2: candidate.tp2,
+        tp3: candidate.tp3,
+        slDistance: candidate.slDistance,
+      };
+      console.log(`   🦅 [V16 APEX SNIPER] KHỚP MỞ ${direction} @ ${actualEntryPrice} | SL ${candidate.hardStop} (-${candidate.slDistance}đ) | TP1 ${candidate.tp1} (80%) | TP3 ${candidate.tp3} (Score ${candidate.sniperScore})`);
+    } else {
+      _syncStateFromOms();
+    }
+    return entryOpened;
+  } finally {
+    _watchExecLock = false;
+  }
+}
+
+async function runV16PreLunchShieldCheck({ currentPrice = null, timeHHMM = null, nowMs = Date.now(), catalystsOverride = null } = {}) {
+  if (!isV16SniperEnabled()) return { executed: false, reasonCode: 'V16_DISABLED' };
+  const { newsBridge } = getV16Engines();
+  const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+  const pos = dayMgr?.activePosition || (_state.position !== 'NONE' ? {
+    id: 'STANDALONE_POS',
+    side: _state.position,
+    confirmedQty: 1,
+    avgEntryPrice: _state.entryPrice,
+    hardStop: _state.currentPlan?.hardStop ?? _state.entryPrice,
+    tp1Hit: _state.breakevenActive,
+  } : null);
+  const px = Number.isFinite(currentPrice) ? currentPrice : (_state.lastQuote?.price ?? _state.processedCandles[_state.processedCandles.length - 1]?.close ?? pos?.avgEntryPrice ?? null);
+  const hhmm = timeHHMM || getVnTimeHHMM();
+  const shield = newsBridge.evaluatePreLunchShield({
+    timeHHMM: hhmm,
+    position: pos,
+    currentPrice: px,
+    nowMs,
+    catalystsOverride,
+  });
+  if (shield.proposal) {
+    const applied = await _applyV16ExitProposal(shield.proposal, hhmm);
+    return { executed: applied, action: shield.action, proposal: shield.proposal };
+  }
+  return { executed: false, action: shield.action, blockNewEntries: shield.blockNewEntries };
+}
+
+async function runV16MiddayMacroReAnchor({ nowMs = Date.now(), catalystsOverride = null, asiaMarketShiftPct = null } = {}) {
+  if (!isV16SniperEnabled()) return { executed: false, reasonCode: 'V16_DISABLED' };
+  const { newsBridge, sniperEngine } = getV16Engines();
+  const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+  const pos = dayMgr?.activePosition || (_state.position !== 'NONE' ? { side: _state.position, confirmedQty: 1 } : null);
+  // Xóa mọi ổ phục kích buổi sáng còn sót trước phiên chiều
+  sniperEngine.armedAmbush = null;
+  return newsBridge.runMiddayMacroReAnchor({
+    nowMs,
+    activePosition: pos,
+    catalystsOverride,
+    asiaMarketShiftPct,
+  });
+}
+
 function _resolveValidSlAnchor(direction, entryPrice, rawAnchor) {
   if (!Number.isFinite(rawAnchor) || rawAnchor <= 0 || !Number.isFinite(entryPrice)) return null;
   return direction === 'LONG'
@@ -1186,11 +1437,26 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   }
 
   // 7. Market Context Engine (Bối cảnh phiên, Basis, NN)
-  let vn30Price = null;
-  try {
-    const vn30Obj = await dataFetcher.fetchRealtimeVN30Price();
-    vn30Price = vn30Obj?.price || null;
-  } catch (e) {}
+  let vn30Price = Number.isFinite(extraData.vn30Price) ? extraData.vn30Price : null;
+  if (!Number.isFinite(vn30Price)) {
+    try {
+      const vn30Obj = await dataFetcher.fetchRealtimeVN30Price();
+      vn30Price = vn30Obj?.price || null;
+    } catch (e) {}
+  }
+  const barCloseMs = Number.isFinite(candle.timestamp) ? (candle.timestamp + 60) * 1000 : now;
+  const v16 = getV16Engines();
+  if (extraData.realtimeVN30) {
+    v16.cashEngine.ingestCashBasket(extraData.realtimeVN30, barCloseMs);
+  }
+  if (Number.isFinite(vn30Price) && vn30Price > 0) {
+    v16.cashEngine.ingestPrices({
+      f1Price: candle.close,
+      spotPrice: vn30Price,
+      ts: barCloseMs,
+    });
+  }
+
   const context = marketContext.buildMarketContext(candle.close, vn30Price, oiData, candle.time);
   _state.lastMarketContext = context;
 
@@ -1296,6 +1562,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _state.marketState = 'STAND_ASIDE';
         _state.standAsideReason = 'Chốt lời Triple Top, tạm đứng ngoài quan sát';
         _state.currentPlan = null;
+        v16.sniperEngine.clearActivePositionThesis();
       }
     }
     await sendTripleTopWarning(candle, tripleTop, indicators, oiData);
@@ -1310,6 +1577,53 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
   // 12. Check MA Crossover
   await checkMACrossover(allCandles, indicators, oiData);
+
+  // ═════════════════════════════════════════════════════════════
+  // 12b. V16 APEX SNIPER POSITION SHIELDS (11:23 Lunch Shield, 13:00 Macro Flip, News+Cash Surge, Cash-Fakeout Abort & Scratch 20p)
+  // ═════════════════════════════════════════════════════════════
+  if (isV16SniperEnabled() && _state.position !== 'NONE') {
+    const dayMgr = config.entradeDemoEnabled ? getDayManager() : null;
+    const activePosObj = dayMgr?.activePosition || {
+      id: 'STANDALONE_POS',
+      side: _state.position,
+      confirmedQty: 1,
+      avgEntryPrice: _state.entryPrice,
+      hardStop: _state.currentPlan?.hardStop ?? _state.entryPrice,
+      tp1Hit: _state.breakevenActive,
+    };
+
+    const postLunchProp = candle.time >= '13:00'
+      ? v16.newsBridge.consumePostLunchOpeningExit(activePosObj, candle.close, barCloseMs)
+      : null;
+    const lunchShield = v16.newsBridge.evaluatePreLunchShield({
+      timeHHMM: candle.time,
+      position: activePosObj,
+      currentPrice: candle.close,
+      nowMs: barCloseMs,
+      catalystsOverride: extraData.catalystsOverride || null,
+    });
+    const emergencyFlipProp = v16.newsBridge.evaluateIntradayEmergencyFlip({
+      position: activePosObj,
+      currentPrice: candle.close,
+      cashBasketEngine: v16.cashEngine,
+      nowMs: barCloseMs,
+      catalystsOverride: extraData.catalystsOverride || null,
+    });
+    const thesisProp = v16.sniperEngine.evaluateOpenPositionThesis({
+      position: activePosObj,
+      bar: candle,
+      spotPrice: vn30Price,
+      nowMs: barCloseMs,
+    });
+
+    const winningV16Exit = postLunchProp || emergencyFlipProp || lunchShield.proposal || thesisProp;
+    if (winningV16Exit) {
+      const applied = await _applyV16ExitProposal(winningV16Exit, candle);
+      if (applied && _state.position === 'NONE') {
+        return;
+      }
+    }
+  }
 
   // ═════════════════════════════════════════════════════════════
   // 13. KIỂM TRA EXIT KHI ĐANG CÓ VỊ THẾ
@@ -1344,6 +1658,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _syncStateFromOms();
         return;
       }
+      v16.sniperEngine.clearActivePositionThesis();
       _state.tradeLog.push(trade);
 
       if (pnl <= 0) {
@@ -1355,7 +1670,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       const isBBLowerBlocked = bb && candle.close < bb.lower;
       const isMAUptrendBlocked = ma9_26Analysis && ma9_26Analysis.isUptrend && ma26 && candle.close > ma26;
-      const v11DisableDirectReverse = entradeConfig.isFlagEnabled('V11_EXIT') || entradeConfig.isFlagEnabled('V11_OMS');
+      const v11DisableDirectReverse = isV16SniperEnabled() || entradeConfig.isFlagEnabled('V11_EXIT') || entradeConfig.isFlagEnabled('V11_OMS');
 
       let canReverseToShort = !v11DisableDirectReverse && exitResult.shouldReverse && candle.time <= STOP_ENTRY_TIME;
       if (canReverseToShort && isBBLowerBlocked) {
@@ -1376,9 +1691,6 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
           swingLows: marketStructureData?.swingLows,
           swingHighs5m: marketStructureData?.swingHighs5m,
           swingLows5m: marketStructureData?.swingLows5m,
-          fiboZones: marketStructureData?.fiboZones,
-          swingHighs: marketStructureData?.swingHighs,
-          swingLows: marketStructureData?.swingLows,
           fiboZones: marketStructureData?.fiboZones,
           liquidityMode: liquidityInfo?.mode,
         });
@@ -1485,6 +1797,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
         _syncStateFromOms();
         return;
       }
+      v16.sniperEngine.clearActivePositionThesis();
       _state.tradeLog.push(trade);
 
       if (pnl <= 0) {
@@ -1496,7 +1809,7 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
 
       const isBBUpperBlocked = bb && candle.close > bb.upper;
       const isMADowntrendBlocked = ma9_26Analysis && ma9_26Analysis.isDowntrend && ma26 && candle.close < ma26;
-      const v11DisableDirectReverse = entradeConfig.isFlagEnabled('V11_EXIT') || entradeConfig.isFlagEnabled('V11_OMS');
+      const v11DisableDirectReverse = isV16SniperEnabled() || entradeConfig.isFlagEnabled('V11_EXIT') || entradeConfig.isFlagEnabled('V11_OMS');
 
       let canReverseToLong = !v11DisableDirectReverse && exitResult.shouldReverse && candle.time <= STOP_ENTRY_TIME;
       if (canReverseToLong && isBBUpperBlocked) {
@@ -1517,9 +1830,6 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
           swingLows: marketStructureData?.swingLows,
           swingHighs5m: marketStructureData?.swingHighs5m,
           swingLows5m: marketStructureData?.swingLows5m,
-          fiboZones: marketStructureData?.fiboZones,
-          swingHighs: marketStructureData?.swingHighs,
-          swingLows: marketStructureData?.swingLows,
           fiboZones: marketStructureData?.fiboZones,
           liquidityMode: liquidityInfo?.mode,
         });
@@ -1599,9 +1909,61 @@ async function processNewCandle(candle, allCandles, oiData, extraData = {}) {
   }
 
   // ═════════════════════════════════════════════════════════════
-  // 14. KIỂM TRA MỞ VỊ THẾ MỚI (HYBRID 5-LAYER DECISION) — KHÔNG GIỚI HẠN LỆNH
+  // 14. KIỂM TRA MỞ VỊ THẾ MỚI — V16 APEX SNIPER (PHỤC KÍCH HẬU RŨ BỎ & ĐỒNG THUẬN RỔ CƠ SỞ VN30)
   // ═════════════════════════════════════════════════════════════
   if (_state.position === 'NONE' && candle.time >= START_TIME && candle.time <= STOP_ENTRY_TIME) {
+    if (isV16SniperEnabled()) {
+      const spotClosed1m = Array.isArray(extraData.spotClosed1m) ? extraData.spotClosed1m : [];
+      const spotClosed5m = Array.isArray(extraData.spotClosed5m) ? extraData.spotClosed5m : [];
+      const v16Eval = v16.sniperEngine.evaluateOnClosed1mBar({
+        bar: candle,
+        f1Closed1m: allCandles,
+        spotClosed1m,
+        f1Closed5m: bars5m,
+        spotClosed5m,
+        spotPrice: vn30Price,
+        oiData,
+        nowMs: barCloseMs,
+        catalystsOverride: extraData.catalystsOverride || null,
+      });
+
+      if (v16Eval.action === 'ARM_AMBUSH' && v16Eval.armedAmbush) {
+        const amb = v16Eval.armedAmbush;
+        _state.marketState = 'STAND_ASIDE';
+        _state.standAsideReason = `🦅 [V16 AMBUSH ARMED] Gài phục kích ${amb.side} @ ${amb.limitPrice} (Mép rũ <= ${amb.ambushTriggerPx} | Hộp ${amb.box.tag}: ${amb.box.fLow}–${amb.box.fHigh} | Score ${amb.sniperScore})`;
+        console.log(`   ${_state.standAsideReason}`);
+        return;
+      }
+
+      if (v16Eval.action === 'WAIT_AMBUSH' && v16Eval.armedAmbush) {
+        const amb = v16Eval.armedAmbush;
+        _state.marketState = 'STAND_ASIDE';
+        _state.standAsideReason = `⏳ [V16 ĐANG RÌNH NHỊP RŨ] Chờ F1 nhúng về ${amb.ambushTriggerPx} để bắt ${amb.side} (VN30 Cơ Sở đang giữ biên vững)`;
+        return;
+      }
+
+      if (v16Eval.action === 'CANCEL_AMBUSH') {
+        _recordDiagBlock(`V16_${v16Eval.reasonCode}`);
+        _state.marketState = 'STAND_ASIDE';
+        _state.standAsideReason = `🛡️ [V16 HỦY PHỤC KÍCH 0đ] ${v16Eval.detail || v16Eval.reasonCode}`;
+        console.log(`   ${_state.standAsideReason}`);
+        return;
+      }
+
+      if (v16Eval.action === 'FIRE_SNIPER_ENTRY' && v16Eval.candidate) {
+        await _executeV16SniperCandidate(v16Eval.candidate, {
+          candle,
+          oiData,
+          now: barCloseMs,
+        });
+        return;
+      }
+
+      _recordDiagBlock(`V16_${v16Eval.reasonCode || 'WAIT'}`);
+      _state.marketState = 'STAND_ASIDE';
+      _state.standAsideReason = `🦅 [V16 Apex Sniper] ${v16Eval.detail || v16Eval.reasonCode}`;
+      return;
+    }
 
     // 14.0. Nếu đang theo dõi kiểm định 15s–60s–2p từ nến trước: cập nhật bằng nến 1M vừa đóng trước!
     // • ENTER -> mở lệnh ngay theo giá đóng cửa + SL anchor cập nhật
@@ -2302,8 +2664,81 @@ async function fastTickCycle() {
       console.error('   ⚠️ [DayManager Tick] error:', e.message);
     }
 
-    // Kiểm định lệnh đang chờ 15s–60s–2p trên tick 5s thực tế (chống dính SL đầu ngày & đỉnh 2 / đáy 2)
-    if (_state.pendingEntryWatch && _state.position === 'NONE' && currentTime <= STOP_ENTRY_TIME && now >= _state.trapLockUntil) {
+    // V16 Live Cash Basket + Basis Velocity + 0.1s Ambush Cancel / Trigger + P0 News+Cash Flip Shield
+    if (isV16SniperEnabled()) {
+      try {
+        const v16 = getV16Engines();
+        const [vn30SpotObj, realtimeVN30] = await Promise.all([
+          dataFetcher.fetchRealtimeVN30Price().catch(() => null),
+          dataFetcher.fetchRealtimeVN30().catch(() => null),
+        ]);
+        const liveSpotPx = Number.isFinite(vn30SpotObj?.price) && vn30SpotObj.price > 0 ? vn30SpotObj.price : null;
+        if (realtimeVN30) {
+          v16.cashEngine.ingestCashBasket(realtimeVN30, now);
+        }
+        if (liveSpotPx) {
+          v16.cashEngine.ingestPrices({ f1Price: currentPrice, spotPrice: liveSpotPx, ts: now });
+        }
+
+        const dayMgrV16 = config.entradeDemoEnabled ? getDayManager() : null;
+        const openPosV16 = dayMgrV16?.activePosition || (_state.position !== 'NONE' ? {
+          id: 'STANDALONE_POS',
+          side: _state.position,
+          confirmedQty: 1,
+          avgEntryPrice: _state.entryPrice,
+          hardStop: _state.currentPlan?.hardStop ?? _state.entryPrice,
+          tp1Hit: _state.breakevenActive,
+        } : null);
+
+        if (openPosV16) {
+          const postLunchOpenExit = currentTime >= '13:00'
+            ? v16.newsBridge.consumePostLunchOpeningExit(openPosV16, currentPrice, now)
+            : null;
+          const lunchShieldTick = v16.newsBridge.evaluatePreLunchShield({
+            timeHHMM: currentTime,
+            position: openPosV16,
+            currentPrice,
+            nowMs: now,
+          });
+          const newsCashFlipExit = v16.newsBridge.evaluateIntradayEmergencyFlip({
+            position: openPosV16,
+            currentPrice,
+            cashBasketEngine: v16.cashEngine,
+            nowMs: now,
+          });
+          const urgentV16Prop = postLunchOpenExit || newsCashFlipExit || lunchShieldTick.proposal;
+          if (urgentV16Prop) {
+            await _applyV16ExitProposal(urgentV16Prop, currentTime);
+          }
+        } else if (_state.position === 'NONE' && v16.sniperEngine.armedAmbush && currentTime <= STOP_ENTRY_TIME) {
+          const omsFlat = !dayMgrV16 || (!dayMgrV16.activePosition && dayMgrV16.omsState === 'FLAT');
+          if (omsFlat) {
+            const tickAmb = v16.sniperEngine.evaluateOnFastTick({
+              f1Price: currentPrice,
+              spotPrice: liveSpotPx,
+              timeHHMM: currentTime,
+              nowMs: now,
+            });
+            if (tickAmb.action === 'CANCEL_AMBUSH') {
+              _recordDiagBlock(`V16_TICK_${tickAmb.reasonCode}`);
+              _state.standAsideReason = `🛡️ [V16 HỦY PHỤC KÍCH 4s — 0đ] ${tickAmb.detail || tickAmb.reasonCode}`;
+              console.log(`   ${_state.standAsideReason}`);
+            } else if (tickAmb.action === 'FIRE_SNIPER_ENTRY' && tickAmb.candidate) {
+              await _executeV16SniperCandidate(tickAmb.candidate, {
+                candle: _state.processedCandles[_state.processedCandles.length - 1] || { time: currentTime, close: currentPrice, volume: 0 },
+                oiData: _state.lastMarketContext ? null : null,
+                now,
+              });
+            }
+          }
+        }
+      } catch (v16TickErr) {
+        console.warn('   ⚠️ [V16 FastTick] warning:', v16TickErr.message);
+      }
+    }
+
+    // Kiểm định lệnh đang chờ 15s–60s–2p trên tick 5s thực tế (chỉ cho chế độ legacy khi V16 tắt)
+    if (!isV16SniperEnabled() && _state.pendingEntryWatch && _state.position === 'NONE' && currentTime <= STOP_ENTRY_TIME && now >= _state.trapLockUntil) {
       const dmCheck = config.entradeDemoEnabled ? getDayManager() : null;
       const omsFlat = !dmCheck || (!dmCheck.activePosition && dmCheck.omsState === 'FLAT');
       if (omsFlat) {
@@ -2811,6 +3246,11 @@ async function processNew5mCandle(candle5m, all5mCandles, oiData) {
     }
   }
 
+  // Khi V16 Apex Sniper đang bật, quyền mở lệnh mới thuộc độc quyền V16 Shakeout Ambush & Basis-Trap (không mua đuổi nến 5M FOMO)
+  if (isV16SniperEnabled()) {
+    return;
+  }
+
   // ─── RULE 1: 1 CÂY LONG/SHORT 5M BÙNG NỔ (BREAKOUT 115% - 145% MA) ──
   const isVol115_145 = (volRatioAvg >= VOL_5M_BREAKOUT_RATIO_MIN && volRatioAvg <= VOL_5M_BREAKOUT_RATIO_MAX) ||
                        (volRatio20 >= VOL_5M_BREAKOUT_RATIO_MIN && volRatio20 <= VOL_5M_BREAKOUT_RATIO_MAX && volRatio50 >= 1.10);
@@ -3006,12 +3446,16 @@ async function pollCycle() {
     const v14Active = entradeConfig.isFlagEnabled('V14_SHADOW_ENABLED') ||
       entradeConfig.isFlagEnabled('V14_JOURNAL_ONLY') ||
       entradeConfig.isFlagEnabled('V14_EXECUTION_ENABLED');
+    const v16Active = isV16SniperEnabled();
 
-    const [rawIntraday1m, rawIntraday5m, oiData, rawVN301m, pillarAnalysis, liquidityInfo, ssiFlow] = await Promise.all([
+    const [rawIntraday1m, rawIntraday5m, oiData, rawVN301m, rawVN305m, realtimeVN30, vn30PriceObj, pillarAnalysis, liquidityInfo, ssiFlow] = await Promise.all([
       dataFetcher.fetchIntraday1m('VN30F1M'),
       dataFetcher.fetchIntraday5m('VN30F1M'),
       dataFetcher.fetchDerivativesOIData(),
       dataFetcher.fetchVN30Intraday1m().catch(() => null),
+      v16Active ? dataFetcher.fetchIntraday5m('VN30').catch(() => null) : Promise.resolve(null),
+      v16Active ? dataFetcher.fetchRealtimeVN30().catch(() => null) : Promise.resolve(null),
+      v16Active ? dataFetcher.fetchRealtimeVN30Price().catch(() => null) : Promise.resolve(null),
       pillarMonitor.analyzePillars(_state.position !== 'NONE' ? _state.position : null).catch(() => null),
       intradaySignalEngine.calculateMarketLiquiditySpeed().catch(() => null),
       v14Active ? orderFlowTracker.fetchSSIMatchedFlow('VN30F1M').catch(() => null) : Promise.resolve(null),
@@ -3020,11 +3464,24 @@ async function pollCycle() {
       _state.lastSsiFlow = ssiFlow;
     }
 
+    // Tự động đảm bảo Midday Re-Anchor đã chạy nếu bước sang phiên chiều 13:00 mà cron 12:55 bị trễ (VD Render cold wake)
+    if (v16Active && currentTime >= '13:00' && currentTime <= '13:10') {
+      const todayIso = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+      const { newsBridge } = getV16Engines();
+      if (newsBridge.lastMiddayReAnchorDate !== todayIso) {
+        await runV16MiddayMacroReAnchor({ nowMs: Date.now() });
+      }
+    }
+
     const nowSec = Math.floor(Date.now() / 1000);
 
     // Pre-partition strictly closed 5M bars (nowSec >= openTs + 300s) so 1M features NEVER see partial forming 5M bar (D03, D04)
     const parsedAll5m = rawIntraday5m && rawIntraday5m.t ? parse5mCandles(rawIntraday5m) : [];
     const { closedBars: closed5m } = partitionBarsByFinality(parsedAll5m, 300, nowSec);
+    const parsedSpot1m = rawVN301m && rawVN301m.t ? parseCandles(rawVN301m) : [];
+    const { closedBars: spotClosed1m } = partitionBarsByFinality(parsedSpot1m, 60, nowSec);
+    const parsedSpot5m = rawVN305m && rawVN305m.t ? parse5mCandles(rawVN305m) : [];
+    const { closedBars: spotClosed5m } = partitionBarsByFinality(parsedSpot5m, 300, nowSec);
     const closed5mRaw = (rawIntraday5m && Array.isArray(rawIntraday5m.t))
       ? (() => {
           const validIdx = [];
@@ -3079,6 +3536,10 @@ async function pollCycle() {
               rawIntraday5m: closed5mRaw,
               bars5m: closed5m.length > 0 ? closed5m : _state.processed5mCandles,
               rawVN30Intraday1m: rawVN301m,
+              spotClosed1m,
+              spotClosed5m,
+              realtimeVN30,
+              vn30Price: vn30PriceObj?.price ?? null,
               pillarAnalysis,
               liquidityInfo,
             });
@@ -3169,7 +3630,7 @@ async function pollCycle() {
 // ─── START / STOP / RESET ────────────────────────────────────
 function start() {
   stop();
-  console.log(`   🔮 VN30F v8.0 Senior Quant AI Agent: Started (Dominance Classifier, Predictive Entry, Profit Lock Guard, Entrade Demo execution)`);
+  console.log(`   🦅 VN30F V16 Apex Sniper Agent: Started (Shakeout Ambush, Full 30-Stock Cash Basket, 4+1 Harvest Guard, News Shock Bridge, Entrade Demo OMS)`);
 
   // Chỉ đối soát & quét vào ngày giao dịch T2-T6 (khóa tuyệt đối T7, CN & ngày lễ VN!)
   const currentHM = getVnTimeHHMM();
@@ -3199,10 +3660,12 @@ function start() {
   const scheduleNextFastTick = () => {
     const inTradingHours = isTradingDay() && dataFetcher.isMarketHours();
     const dayMgr = (config.entradeDemoEnabled && inTradingHours) ? getDayManager() : null;
+    const v16AmbushArmed = Boolean(_v16SniperEngine?.armedAmbush);
     const hasActiveOrPending = Boolean(
       dayMgr?.activePosition ||
       (dayMgr && ['ENTRY_PENDING', 'EXIT_PENDING', 'RECONCILING'].includes(dayMgr.omsState)) ||
-      _state.position !== 'NONE'
+      _state.position !== 'NONE' ||
+      v16AmbushArmed
     );
     const delayMs = !inTradingHours ? 60 * 1000 : (hasActiveOrPending ? FAST_TICK_OPEN_POS_MS : FAST_TICK_INTERVAL_MS);
     _state.fastTimer = setTimeout(async () => {
@@ -3285,6 +3748,10 @@ function reset() {
   _v14ContextAdapter = null;
   _v14ExecutionBridge = null;
   _v14CyclesSinceFlush = 0;
+  if (_v16CashEngine) _v16CashEngine.reset();
+  if (_v16NewsBridge) _v16NewsBridge.resetDaily();
+  if (_v16SniperEngine) _v16SniperEngine.resetDaily();
+  if (_v16GeminiGate) _v16GeminiGate.resetStats();
   // Reset v8.0 Predictive & Dominance state
   dominanceClassifier.resetClassification();
   _state.lastDominanceResult = null;
@@ -3311,7 +3778,7 @@ function reset() {
     blockCounts: {},
   };
   tapeAccelerationEngine.reset();
-  console.log('   🔄 Volume Scalper v8.0: State reset');
+  console.log('   🔄 Volume Scalper V16 Apex Sniper: State reset');
 }
 
 function getDiagnostics() {
@@ -3320,9 +3787,12 @@ function getDiagnostics() {
     .slice(0, 6)
     .map(([code, count]) => ({ code, count }));
   const watch = _state.pendingEntryWatch;
+  const v16Status = isV16SniperEnabled() ? getV16Status() : null;
   return {
     timerActive: Boolean(_state.timer),
     fastTimerActive: Boolean(_state.fastTimer),
+    v16Enabled: isV16SniperEnabled(),
+    v16Status,
     marketState: _state.marketState,
     standAsideReason: _state.standAsideReason || null,
     dominanceDayType: _state.lastDominanceResult?.dayType || null,
@@ -3375,6 +3845,11 @@ module.exports = {
   getState,
   getDiagnostics,
   getDayManager,
+  isV16SniperEnabled,
+  getV16Engines,
+  getV16Status,
+  runV16PreLunchShieldCheck,
+  runV16MiddayMacroReAnchor,
   getV14ShadowRunner,
   getV14ShadowSummary,
   getV14ExecutionBridge,

@@ -300,12 +300,59 @@ function formatPillarsForNotification(analysis) {
   return result;
 }
 
+/**
+ * V16: Giám sát rổ Top-12 cổ phiếu trọng số Free-Float lớn nhất điều tiết VN30F1M
+ * (FPT, TCB, HPG, VPB, ACB, MBB, MWG, STB, VCB, CTG, BID, VIC) + toàn rổ 30 mã khi có sẵn.
+ */
+async function analyzeWeightedVn30Basket(forceRefresh = false) {
+  const { TOP12_HEAVY_VN30, VN30_FREE_FLOAT_WEIGHTS } = require('./v16/cashBasketBasisEngine');
+  const now = Date.now();
+  if (!forceRefresh && _weightedBasketCache.data && (now - _weightedBasketCache.timestamp < CACHE_TTL_MS)) {
+    return _weightedBasketCache.data;
+  }
+  try {
+    const rawList = await fetchRealtimeData(TOP12_HEAVY_VN30);
+    if (Array.isArray(rawList) && rawList.length > 0) {
+      let green = 0, red = 0, bullW = 0, bearW = 0, totalW = 0;
+      for (const sym of TOP12_HEAVY_VN30) {
+        const item = rawList.find(d => d.sym === sym);
+        if (!item) continue;
+        const price = parseFloat(item.lastPrice) || parseFloat(item.r) || 0;
+        const ref = parseFloat(item.r) || price;
+        const pct = (ref > 0 && price > 0) ? ((price - ref) / ref) * 100 : 0;
+        const w = VN30_FREE_FLOAT_WEIGHTS[sym] || 2.0;
+        totalW += w;
+        if (pct > 0.10) { green++; bullW += w; }
+        else if (pct < -0.10) { red++; bearW += w; }
+      }
+      const snap = {
+        available: totalW > 0,
+        top12Total: TOP12_HEAVY_VN30.length,
+        top12Green: green,
+        top12Red: red,
+        weightedBullPct: totalW > 0 ? Number(((bullW / totalW) * 100).toFixed(1)) : 0,
+        weightedBearPct: totalW > 0 ? Number(((bearW / totalW) * 100).toFixed(1)) : 0,
+        raw: rawList,
+      };
+      _weightedBasketCache = { timestamp: now, data: snap };
+      return snap;
+    }
+  } catch (err) {
+    console.error('   ⚠️ [PillarMonitor V16] Lỗi fetch rổ Top-12 VN30:', err.message);
+  }
+  return _weightedBasketCache.data || { available: false, top12Total: 0, top12Green: 0, top12Red: 0, weightedBullPct: 0, weightedBearPct: 0, raw: [] };
+}
+
+let _weightedBasketCache = { timestamp: 0, data: null };
+
 const pillarMonitorApi = {
   TRACKED_PILLARS,
   fetchPillarData,
   analyzePillars,
+  analyzeWeightedVn30Basket,
   formatPillarsForNotification,
 };
 
 module.exports = pillarMonitorApi;
+
 

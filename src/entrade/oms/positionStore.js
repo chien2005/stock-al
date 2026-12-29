@@ -159,6 +159,7 @@ class PositionStore {
     strategyVersion = 'v11.1-p0',
     configHash = null,
     exitPolicy = 'STRUCTURE',
+    harvestRules = null,
     reason = '',
   }) {
     if (![OMS_STATES.ENTRY_PENDING, OMS_STATES.RECONCILING, OMS_STATES.OPEN].includes(this.state)) {
@@ -238,6 +239,7 @@ class PositionStore {
       strategyVersion,
       configHash,
       exitPolicy,
+      harvestRules: harvestRules || this.position?.harvestRules || null,
       reason,
       mfe: 0,
       mae: 0,

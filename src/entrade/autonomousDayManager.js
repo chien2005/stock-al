@@ -295,17 +295,22 @@ class AutonomousDayManager {
     return true;
   }
 
+  _resolveEffectivePositionRules(pos = null) {
+    const base = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    return pos?.harvestRules ? { ...base, ...pos.harvestRules } : base;
+  }
+
   _computeTpPreviewQuantities(pos) {
     const qty = Number(pos?.confirmedQty || 0);
     const initialQty = Number(pos?.initialQty || qty || 1);
-    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const rules = this._resolveEffectivePositionRules(pos);
     const tp1Ratio = rules.tp1ScaleOutRatio ?? 0.4;
     const tp2Ratio = rules.tp2ScaleOutRatio ?? 0.2;
-    const tp1Qty = qty >= 2 ? Math.min(qty - 1, Math.max(1, Math.round(initialQty * tp1Ratio))) : 0;
+    const tp1Qty = (qty >= 2 && tp1Ratio > 0) ? Math.min(qty - 1, Math.max(1, Math.round(initialQty * tp1Ratio))) : 0;
     const remAfterTp1 = Math.max(0, qty - tp1Qty);
-    const tp2Qty = remAfterTp1 >= 2 ? Math.min(remAfterTp1 - 1, Math.max(1, Math.round(initialQty * tp2Ratio))) : 0;
+    const tp2Qty = (remAfterTp1 >= 2 && tp2Ratio > 0) ? Math.min(remAfterTp1 - 1, Math.max(1, Math.round(initialQty * tp2Ratio))) : 0;
     const remAfterTp2 = Math.max(0, remAfterTp1 - tp2Qty);
-    return { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 };
+    return { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2, rules };
   }
 
   _formatMorningCheckMessage() {
@@ -319,7 +324,7 @@ class AutonomousDayManager {
       const sideBadge = isLong ? '🟢 LONG' : '🔴 SHORT';
       const entry = pos.avgEntryPrice;
       const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
-      const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+      const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2, rules } = this._computeTpPreviewQuantities(pos);
       const tp1Pts = rules.tp1Points ?? 4.5;
       const tp2Pts = rules.tp2Points ?? 6.5;
       const tp2Lock = rules.tp2LockOffset ?? 4.0;
@@ -327,11 +332,10 @@ class AutonomousDayManager {
       const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
       const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
       const tp3Label = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code>` : '<i>Hold theo sóng / Đảo chiều</i>';
-      const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 } = this._computeTpPreviewQuantities(pos);
 
       const tp1Action = tp1Qty > 0
-        ? `Chốt <b>${tp1Qty} HĐ</b>, còn <b>${remAfterTp1} HĐ</b>, dời SL về giá vốn <code>${entry.toFixed(1)}</code>`
-        : `Dời SL về giá vốn <code>${entry.toFixed(1)}</code>`;
+        ? `Chốt <b>${tp1Qty} HĐ</b>, còn <b>${remAfterTp1} HĐ</b>`
+        : `Khóa SL bảo vệ`;
       const tp2Action = tp2Qty > 0
         ? `Chốt <b>${tp2Qty} HĐ</b>, còn <b>${remAfterTp2} HĐ</b>, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`
         : `Giữ <b>${remAfterTp2} HĐ</b> runner, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`;
@@ -355,7 +359,7 @@ class AutonomousDayManager {
 ━━━━━━━━━━━━━━━━━━━━━━
 📅 <b>Ngày:</b> ${this.dateStr} | ${balanceLine}
 ✅ Tài khoản không cầm lệnh qua đêm (<b>0 HĐ</b>).
-🚀 Sẵn sàng theo dõi ngầm và mở mặc định <b>${this.defaultContracts} HĐ/lệnh</b> khi có điểm vào chuẩn (TP1 +3.0đ chốt 60% → SL giá vốn | TP2 +6.5đ chốt 20% → SL +4.0đ | TP3 hold 20%).
+🚀 Sẵn sàng theo dõi ngầm <b>V16 Apex Sniper</b> và mở mặc định <b>${this.defaultContracts} HĐ/lệnh</b> khi có điểm phục kích chuẩn (Khóa Lãi Bất Bại 4+1: TP1 chốt 80% thu tiền chắc thắng + Nuôi 20% Runner ăn đại sóng).
 `.trim();
   }
 
@@ -363,25 +367,32 @@ class AutonomousDayManager {
     const isLong = pos.side === 'LONG';
     const entry = pos.avgEntryPrice;
     const riskPts = Math.abs(entry - pos.hardStop).toFixed(1);
-    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2, rules } = this._computeTpPreviewQuantities(pos);
     const tp1Pts = rules.tp1Points ?? 4.5;
     const tp2Pts = rules.tp2Points ?? 6.5;
     const tp2Lock = rules.tp2LockOffset ?? 4.0;
+    const tp1Pct = Math.round((rules.tp1ScaleOutRatio ?? 0.4) * 100);
+    const tp2Pct = Math.round((rules.tp2ScaleOutRatio ?? 0.2) * 100);
     const tp1Px = Number.isFinite(pos.tp1) ? pos.tp1 : Number((isLong ? entry + tp1Pts : entry - tp1Pts).toFixed(1));
     const tp2Px = Number.isFinite(pos.tp2) ? pos.tp2 : Number((isLong ? entry + tp2Pts : entry - tp2Pts).toFixed(1));
     const tp2SlPx = Number((isLong ? entry + tp2Lock : entry - tp2Lock).toFixed(1));
     const tp3Label = Number.isFinite(pos.tp3) ? `<code>${pos.tp3.toFixed(1)}</code> (hoặc Đảo chiều)` : '<i>Hold theo sóng / Đảo chiều</i>';
-    const { tp1Qty, remAfterTp1, tp2Qty, remAfterTp2 } = this._computeTpPreviewQuantities(pos);
+    const runnerOffset = Number.isFinite(rules.tp1LockOffset) ? rules.tp1LockOffset : null;
+    const runnerSlDesc = runnerOffset !== null
+      ? (runnerOffset === 0
+        ? `dời SL về giá vốn <code>${entry.toFixed(1)}</code>`
+        : `giữ đệm SL <code>${(isLong ? entry + runnerOffset : entry - runnerOffset).toFixed(1)}</code> (${runnerOffset > 0 ? '+' : ''}${runnerOffset.toFixed(1)}đ — Tổng lô chắc thắng 100%)`)
+      : `dời SL giảm rủi ro -0.3R`;
 
     const sideBanner = isLong ? '🟢 <b>[FILLED] ĐÃ KHỚP MỞ LONG</b>' : '🔴 <b>[FILLED] ĐÃ KHỚP MỞ SHORT</b>';
     const suffix = isReconciled ? ' [ENTRADE DEMO — ĐỐI SOÁT KHỚP]' : ' [ENTRADE DEMO]';
     const refPart = (pos.brokerOrderId || orderRef) ? ` | <b>Mã:</b> <code>${pos.brokerOrderId || orderRef}</code>` : '';
     const tp1Line = tp1Qty > 0
-      ? `Chốt <b>${tp1Qty} HĐ</b> (60%), còn <b>${remAfterTp1} HĐ</b>, dời SL về giá vốn <code>${entry.toFixed(1)}</code>`
-      : `Dời SL về giá vốn <code>${entry.toFixed(1)}</code>`;
+      ? `Chốt <b>${tp1Qty} HĐ</b> (${tp1Pct}%), còn <b>${remAfterTp1} HĐ</b>, ${runnerSlDesc}`
+      : `Khóa SL bảo vệ lợi nhuận`;
     const tp2Line = tp2Qty > 0
-      ? `Chốt <b>${tp2Qty} HĐ</b> (20%), còn <b>${remAfterTp2} HĐ</b>, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`
-      : `Giữ <b>${remAfterTp2} HĐ</b> runner, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`;
+      ? `Chốt <b>${tp2Qty} HĐ</b> (${tp2Pct}%), còn <b>${remAfterTp2} HĐ</b>, dời SL về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`
+      : `Giữ <b>${remAfterTp2} HĐ</b> runner, dời SL khóa lãi về <code>${tp2SlPx.toFixed(1)}</code> (+${tp2Lock.toFixed(1)}đ)`;
 
     return `
 ${sideBanner}${suffix}
@@ -392,7 +403,7 @@ ${sideBanner}${suffix}
 🎯 <b>Kế hoạch chốt lời (TP):</b>
 • <b>TP1 (+${tp1Pts.toFixed(1)}đ):</b> <code>${tp1Px.toFixed(1)}</code> → ${tp1Line}
 • <b>TP2 (+${tp2Pts.toFixed(1)}đ):</b> <code>${tp2Px.toFixed(1)}</code> → ${tp2Line}
-• <b>TP3 (20%):</b> ${tp3Label} → Giữ <b>${Math.max(1, remAfterTp2)} HĐ</b> runner
+• <b>TP3 (Runner):</b> ${tp3Label} → Giữ <b>${Math.max(1, remAfterTp2)} HĐ</b> runner
 💡 <b>Lý do:</b> ${pos.reason || 'V11 OMS Entry'}
 `.trim();
   }
@@ -405,13 +416,16 @@ ${sideBanner}${suffix}
         ? '🎯 <b>[CHỐT LỜI TP2]</b>'
         : (milestone === 'HALF_SL'
           ? '⚠️ <b>[HẠ 60% VỊ THẾ TẠI 50% SL]</b>'
-          : (milestone === 'PRE_ATC_TRIM' ? '🏁 <b>[HẠ BỚT TRƯỚC ATC — GIỮ RUNNER BIG TREND]</b>' : '⚠️ <b>[ĐÓNG MỘT PHẦN]</b>')));
+          : (milestone === 'PRE_LUNCH_TRIM'
+            ? '🍜 <b>[LÁ CHẮN NGHỈ TRƯA 11:23 — THU HOẠCH TRƯỚC TRƯA]</b>'
+            : (milestone === 'PRE_ATC_TRIM' ? '🏁 <b>[HẠ BỚT TRƯỚC ATC — GIỮ RUNNER BIG TREND]</b>' : '⚠️ <b>[ĐÓNG MỘT PHẦN]</b>'))));
     const updatedSL = pos?.hardStop;
-    const slTag = milestone === 'TP1'
-      ? '<i>(Giá vốn)</i>'
-      : (milestone === 'TP2'
-        ? '<i>(Giá vốn +4.0đ)</i>'
-        : (milestone === 'HALF_SL' ? '<i>(Giữ nguyên SL gốc cho phần còn lại)</i>' : ''));
+    const slOffset = (pos && Number.isFinite(updatedSL))
+      ? Number((pos.side === 'LONG' ? updatedSL - pos.avgEntryPrice : pos.avgEntryPrice - updatedSL).toFixed(1))
+      : null;
+    const slTag = slOffset !== null
+      ? `<i>(${slOffset === 0 ? 'Giá vốn' : `Giá vốn ${slOffset > 0 ? '+' : ''}${slOffset}đ`})</i>`
+      : '';
     const slLine = Number.isFinite(updatedSL)
       ? `🛡️ <b>SL ${milestone === 'HALF_SL' ? 'hiện tại' : 'mới đã dời'}:</b> <code>${updatedSL.toFixed(1)}</code> ${slTag}`.trim()
       : '';
@@ -582,7 +596,8 @@ ${resultIcon}${suffix}
     const softStop = Number.isFinite(orderPlan.softStop) ? Number(orderPlan.softStop) : hardStop;
     const entryNum = Number(orderPlan.entryPrice);
     const isLongSide = String(orderPlan.side || '').toUpperCase() === 'LONG';
-    const rules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const baseRules = this.oms?.riskGate?.rules || entradeConfig.riskRules;
+    const rules = orderPlan.harvestRules ? { ...baseRules, ...orderPlan.harvestRules } : baseRules;
     const tp1Pts = rules.tp1Points ?? 4.5;
     const tp2Pts = rules.tp2Points ?? 6.5;
     const tp1PctLabel = Math.round((rules.tp1ScaleOutRatio ?? 0.4) * 100);
@@ -625,6 +640,7 @@ ${resultIcon}${suffix}
       tpTarget: orderPlan.tpTarget || defaultTpTargetStr,
       decisionQuote: orderPlan.decisionQuote || null,
       setupId: orderPlan.setupId || null,
+      harvestRules: orderPlan.harvestRules || null,
       reason: orderPlan.reason || 'V11 OMS Entry',
       isReverse: Boolean(orderPlan.isReverse),
     }, {
@@ -669,7 +685,7 @@ ${resultIcon}${suffix}
     // 4. Confirmed fill -> OPEN! (BẮN NOTI KHỚP LỆNH MỞ ĐẦY ĐỦ SL / TP1 / TP2 / TP3)
     const pos = this.activePosition;
     this.dailyOpenedCount += 1;
-    this.profitGuard = new ProfitLockGuard(pos, this.oms.riskGate.rules);
+    this.profitGuard = new ProfitLockGuard(pos, this._resolveEffectivePositionRules(pos));
     this._lastStatusReportAt = this.clock.now();
 
     this._dispatchNotiNonBlocking(

@@ -12,6 +12,7 @@
     "backtest": "node scripts/backtest_vn30f.js",
     "backtest:v14": "node scripts/backtest_v14.js",
     "backtest:v14:real": "node scripts/backtest_v14_real.js",
+    "backtest:v16": "node scripts/backtest_v16_sniper.js",
     "backtest:stock": "node scripts/backtest_stock_hunter.js",
     "backtest:tritier": "node scripts/backtest_tritier_v6.js",
     "seed:stock-agent": "node scripts/backtest_stock_hunter.js --seed",

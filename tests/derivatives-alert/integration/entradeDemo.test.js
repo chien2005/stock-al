@@ -252,7 +252,7 @@ test('Zone & Fibonacci trade plan places SL outside swing/Fibo structure without
     1773, 1776, 1779.2, 1778, 1776, 1774, 1773, 1774.5, 1777.0, 1778.0,
     1776.5, 1775.0, 1774.2,
   ];
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = Math.floor(Date.parse('2026-12-28T03:30:00.000Z') / 1000);
   const raw = {
     t: closes.map((_, i) => nowSec - (closes.length - i) * 60),
     o: closes.map((c, i) => (i === 0 ? c : closes[i - 1])),

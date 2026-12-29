@@ -270,8 +270,14 @@ module.exports = {
   dominanceClassifier,
   predictiveEntry,
   getDayManager: volumeScalper.getDayManager,
+  isV16SniperEnabled: volumeScalper.isV16SniperEnabled,
+  getV16Engines: volumeScalper.getV16Engines,
+  getV16Status: volumeScalper.getV16Status,
+  runV16PreLunchShieldCheck: volumeScalper.runV16PreLunchShieldCheck,
+  runV16MiddayMacroReAnchor: volumeScalper.runV16MiddayMacroReAnchor,
   getDerivativesState: () => ({
     scalper: volumeScalper.getState(),
+    v16Sniper: volumeScalper.getV16Status(),
     intradaySignal: intradaySignalEngine.getState(),
   }),
 };

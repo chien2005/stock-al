@@ -87,6 +87,7 @@ let _classificationState = {
   scoreBreakdown: null,
   lockDirection: 'BOTH',
   dominantSide: 'NEUTRAL',
+  macroShockOverride: null, // { shockState, allowedDirection, reason, appliedAt, expiresAt }
   history: [],  // Array of { timestamp, dayType, confidence }
 };
 
@@ -112,7 +113,11 @@ function classifyDominance({
   timestampMs = null,
 }) {
   const now = Number.isFinite(timestampMs) ? timestampMs : Date.now();
-  
+
+  if (_classificationState.macroShockOverride && now > _classificationState.macroShockOverride.expiresAt) {
+    _classificationState.macroShockOverride = null;
+  }
+
   // Guard: Chưa đủ data → giữ nguyên classification trước đó
   if (!allCandles || allCandles.length < THRESHOLDS.minCandlesForClassification) {
     return _buildResult('SIDEWAY', 30, {
@@ -120,7 +125,7 @@ function classifyDominance({
     });
   }
   
-  // Cooldown check: Không phân loại lại quá nhanh
+  // Cooldown check: Không phân loại lại quá nhanh (trừ khi vừa có MacroShockOverride xóa cooldown!)
   if (now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
     return _buildResult(
       _classificationState.currentDayType,
@@ -211,22 +216,46 @@ function classifyDominance({
     }
   }
 
+  const activeOverride = (_classificationState.macroShockOverride && now <= _classificationState.macroShockOverride.expiresAt)
+    ? _classificationState.macroShockOverride
+    : null;
+  if (activeOverride) {
+    if (activeOverride.allowedDirection === 'LONG' && dayType === 'STRONG_BEAR') {
+      dayType = 'SIDEWAY';
+      scores._macroShockOverride = activeOverride.reason;
+    } else if (activeOverride.allowedDirection === 'SHORT' && dayType === 'STRONG_BULL') {
+      dayType = 'SIDEWAY';
+      scores._macroShockOverride = activeOverride.reason;
+    }
+  }
+
   // Update state
   const result = _buildResult(dayType, confidence, scores);
+  const effectiveLock = activeOverride
+    ? (activeOverride.allowedDirection === 'LONG' ? 'LONG_ONLY' : (activeOverride.allowedDirection === 'SHORT' ? 'SHORT_ONLY' : result.lockDirection))
+    : result.lockDirection;
+
   _classificationState = {
     currentDayType: dayType,
     lastClassifiedAt: now,
     confidence,
     scoreBreakdown: scores,
-    lockDirection: result.lockDirection,
-    dominantSide: result.dominantSide,
+    lockDirection: effectiveLock,
+    dominantSide: activeOverride
+      ? (activeOverride.allowedDirection === 'LONG' ? 'BULL' : 'BEAR')
+      : result.dominantSide,
+    macroShockOverride: activeOverride,
     history: [
       ..._classificationState.history.slice(-20),
       { timestamp: now, dayType, confidence, compositeScore },
     ],
   };
 
-  return result;
+  return {
+    ...result,
+    lockDirection: effectiveLock,
+    macroShockOverride: activeOverride,
+  };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -445,7 +474,21 @@ function _buildResult(dayType, confidence, scores) {
  * @param {string} proposedDirection - 'LONG' | 'SHORT'
  * @returns {Object} { allowed, reason }
  */
-function isDirectionAllowed(proposedDirection) {
+function isDirectionAllowed(proposedDirection, nowMs = Date.now()) {
+  if (_classificationState.macroShockOverride) {
+    if (nowMs <= _classificationState.macroShockOverride.expiresAt) {
+      const allowedDir = _classificationState.macroShockOverride.allowedDirection;
+      if (allowedDir && proposedDirection !== allowedDir) {
+        return {
+          allowed: false,
+          reason: `🚫 MACRO SHOCK OVERRIDE (${_classificationState.macroShockOverride.shockState}) — Cấm ${proposedDirection}: ${_classificationState.macroShockOverride.reason}`,
+        };
+      }
+      return { allowed: true, reason: null };
+    }
+    _classificationState.macroShockOverride = null;
+  }
+
   const lock = _classificationState.lockDirection;
   
   if (lock === 'NONE') {
@@ -470,6 +513,37 @@ function isDirectionAllowed(proposedDirection) {
   }
   
   return { allowed: true, reason: null };
+}
+
+/**
+ * V16: Phá khóa hướng ngay lập tức (0ms lag, bỏ hẳn cooldown 10 phút) khi có tin vĩ mô đảo chiều buổi trưa hoặc trong phiên!
+ */
+function applyMacroShockOverride({
+  shockState,
+  allowedDirection,
+  reason = '',
+  timestampMs = Date.now(),
+  overrideDurationMs = 35 * 60 * 1000,
+} = {}) {
+  const dir = String(allowedDirection || '').toUpperCase();
+  const lockDir = dir === 'LONG' ? 'LONG_ONLY' : (dir === 'SHORT' ? 'SHORT_ONLY' : 'BOTH');
+  _classificationState.macroShockOverride = {
+    shockState: shockState || 'MACRO_SHOCK',
+    allowedDirection: ['LONG', 'SHORT'].includes(dir) ? dir : null,
+    reason,
+    appliedAt: timestampMs,
+    expiresAt: timestampMs + overrideDurationMs,
+  };
+  _classificationState.lastClassifiedAt = 0; // Xóa cooldown 10p
+  _classificationState.lockDirection = lockDir;
+  if (dir === 'LONG' && _classificationState.currentDayType === 'STRONG_BEAR') {
+    _classificationState.currentDayType = 'MILD_BULL';
+    _classificationState.dominantSide = 'BULL';
+  } else if (dir === 'SHORT' && _classificationState.currentDayType === 'STRONG_BULL') {
+    _classificationState.currentDayType = 'MILD_BEAR';
+    _classificationState.dominantSide = 'BEAR';
+  }
+  return getClassification();
 }
 
 /**
@@ -500,6 +574,7 @@ function resetClassification() {
     scoreBreakdown: null,
     lockDirection: 'BOTH',
     dominantSide: 'NEUTRAL',
+    macroShockOverride: null,
     history: [],
   };
 }
@@ -507,6 +582,7 @@ function resetClassification() {
 module.exports = {
   classifyDominance,
   isDirectionAllowed,
+  applyMacroShockOverride,
   getClassification,
   forceReclassify,
   resetClassification,

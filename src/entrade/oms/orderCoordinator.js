@@ -251,6 +251,7 @@ class OrderCoordinator {
         setupId,
         strategyVersion,
         configHash: plan.configHash || entradeConfig.configHash,
+        harvestRules: plan.harvestRules || null,
         reason: plan.reason || '',
         orderSubmitTs: submitTs,
       };
@@ -498,16 +499,21 @@ class OrderCoordinator {
 
       // Re-anchor TP1/TP2 to ACTUAL confirmed fillPrice so ProfitLockGuard and Telegram stay 100% aligned after slippage
       const isLongEntry = side === 'LONG';
-      const rules = this.riskGate?.rules || entradeConfig.riskRules;
+      const baseRules = this.riskGate?.rules || entradeConfig.riskRules;
+      const rules = intent.harvestRules ? { ...baseRules, ...intent.harvestRules } : baseRules;
       const tp1Pts = rules.tp1Points ?? 4.5;
       const tp2Pts = rules.tp2Points ?? 6.5;
       const tp1PctLabel = Math.round((rules.tp1ScaleOutRatio ?? 0.4) * 100);
+      const tp2PctLabel = Math.round((rules.tp2ScaleOutRatio ?? 0.2) * 100);
+      const runnerPctLabel = Math.max(0, 100 - tp1PctLabel - tp2PctLabel);
       const fillAlignedTp1 = roundToTick(isLongEntry ? fillPrice + tp1Pts : fillPrice - tp1Pts, rules.tickSize || 0.1);
       const fillAlignedTp2 = roundToTick(isLongEntry ? fillPrice + tp2Pts : fillPrice - tp2Pts, rules.tickSize || 0.1);
       const fillAlignedTp3 = Number.isFinite(intent.tp3) && (isLongEntry ? intent.tp3 > fillAlignedTp2 : intent.tp3 < fillAlignedTp2)
         ? intent.tp3
         : null;
-      const fillAlignedTpTarget = `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, ${tp1PctLabel}%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, 20%) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đảo chiều'} (20%)`;
+      const fillAlignedTpTarget = tp2PctLabel > 0
+        ? `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, ${tp1PctLabel}%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, ${tp2PctLabel}%) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đảo chiều'} (${runnerPctLabel || 20}%)`
+        : `TP1 ${fillAlignedTp1.toFixed(1)} (+${tp1Pts}đ, chốt ${tp1PctLabel}%) | TP2 ${fillAlignedTp2.toFixed(1)} (+${tp2Pts}đ, khóa lãi +4đ) | TP3 ${Number.isFinite(fillAlignedTp3) ? fillAlignedTp3.toFixed(1) : 'Đại sóng'} (Runner ${runnerPctLabel || 20}%)`;
 
       this.positionStore.confirmOpenPosition({
         contractId,
@@ -531,6 +537,7 @@ class OrderCoordinator {
         setupId,
         strategyVersion,
         configHash: intent.configHash,
+        harvestRules: intent.harvestRules || null,
         reason: intent.reason,
       });
 
