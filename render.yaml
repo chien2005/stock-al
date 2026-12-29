@@ -103,6 +103,14 @@ services:
         value: "false"
       - key: V14_EXECUTION_MODE
         value: "VETO_GATE"
+      - key: VN30F_V16_APEX_SNIPER
+        value: "true"
+      - key: VN30F_V16_GEMINI_GATE
+        value: "true"
+      - key: VN30F_V16_SELECTIVITY_MODE
+        value: "APEX_SNIPER"
+      - key: VN30F_V16_LUNCH_MODE
+        value: "PROTECTED_RUNNER_ONLY"
       - key: TELEGRAM_BOT_TOKEN_AI2
         sync: false
       - key: TELEGRAM_BOT_TOKEN_AI3

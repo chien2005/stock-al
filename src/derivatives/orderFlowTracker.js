@@ -21,13 +21,19 @@ let _prevSSIState = null;
 let _prevVPSOrderbookState = null;
 let _lastTradingDate = null;
 let _flowCache = { ts: 0, symbol: null, block: '', ssiFlowInfo: null, vpsOrderbookInfo: null };
+let _ssiHistory = [];
+let _vpsHistory = [];
 const FLOW_CACHE_TTL_MS = 8000;
+const ROLLING_HISTORY_MAX_ITEMS = 180;
+const ROLLING_SAMPLE_MIN_GAP_MS = 10000;
 
 function resetOrderFlowState(tradingDate = null) {
   _prevSSIState = null;
   _prevVPSOrderbookState = null;
   _lastTradingDate = tradingDate;
   _flowCache = { ts: 0, symbol: null, block: '', ssiFlowInfo: null, vpsOrderbookInfo: null };
+  _ssiHistory = [];
+  _vpsHistory = [];
 }
 
 function _ensureSameDay(tradingDate) {
@@ -612,6 +618,229 @@ function formatTopPriceLevels(levels) {
     .join(' | ');
 }
 
+function _findHistoryAnchor(history, nowMs, windowMs) {
+  if (!Array.isArray(history) || history.length < 2) return null;
+  const targetTs = nowMs - windowMs;
+  // Find latest snapshot at or before targetTs; if history spans less than windowMs, use oldest when >= 45% window elapsed
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].ts <= targetTs) return history[i];
+  }
+  const oldest = history[0];
+  if (oldest && (nowMs - oldest.ts) >= Math.min(windowMs * 0.45, 35000)) {
+    return oldest;
+  }
+  return null;
+}
+
+/**
+ * Rolling 1p / 3p / 5p SSI Matched % Delta & VPS Pre-Queue Tracker.
+ * Detects real-time shifts like Long 54% -> 52% (Short 46% -> 48%) within 1 minute even when
+ * cumulative morning totals are still biased the opposite way.
+ */
+function recordAndAnalyzeRealtimeFlow({
+  rawSsiFlow = null,
+  orderbook = null,
+  m1Data = null,
+  totalLot = 0,
+  nowMs = Date.now(),
+  timeLabel = null,
+  tradingDate = null,
+} = {}) {
+  _ensureSameDay(tradingDate);
+  const ts = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const effectiveFlow = (rawSsiFlow && (Number(rawSsiFlow.longVol || 0) + Number(rawSsiFlow.shortVol || 0)) > 0)
+    ? rawSsiFlow
+    : (m1Data ? estimateMatchedFlowFromCandles(m1Data, totalLot) : null);
+
+  let ssiMetrics = null;
+  if (effectiveFlow && Number(effectiveFlow.totalVol || 0) > 0) {
+    const longVol = Number(effectiveFlow.longVol || 0);
+    const shortVol = Number(effectiveFlow.shortVol || 0);
+    const totalVol = Math.max(1, Number(effectiveFlow.totalVol || (longVol + shortVol)));
+    const longPct = +((longVol / totalVol) * 100).toFixed(2);
+    const shortPct = +((shortVol / totalVol) * 100).toFixed(2);
+    const overallDominant = longVol > shortVol ? 'LONG' : shortVol > longVol ? 'SHORT' : 'BALANCED';
+
+    const lastSnap = _ssiHistory.length > 0 ? _ssiHistory[_ssiHistory.length - 1] : null;
+    const isNewDayReset = Boolean(lastSnap && totalVol < lastSnap.totalVol);
+    if (isNewDayReset) {
+      _ssiHistory = [];
+    }
+    const shouldPush = !lastSnap || isNewDayReset || (ts - lastSnap.ts >= ROLLING_SAMPLE_MIN_GAP_MS) || totalVol > lastSnap.totalVol;
+    if (shouldPush) {
+      _ssiHistory.push({ ts, longVol, shortVol, totalVol, longPct, shortPct, timeLabel });
+      if (_ssiHistory.length > ROLLING_HISTORY_MAX_ITEMS) {
+        _ssiHistory = _ssiHistory.slice(-ROLLING_HISTORY_MAX_ITEMS);
+      }
+    }
+
+    const computeWindow = (windowMs) => {
+      const anchor = _findHistoryAnchor(_ssiHistory, ts, windowMs);
+      if (!anchor) {
+        return {
+          hasData: false,
+          longPctShift: 0,
+          shortPctShift: 0,
+          deltaLong: 0,
+          deltaShort: 0,
+          windowVol: 0,
+          windowLongPct: 50,
+          elapsedSec: 0,
+        };
+      }
+      const deltaLong = Math.max(0, longVol - anchor.longVol);
+      const deltaShort = Math.max(0, shortVol - anchor.shortVol);
+      const windowVol = deltaLong + deltaShort;
+      return {
+        hasData: true,
+        longPctShift: +(longPct - anchor.longPct).toFixed(2),
+        shortPctShift: +(shortPct - anchor.shortPct).toFixed(2),
+        deltaLong,
+        deltaShort,
+        windowVol,
+        windowLongPct: windowVol > 0 ? +((deltaLong / windowVol) * 100).toFixed(1) : 50,
+        elapsedSec: Math.round((ts - anchor.ts) / 1000),
+      };
+    };
+
+    const w1m = computeWindow(60 * 1000);
+    const w3m = computeWindow(180 * 1000);
+    const w5m = computeWindow(300 * 1000);
+
+    let ssiImpulse = 'NEUTRAL';
+    const demandSurging = (
+      (w1m.hasData && w1m.longPctShift >= 0.35) ||
+      (w3m.hasData && w3m.longPctShift >= 0.60) ||
+      (w1m.hasData && w1m.windowVol >= 300 && w1m.windowLongPct >= 58) ||
+      (w3m.hasData && w3m.windowVol >= 900 && w3m.windowLongPct >= 57)
+    );
+    const supplySurging = (
+      (w1m.hasData && w1m.shortPctShift >= 0.35) ||
+      (w3m.hasData && w3m.shortPctShift >= 0.60) ||
+      (w1m.hasData && w1m.windowVol >= 300 && w1m.windowLongPct <= 42) ||
+      (w3m.hasData && w3m.windowVol >= 900 && w3m.windowLongPct <= 43)
+    );
+
+    if (demandSurging && !supplySurging) ssiImpulse = 'DEMAND_SURGING';
+    else if (supplySurging && !demandSurging) ssiImpulse = 'SUPPLY_SURGING';
+    else if (demandSurging && supplySurging) {
+      // Break tie by latest 1m shift
+      if (w1m.longPctShift > w1m.shortPctShift) ssiImpulse = 'DEMAND_SURGING';
+      else if (w1m.shortPctShift > w1m.longPctShift) ssiImpulse = 'SUPPLY_SURGING';
+    }
+
+    ssiMetrics = {
+      source: effectiveFlow.source || 'SSI_IBOARD',
+      longVol,
+      shortVol,
+      totalVol,
+      longPct: +longPct.toFixed(1),
+      shortPct: +shortPct.toFixed(1),
+      overallDominant,
+      longPctShift1m: w1m.longPctShift,
+      shortPctShift1m: w1m.shortPctShift,
+      deltaLong1m: w1m.deltaLong,
+      deltaShort1m: w1m.deltaShort,
+      windowVol1m: w1m.windowVol,
+      windowLongPct1m: w1m.windowLongPct,
+      longPctShift3m: w3m.longPctShift,
+      shortPctShift3m: w3m.shortPctShift,
+      deltaLong3m: w3m.deltaLong,
+      deltaShort3m: w3m.deltaShort,
+      windowVol3m: w3m.windowVol,
+      windowLongPct3m: w3m.windowLongPct,
+      longPctShift5m: w5m.longPctShift,
+      shortPctShift5m: w5m.shortPctShift,
+      windowVol5m: w5m.windowVol,
+      windowLongPct5m: w5m.windowLongPct,
+      ssiImpulse,
+      timeLabel,
+    };
+  }
+
+  let effectiveBook = orderbook || null;
+  if ((!effectiveBook || !effectiveBook.hasTotalDepth) && rawSsiFlow && (Number(rawSsiFlow.totalBidQty || 0) > 0 || Number(rawSsiFlow.totalAskQty || 0) > 0)) {
+    const bidVol = Number(rawSsiFlow.totalBidQty || 0);
+    const askVol = Number(rawSsiFlow.totalAskQty || 0);
+    const totalPending = bidVol + askVol;
+    effectiveBook = {
+      ...(effectiveBook || {}),
+      bidVol,
+      askVol,
+      totalPending,
+      bidPct: totalPending > 0 ? +((bidVol / totalPending) * 100).toFixed(1) : 50.0,
+      askPct: totalPending > 0 ? +((askVol / totalPending) * 100).toFixed(1) : 50.0,
+      hasTotalDepth: true,
+    };
+  }
+
+  let vpsMetrics = null;
+  if (effectiveBook && Number(effectiveBook.totalPending || 0) > 0) {
+    const bidVol = Number(effectiveBook.bidVol || 0);
+    const askVol = Number(effectiveBook.askVol || 0);
+    const totalPending = Math.max(1, bidVol + askVol);
+    const bidPct = Number.isFinite(Number(effectiveBook.bidPct)) ? Number(effectiveBook.bidPct) : +((bidVol / totalPending) * 100).toFixed(1);
+    const askPct = Number.isFinite(Number(effectiveBook.askPct)) ? Number(effectiveBook.askPct) : +((askVol / totalPending) * 100).toFixed(1);
+
+    const lastVps = _vpsHistory.length > 0 ? _vpsHistory[_vpsHistory.length - 1] : null;
+    if (!lastVps || (ts - lastVps.ts >= ROLLING_SAMPLE_MIN_GAP_MS) || bidVol !== lastVps.bidVol || askVol !== lastVps.askVol) {
+      _vpsHistory.push({ ts, bidVol, askVol, bidPct, askPct, timeLabel });
+      if (_vpsHistory.length > ROLLING_HISTORY_MAX_ITEMS) {
+        _vpsHistory = _vpsHistory.slice(-ROLLING_HISTORY_MAX_ITEMS);
+      }
+    }
+
+    const vpsAnchor1m = _findHistoryAnchor(_vpsHistory, ts, 60 * 1000);
+    const deltaBid1m = vpsAnchor1m ? (bidVol - vpsAnchor1m.bidVol) : 0;
+    const deltaAsk1m = vpsAnchor1m ? (askVol - vpsAnchor1m.askVol) : 0;
+    const bidPctShift1m = vpsAnchor1m ? +(bidPct - vpsAnchor1m.bidPct).toFixed(2) : 0;
+
+    let queueBias = 'BALANCED';
+    if (bidPct >= 56 || ((deltaBid1m - deltaAsk1m) >= 250 && bidPct >= 51)) {
+      queueBias = 'BID_SUPPORT_QUEUED';
+    } else if (askPct >= 56 || ((deltaAsk1m - deltaBid1m) >= 250 && askPct >= 51)) {
+      queueBias = 'ASK_PRESSURE_QUEUED';
+    }
+
+    vpsMetrics = {
+      bidVol,
+      askVol,
+      totalPending: bidVol + askVol,
+      bidPct,
+      askPct,
+      top3BidVol: Number(effectiveBook.top3BidVol || 0),
+      top3AskVol: Number(effectiveBook.top3AskVol || 0),
+      deltaBid1m,
+      deltaAsk1m,
+      bidPctShift1m,
+      queueBias,
+      hasTotalDepth: Boolean(effectiveBook.hasTotalDepth),
+      timeLabel,
+    };
+  }
+
+  let flowRegime = 'NEUTRAL';
+  if (
+    ssiMetrics?.ssiImpulse === 'DEMAND_SURGING' ||
+    (vpsMetrics?.queueBias === 'BID_SUPPORT_QUEUED' && ssiMetrics && ssiMetrics.windowLongPct1m >= 54)
+  ) {
+    flowRegime = 'STRONG_DEMAND_INFLOW';
+  } else if (
+    ssiMetrics?.ssiImpulse === 'SUPPLY_SURGING' ||
+    (vpsMetrics?.queueBias === 'ASK_PRESSURE_QUEUED' && ssiMetrics && ssiMetrics.windowLongPct1m <= 46)
+  ) {
+    flowRegime = 'STRONG_SUPPLY_OUTFLOW';
+  }
+
+  return {
+    ts,
+    timeLabel,
+    ssiMetrics,
+    vpsMetrics,
+    flowRegime,
+  };
+}
+
 module.exports = {
   parseOrderbookLevel,
   extractVPSOrderbook,
@@ -619,6 +848,7 @@ module.exports = {
   estimateMatchedFlowFromCandles,
   analyzeSSIMatchedFlow,
   analyzeVPSOrderbook,
+  recordAndAnalyzeRealtimeFlow,
   resetOrderFlowState,
   formatContracts,
   formatDeltaContracts,

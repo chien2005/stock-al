@@ -88,11 +88,12 @@ async function runProductionTests() {
   const lock2 = guard.evaluatePriceTick(1786.5);
   assert(lock2.action === 'UPDATE_SL' && lock2.newSL === 1784.0, 'TP2 (+6.5đ) -> Dời SL về giá vốn +4.0đ (1784.0)');
 
-  // 4. Kiểm tra AutonomousDayManager V11 OMS & V14.1 FR-04 Circuit Breaker
+  // 4. Kiểm tra AutonomousDayManager V11 OMS & Quản trị lãi ngày (2tr-3tr3 hạ 50% dương vốn, >3tr3 nghỉ, không giới hạn số lệnh)
   console.log('\n--- 4. AUTONOMOUS DAY MANAGER V11 OMS & SILENT TRACKING ---');
   const dayMgr = new AutonomousDayManager({ client });
   assert(dayMgr.defaultContracts === 5 && entradeConfig.riskRules.maxContracts >= 5, 'Mặc định mở 5 HĐ/lệnh (defaultContracts = 5, maxContracts >= 5)');
-  assert(dayMgr.maxConsecutiveLosses === 2, 'Daily Circuit Breaker mặc định ON (maxConsecutiveLosses = 2 theo FR-04)');
+  assert(dayMgr.maxConsecutiveLosses === null, 'Machine Mode: Không tự nghỉ theo chuỗi lỗ hay gỡ hòa (maxConsecutiveLosses = null)');
+  assert(entradeConfig.riskRules.dailyProfitHalfSizeMinVnd === 2000000 && entradeConfig.riskRules.dailyProfitStopVnd === 3300000, 'Quản trị lãi ngày: 2tr–3tr3 đi 50% khóa dương vốn sau SL, > 3tr3 mới nghỉ');
   assert(entradeConfig.riskRules.halfSlCutEnabled === false, 'Tắt mặc định halfSlCutEnabled (không cắt non ở -2đ theo FR-04)');
   assert(entradeConfig.riskRules.demoMinDailyTradesEnabled === false, 'Tắt mặc định demoMinDailyTradesEnabled (chấm dứt ép lệnh 13:45-14:15 theo FR-04)');
   assert(dayMgr.notifyFillAndCloseOnly === true, 'DayManager chạy ngầm theo dõi/dời SL, chỉ bắn noti khi Khớp & Đóng lệnh');

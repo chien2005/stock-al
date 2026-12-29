@@ -41,8 +41,8 @@ const THRESHOLDS = {
   // Min candles to classify (avoid premature classification)
   minCandlesForClassification: 15,  // ≥ 15 nến 1m (15 phút trading)
   
-  // Reclassification cooldown (ms) — don't flip classification too fast
-  reclassifyCooldownMs: 10 * 60 * 1000,  // 10 phút
+  // Reclassification cooldown (ms) — phản ứng nhanh 3 phút khi dòng tiền đảo chiều buổi chiều
+  reclassifyCooldownMs: 3 * 60 * 1000,  // 3 phút
 };
 
 // ─── DAY TYPE DEFINITIONS ────────────────────────────────────
@@ -125,8 +125,36 @@ function classifyDominance({
     });
   }
   
-  // Cooldown check: Không phân loại lại quá nhanh (trừ khi vừa có MacroShockOverride xóa cooldown!)
-  if (now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
+  // Cooldown check: Không phân loại lại quá nhanh TRỪ KHI vừa có MacroShockOverride xóa cooldown,
+  // giá đã cắt ngược VWAP kèm dòng lệnh đảo chiều, HOẶC xuất hiện sóng V-Reversal trượt 15–25p
+  const recentDeltaNow = Number(flowData?.delta?.recentSum || 0);
+  const vwapNow = marketStructureData?.vwap || null;
+  const ema20Now = marketStructureData?.ema20 || null;
+  const valNow = marketStructureData?.volumeProfile?.val || null;
+  const vahNow = marketStructureData?.volumeProfile?.vah || null;
+  const activeRollingWave = flowData?.rollingWave?.activeWave || null;
+
+  const vReversalBullUnlock = Boolean(
+    activeRollingWave === 'STRONG_DEMAND_WAVE' &&
+    _classificationState.dominantSide === 'BEAR' &&
+    ((valNow && currentPrice >= valNow) || (ema20Now && currentPrice >= ema20Now) || (vwapNow && currentPrice >= vwapNow - 1.5))
+  );
+  const vReversalBearUnlock = Boolean(
+    activeRollingWave === 'STRONG_SUPPLY_WAVE' &&
+    _classificationState.dominantSide === 'BULL' &&
+    ((vahNow && currentPrice <= vahNow) || (ema20Now && currentPrice <= ema20Now) || (vwapNow && currentPrice <= vwapNow + 1.5))
+  );
+
+  const urgentReversalFlip = Boolean(
+    vReversalBullUnlock ||
+    vReversalBearUnlock ||
+    (vwapNow &&
+      currentPrice &&
+      ((_classificationState.dominantSide === 'BULL' && currentPrice < vwapNow - 0.8 && recentDeltaNow < -300) ||
+       (_classificationState.dominantSide === 'BEAR' && currentPrice > vwapNow + 0.8 && recentDeltaNow > 300)))
+  );
+
+  if (!urgentReversalFlip && now >= _classificationState.lastClassifiedAt && (now - _classificationState.lastClassifiedAt < THRESHOLDS.reclassifyCooldownMs)) {
     return _buildResult(
       _classificationState.currentDayType,
       _classificationState.confidence,
@@ -214,6 +242,15 @@ function classifyDominance({
       confidence = Math.max(confidence, 75);
       scores._override = 'UPGRADE → STRONG_BEAR: Giá thủng PDL + Foreign bán ròng + CVD giảm';
     }
+  }
+
+  // CHỐNG KẸT KHOÁ CHIỀU BUỔI CHIỀU:
+  if (dayType === 'STRONG_BULL' && vwapNow && currentPrice < vwapNow - 0.5 && recentDeltaNow < -400) {
+    dayType = compositeScore >= 15 ? 'MILD_BULL' : 'SIDEWAY';
+    scores._afternoonUnlock = 'UNLOCK SHORT: Giá gãy dưới VWAP + Cung ngắn hạn ép mạnh';
+  } else if (dayType === 'STRONG_BEAR' && vwapNow && currentPrice > vwapNow + 0.5 && recentDeltaNow > 400) {
+    dayType = compositeScore <= -15 ? 'MILD_BEAR' : 'SIDEWAY';
+    scores._afternoonUnlock = 'UNLOCK LONG: Giá vượt lại VWAP + Cầu ngắn hạn đẩy mạnh';
   }
 
   const activeOverride = (_classificationState.macroShockOverride && now <= _classificationState.macroShockOverride.expiresAt)
@@ -304,8 +341,8 @@ function _scoreCVDSlope(flowData) {
   const cvdDirection = flowData.cvd?.direction || 'FLAT';
   const recentDeltaSum = flowData.delta?.recentSum || 0;
   
-  // Combine CVD value và recent delta sum
-  const combined = cvdValue * 0.6 + recentDeltaSum * 0.4;
+  // Ưu tiên dòng lệnh 10 nến gần nhất (65%) hơn CVD cộng dồn từ sáng (35%) để bắt nhạy các pha đảo chiều chiều 13:30-14:19
+  const combined = cvdValue * 0.35 + recentDeltaSum * 0.65;
   let score = 0;
 
   if (combined >= THRESHOLDS.cvdSlopeStrong) {

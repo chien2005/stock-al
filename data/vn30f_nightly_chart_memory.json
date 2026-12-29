@@ -1,0 +1,183 @@
+{
+  "learnedAt": "2026-12-25T12:47:20.042Z",
+  "windowLabel": "NIGHTLY_22H_23H_CHART_LEARNING",
+  "chartSource": "LIVE_API_VPS_VNDIRECT_ENTRADE",
+  "contractStartDate": "2026-12-18",
+  "latestSessionDate": "2026-12-25",
+  "sessionsStudied": 6,
+  "backtestSummary": {
+    "fromDate": "2026-12-18",
+    "toDate": "2026-12-25",
+    "totalTrades": 16,
+    "wins": 7,
+    "losses": 9,
+    "winRatePct": 43.8,
+    "totalNetPts": 2,
+    "totalNetVnd": 1000000,
+    "profitFactor": 1.06,
+    "stopHuntVictims": 4,
+    "stopHuntVictimRatePct": 25,
+    "fakeoutsDetected": 92,
+    "realBreakouts": 252,
+    "sessionSplit": {
+      "morning": {
+        "trades": 10,
+        "wins": 5,
+        "netPts": 7.5
+      },
+      "afternoon": {
+        "trades": 6,
+        "wins": 2,
+        "netPts": -5.5
+      }
+    },
+    "bySetup": {
+      "EARLY_DOMINANCE": {
+        "trades": 2,
+        "wins": 2,
+        "losses": 0,
+        "netPts": 10.9,
+        "winRatePct": 100
+      },
+      "TREND_PULLBACK": {
+        "trades": 8,
+        "wins": 2,
+        "losses": 6,
+        "netPts": -11.1,
+        "winRatePct": 25
+      },
+      "STOP_HUNT_RECLAIM_SHORT": {
+        "trades": 1,
+        "wins": 0,
+        "losses": 1,
+        "netPts": -5.6,
+        "winRatePct": 0
+      },
+      "SWING_LOWER_HIGH": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 10,
+        "winRatePct": 100
+      },
+      "EXHAUSTION": {
+        "trades": 1,
+        "wins": 0,
+        "losses": 1,
+        "netPts": -2.5,
+        "winRatePct": 0
+      },
+      "IMPULSE_THRUST_1800": {
+        "trades": 1,
+        "wins": 0,
+        "losses": 1,
+        "netPts": -4.9,
+        "winRatePct": 0
+      },
+      "UPTHRUST": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 2.2,
+        "winRatePct": 100
+      },
+      "SPRING": {
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPts": 3,
+        "winRatePct": 100
+      }
+    },
+    "perDay": [
+      {
+        "date": "2026-12-18",
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPoints": 7.9,
+        "netVnd": 3950000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 6
+      },
+      {
+        "date": "2026-12-21",
+        "trades": 1,
+        "wins": 1,
+        "losses": 0,
+        "netPoints": 7.9,
+        "netVnd": 3950000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 12
+      },
+      {
+        "date": "2026-12-22",
+        "trades": 4,
+        "wins": 1,
+        "losses": 3,
+        "netPoints": -4,
+        "netVnd": -2000000,
+        "stopHuntVictims": 2,
+        "fakeoutsOnChart": 19
+      },
+      {
+        "date": "2026-12-23",
+        "trades": 4,
+        "wins": 1,
+        "losses": 3,
+        "netPoints": -9.6,
+        "netVnd": -4800000,
+        "stopHuntVictims": 2,
+        "fakeoutsOnChart": 19
+      },
+      {
+        "date": "2026-12-24",
+        "trades": 2,
+        "wins": 1,
+        "losses": 1,
+        "netPoints": 0,
+        "netVnd": 0,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 14
+      },
+      {
+        "date": "2026-12-25",
+        "trades": 4,
+        "wins": 2,
+        "losses": 2,
+        "netPoints": -0.2,
+        "netVnd": -100000,
+        "stopHuntVictims": 0,
+        "fakeoutsOnChart": 22
+      }
+    ]
+  },
+  "ownTradesSummary": {
+    "todayLiveTrades": 0,
+    "todayNetPts": 0,
+    "todayStopHuntVictims": 0,
+    "historicalRecordedTrades": 3
+  },
+  "smartMoneyReference": {
+    "role": "REFERENCE_ONLY_NO_LOCK",
+    "note": "OI, Khối Ngoại & Tự Doanh chỉ dùng tham khảo bối cảnh, ưu tiên tuyệt đối hành động giá & cung cầu trên biểu đồ.",
+    "totalOI": 37347,
+    "oiPositionState": "NEUTRAL",
+    "foreignNetSession": 1178,
+    "cumulativeForeignNet": -8448,
+    "tuDoanhNetSession": -412,
+    "cumulativeTuDoanhNet": 2957,
+    "referenceBias": "LEAN_LONG",
+    "lastOiRecordDate": "26/11/2026"
+  },
+  "setupConfidenceOverlay": {
+    "EARLY_DOMINANCE": 3,
+    "TREND_PULLBACK": -3,
+    "STOP_HUNT_RECLAIM_SHORT": 0,
+    "SWING_LOWER_HIGH": 0,
+    "EXHAUSTION": 0,
+    "IMPULSE_THRUST_1800": 0,
+    "UPTHRUST": 0,
+    "SPRING": 0
+  }
+}

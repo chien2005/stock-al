@@ -167,25 +167,42 @@ const riskRules = {
   taxFeePerContract: 0.6,       // Thuế phí 2 chiều ước tính ~0.6đ/HĐ
   expectedAdverseSlippagePts: 0.3,
 
-  // V14.1 / V15 (FR-04): Daily Circuit Breaker mặc định ON để bảo toàn NAV
+  // Quản trị vốn & mục tiêu lãi ngày (Machine Mode — Không giới hạn số lệnh, không nghỉ non khi gỡ hòa/dương nhẹ):
+  // - Lãi ròng > 3.300.000đ: Nghỉ mở lệnh mới trong ngày để khóa thành quả.
+  // - Lãi ròng từ 2.000.000đ -> 3.300.000đ: Đi tối đa 50% NAV/khối lượng chuẩn SAO CHO nếu dính SL vẫn dương vốn (> 0).
+  // - Còn lại (< 2.000.000đ, bao gồm đang âm hoặc vừa gỡ lỗ về hòa/dương nhẹ): Đi lệnh bình thường, có điểm là đánh, không giới hạn số lệnh.
   defaultContracts: parseOptionalInt(process.env.V11_DEFAULT_CONTRACTS) || 5,
   maxContracts: parseOptionalInt(process.env.V11_MAX_CONTRACTS) || 5,
   maxRiskPerTradePct: Number(process.env.V11_MAX_RISK_PER_TRADE_PCT) || 0.02,
   maxRiskPerTradeVnd: Number(process.env.V11_MAX_RISK_PER_TRADE_VND) || 5000000,
+  dailyProfitStopVnd: (() => {
+    const raw = cleanEnvString(process.env.V11_DAILY_PROFIT_STOP_VND).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_DAILY_PROFIT_STOP_VND) ?? 3300000;
+  })(),
+  dailyProfitHalfSizeMinVnd: (() => {
+    const raw = cleanEnvString(process.env.V11_DAILY_PROFIT_HALF_MIN_VND).toLowerCase();
+    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_DAILY_PROFIT_HALF_MIN_VND) ?? 2000000;
+  })(),
+  dailyProfitHalfSizeRatio: cleanEnvString(process.env.V11_DAILY_PROFIT_HALF_RATIO)
+    ? Number(process.env.V11_DAILY_PROFIT_HALF_RATIO)
+    : 0.5,
+  dailyProfitPostSlMinPositiveVnd: parseOptionalInt(process.env.V11_POST_SL_MIN_POSITIVE_VND) ?? 50000,
   maxDailyLossPct: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_PCT).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return raw ? Number(raw) : 0.02;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return Number(raw);
   })(),
   maxDailyLossVnd: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_DAILY_LOSS_VND).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND) ?? 5000000;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_DAILY_LOSS_VND);
   })(),
   maxConsecutiveLosses: (() => {
     const raw = cleanEnvString(process.env.V11_MAX_CONSECUTIVE_LOSSES).toLowerCase();
-    if (raw === 'none' || raw === 'off' || raw === 'null') return null;
-    return parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES) ?? 2;
+    if (!raw || raw === 'none' || raw === 'off' || raw === 'null') return null;
+    return parseOptionalInt(process.env.V11_MAX_CONSECUTIVE_LOSSES);
   })(),
   minReentryCooldownMs: parseOptionalInt(process.env.V11_MIN_REENTRY_COOLDOWN_MS) ?? (3 * 60 * 1000),
   maxOrdersPerMinute: parseOptionalInt(process.env.V11_MAX_ORDERS_PER_MINUTE) || 6,
@@ -239,7 +256,10 @@ const riskRules = {
     : 0.2,                      // Sai số quanh mốc TP1/TP2/TP3 & 50% SL (mặc định ±0.2đ tránh hụt kèo 1-2 tick)
   entryAutoLoSlippagePts: 0.6,  // Đệm giá LO tự động khi mở lệnh (0.6đ quanh vùng vào để khớp dứt khoát)
   tpAutoLoSlippagePts: 0.6,     // Đệm giá LO tự động khi chốt TP1/TP2/TP3 & hạ 50% SL (khớp nhanh quanh mốc)
-  slAutoLoSlippagePts: 1.5,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (thoát chắc chắn 100%, chống kéo giật treo lệnh)
+  slAutoLoSlippagePts: 2.0,     // Đệm giá LO chủ động khi cắt lỗ SL/EOD (2.0đ chống trượt mạnh như 1670 -> 1674)
+  enableBrokerServerHardStop: parseBoolFlag(process.env.V11_ENABLE_BROKER_HARD_STOP, true),
+  fastProximityStopDistPts: 2.0, // Khi giá cách HardStop <= 2.0đ -> chuyển nhịp poll 1.2s
+  fastProximityTickMs: 1200,
 
   minInitialSL: 3.5,
   maxInitialSL: 5.8,
@@ -291,6 +311,7 @@ const entradeConfig = {
     DEMO: {
       baseUrl: 'https://services.entrade.com.vn/papertrade-entrade-api',
       ordersUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/orders',
+      smartOrdersUrl: 'https://services.entrade.com.vn/papertrade-smart-order/orders',
       dealsUrl: 'https://services.entrade.com.vn/papertrade-entrade-api/derivative/deals',
       accountUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/investors/${investorId}/investor_account`,
       balanceUrl: (investorId) => `https://services.entrade.com.vn/papertrade-entrade-api/account_balances/${investorId}`,
@@ -304,6 +325,7 @@ const entradeConfig = {
     return {
       username: cleanEnvString(process.env.ENTRADE_USERNAME),
       password: cleanEnvString(process.env.ENTRADE_PASSWORD),
+      tradingToken: cleanEnvString(process.env.ENTRADE_TRADING_TOKEN) || null,
       investorId: parsedInvestorId,
       investorIdFromEnv: Number.isSafeInteger(parsedInvestorId),
       investorAccountIdDemo: parseOptionalInt(process.env.ENTRADE_ACCOUNT_ID_DEMO),

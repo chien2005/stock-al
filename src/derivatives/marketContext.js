@@ -19,57 +19,59 @@ const SESSIONS = [
   {
     id: 'ATO',
     start: '08:45', end: '09:00',
-    name: 'ATO — Khớp lệnh mở cửa',
+    name: 'ATO — Giám sát khớp lệnh mở cửa (08:45-09:00)',
     riskLevel: 'EXTREME',
-    strategy: 'ĐỨNG NGOÀI QUAN SÁT. CẤM mở vị thế.',
-    description: '99% volume là kỹ thuật. GAP ảo dụ Long/Short.',
-    emoji: '🚫',
+    strategy: 'GIÁM SÁT ATO (GAP, biên độ, lực kê khớp dự kiến). Chờ đúng 09:00 bắt đầu đọc cung cầu đi lệnh.',
+    description: 'Theo dõi sát chuyển động giá ATO để nắm ý đồ mở cửa trước phiên khớp lệnh liên tục 09:00.',
+    emoji: '👀',
   },
   {
     id: 'EARLY_OPEN',
     start: '09:00', end: '09:15',
-    name: '09:00-09:15 — Thăm dò sau ATO',
-    riskLevel: 'HIGH',
-    strategy: 'QUAN SÁT, CHỜ ĐẾN 09:15. Lái đang test cung cầu, kiểm tra GAP.',
-    description: 'Biên độ co giật, tránh vào lệnh sớm để không bị quét SL.',
-    emoji: '⏳',
+    name: '09:00-09:15 — Mở cửa phiên liên tục (Đọc cung cầu từ 09:00)',
+    riskLevel: 'LOW',
+    strategy: '🎯 BẮT ĐẦU ĐỌC CUNG CẦU TỪ 09:00! Sau khi giám sát ATO 08:45-09:00, có điểm cung cầu xác nhận là đánh.',
+    description: 'Đọc trực tiếp dòng lệnh Flow, Sổ lệnh & 7 Trụ ngay từ 09:00, không chờ trễ tới 09:12.',
+    emoji: '⚡',
+    isOptimal: true,
   },
   {
     id: 'MORNING_PRIME',
     start: '09:15', end: '11:30',
     name: '09:15-11:30 — SÓNG SÁNG VÀNG (TẬP TRUNG CAO ĐỘ)',
     riskLevel: 'LOW',
-    strategy: '🎯 KHUNG GIỜ CẦN TẬP TRUNG NHẤT! Đoán đúng xu hướng ăn điểm không khó như chiều. Sóng mượt, thanh khoản tổ chức thật.',
-    description: 'Xu hướng chính hình thành rõ ràng, ít bẫy nhiễu, cơ hội ăn biên lớn tốt nhất ngày.',
+    strategy: '🎯 KHUNG GIỜ CẦN TẬP TRUNG NHẤT! Sóng mượt, thanh khoản tổ chức thật, bám cung cầu đi lệnh đều.',
+    description: 'Xu hướng chính hình thành rõ ràng, ít bẫy nhiễu, cơ hội ăn biên lớn.',
     emoji: '🔥',
     isOptimal: true,
   },
   {
     id: 'AFTERNOON_SESSION',
-    start: '13:00', end: '14:00',
-    name: '13:00-14:00 — Phiên chiều (CẢNH GIÁC BẪY LÁI / BULL TRAP)',
-    riskLevel: 'HIGH',
-    strategy: '⚠️ CẢNH GIÁC CAO ĐỘ! Chiều rất dễ tạo Bull Trap dụ Long hoặc đạp bất ngờ. Chỉ vào lệnh khi Volume thực sự đạt chuẩn!',
-    description: 'Biến động giật cục, lái hay vẽ nến dụ đám đông, cạm bẫy nhiều hơn phiên sáng.',
-    emoji: '⚡',
+    start: '13:00', end: '14:20',
+    name: '13:00-14:19 — SÓNG CHIỀU CHỦ LỰC (ĐỌC CUNG CẦU ĐI LỆNH ĐỀU)',
+    riskLevel: 'LOW',
+    strategy: '🔥 SÓNG CHIỀU LỚN (13:00-14:19)! Đọc sát cung cầu đa khung & dòng lệnh để bắt trọn Big Short / Big Long.',
+    description: 'Phiên chiều từ 13:30-14:19 thường xuất hiện sóng xu hướng rất xa; đọc cung cầu đi lệnh đều, chỉ sau 14:19 mới chậm lại.',
+    emoji: '🚀',
+    isOptimal: true,
   },
   {
-    id: 'DEATH_ZONE',
-    start: '14:00', end: '14:25',
-    name: '14:00-14:25 — VÙNG TỬ THẦN (ĐẠP THỦNG 15-20Đ / CALL MARGIN)',
-    riskLevel: 'EXTREME',
-    strategy: '💀 BẢO VỆ TỐI ĐA! Chiều rất dễ đạp thủng 15-20đ hoặc hơn trong vài giây. Fast Tick 5s trực chiến bắt Flash Crash!',
-    description: 'Call Margin 14h15-14h17 và xả kho khốc liệt. Tuyệt đối không gồng lỗ dao rơi!',
-    emoji: '💀',
-    isCallMarginZone: true,
+    id: 'LATE_AFTERNOON_SLOWDOWN',
+    start: '14:20', end: '14:25',
+    name: '14:20-14:24 — CUỐI PHIÊN CHIỀU (CHẬM LẠI SAU 14:19)',
+    riskLevel: 'HIGH',
+    strategy: '⚠️ SAU 14:19 CHẬM LẠI! Chỉ mở lệnh khi xu hướng & cung cầu áp đảo cực mạnh, ưu tiên quản trị vị thế trước ATC.',
+    description: 'Sát giờ khóa sổ trước ATC, chọn lọc khắt khe và hạ nhịp giao dịch.',
+    emoji: '⏳',
+    isLateSlowdown: true,
   },
   {
     id: 'ATC',
     start: '14:25', end: '14:45',
-    name: 'ATC — Đóng cửa',
-    riskLevel: 'HIGH',
-    strategy: 'Đóng sạch vị thế trước 14h28 nếu đánh intraday. Cầm qua đêm chỉ khi có lãi đệm dày.',
-    description: 'Lái định hình điểm đóng nến ngày.',
+    name: 'ATC — Đóng cửa & Theo dõi đến hết phiên (14:25-14:45)',
+    riskLevel: 'EXTREME',
+    strategy: 'Không mở vị thế mới. Đóng lệnh intraday lúc 14:28 (hoặc giữ runner Big Trend), theo dõi giá đến hết phiên 14:45.',
+    description: 'Giám sát khớp lệnh ATC và định hình đóng nến ngày.',
     emoji: '🌙',
   },
 ];
@@ -111,10 +113,17 @@ function isCallMarginPeak(timeHHMM) {
 }
 
 /**
- * Kiểm tra có đang trong Death Zone (14h00-14h25)
+ * Kiểm tra có đang trong khung chậm lại cuối chiều (sau 14:19 -> 14:20-14:24)
+ */
+function isLateAfternoonSlowdown(timeHHMM) {
+  return Boolean(timeHHMM && timeHHMM > '14:19' && timeHHMM < '14:25');
+}
+
+/**
+ * Kiểm tra có đang trong vùng cấm mở lệnh mới sát/trong ATC (>= 14:25)
  */
 function isDeathZone(timeHHMM) {
-  return timeHHMM >= '14:00' && timeHHMM <= '14:25';
+  return Boolean(timeHHMM && timeHHMM >= '14:25' && timeHHMM <= '14:45');
 }
 
 /**
@@ -285,6 +294,7 @@ function buildMarketContext(f1mPrice, vn30Price, oiData, timeHHMM) {
   const supplyDemand = analyzeSupplyDemand(oiData);
   const riskMultiplier = getSessionRiskMultiplier(timeHHMM);
   const isCallMargin = isCallMarginPeak(timeHHMM);
+  const isLateSlowdown = isLateAfternoonSlowdown(timeHHMM);
   const isDeath = isDeathZone(timeHHMM);
 
   // Tổng hợp sentiment
@@ -314,14 +324,18 @@ function buildMarketContext(f1mPrice, vn30Price, oiData, timeHHMM) {
     supplyDemand,
     riskMultiplier,
     isCallMargin,
+    isLateSlowdown,
     isDeath,
     overallSentiment,
     sentimentScore,
-    // Helper flags
+    // Helper flags:
+    // - ATO (08:45-08:59), Nghỉ trưa (11:30-12:59), ATC (>= 14:25): chỉ giám sát, không mở mới
+    // - Từ 09:00-11:29 và 13:00-14:19: đọc cung cầu đi lệnh đều bình thường
+    // - Sau 14:19 (14:20-14:24): chậm lại (isLateSlowdown = true), chỉ đánh kèo cung cầu cực rõ
     shouldBlockEntry: !session || session.riskLevel === 'EXTREME',
-    shouldMaxProtection: isDeath || isCallMargin,
-    isOptimalTime: session && (session.id === 'MORNING_PRIME' || session.id === 'MORNING_WAVE'),
-    isAfternoonTrapZone: session && session.id === 'AFTERNOON_SESSION',
+    shouldMaxProtection: isDeath,
+    isOptimalTime: Boolean(session && session.isOptimal),
+    isAfternoonTrapZone: false,
   };
 }
 
@@ -353,16 +367,13 @@ function buildContextSummary(context) {
     }
   }
 
-  // Afternoon trap warning
-  if (context.session && context.session.id === 'AFTERNOON_SESSION') {
-    lines.push(`⚠️ PHIÊN CHIỀU: Cực kỳ dễ Bull Trap / Đạp bẫy! Cần Vol chuẩn.`);
-  }
-
-  // Call Margin & Death Zone
-  if (context.isCallMargin) {
-    lines.push(`💀 ĐẶC BIỆT NGUY HIỂM: ĐÚNG GIỜ CALL MARGIN 14h15-14h17!`);
+  // Afternoon & post-14:19 slowdown notes
+  if (context.isLateSlowdown) {
+    lines.push(`⏳ SAU 14:19 (14:20-14:24): Chậm lại, chỉ vào khi cung cầu áp đảo rõ rệt!`);
+  } else if (context.isCallMargin) {
+    lines.push(`⚡ Khung 14h15-14h17 (Force Sell/Call Margin): Bám sát dòng lệnh cung cầu thực, tuyệt đối không gồng ngược sóng!`);
   } else if (context.isDeath) {
-    lines.push(`💀 VÙNG TỬ THẦN 14h-14h25 — Dễ đạp thủng 15-20đ trong vài giây!`);
+    lines.push(`🌙 Sát/Trong ATC (14h25-14h45): Không mở mới, giám sát đến hết phiên.`);
   }
 
   return lines.join('\n');
@@ -372,6 +383,7 @@ module.exports = {
   SESSIONS,
   getCurrentSession,
   isCallMarginPeak,
+  isLateAfternoonSlowdown,
   isDeathZone,
   getSessionRiskMultiplier,
   analyzeBasis,
