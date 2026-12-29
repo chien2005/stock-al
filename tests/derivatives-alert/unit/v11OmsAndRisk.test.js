@@ -32,6 +32,12 @@ function createMockBrokerClient(overrides = {}) {
     outcome: 'ACK',
     order: { orderId: 'ORD-100', symbol: '41I1GC000', side: 'NB', quantity: 1, status: 'NEW', matchedQuantity: 0 },
   }));
+  client.placeSmartStopOrder = overrides.placeSmartStopOrder || (async () => ({
+    success: true,
+    smartOrderId: 'SMART-STOP-100',
+  }));
+  client.getSmartOrders = overrides.getSmartOrders || (async () => ({ success: true, data: [] }));
+  client.cancelSmartOrder = overrides.cancelSmartOrder || (async () => ({ success: true }));
   if (overrides.cancelOrder) client.cancelOrder = overrides.cancelOrder;
   return client;
 }
