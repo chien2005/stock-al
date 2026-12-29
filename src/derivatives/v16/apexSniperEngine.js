@@ -151,12 +151,13 @@ class V16ApexSniperEngine {
         tp1Pts: 4.2,
         tp2Pts: 6.5,
         tp3Pts: 11.5,
+        maxDayDirectionalExtensionPts: 28.0,
         maxTradesPerWindow: 2,
         minSniperScore: 74,
         require5mTrend: false,
       };
     }
-    // Mặc định: APEX_SNIPER (Chuẩn kiểm chứng 80% OOS WR, PF 2.14)
+    // Mặc định: APEX_SNIPER (Chuẩn kiểm chứng 80%+ OOS WR)
     return {
       minBoxWidth: 3.0,
       maxBoxWidth: 11.5,
@@ -170,10 +171,61 @@ class V16ApexSniperEngine {
       tp1Pts: 4.2,
       tp2Pts: 6.5,
       tp3Pts: 11.5,
+      maxDayDirectionalExtensionPts: 26.0,
       maxTradesPerWindow: 1,
       minSniperScore: 82,
       require5mTrend: false,
     };
+  }
+
+  _resolveBarDateKey(bar) {
+    if (!bar) return null;
+    if (typeof bar.date === 'string' && bar.date.length >= 8) return bar.date.slice(0, 10);
+    if (Number.isFinite(bar.timestamp) && bar.timestamp > 0) {
+      return new Date((bar.timestamp + 7 * 3600) * 1000).toISOString().slice(0, 10);
+    }
+    return null;
+  }
+
+  _filterSameTradingDay(bars = [], referenceBar = null) {
+    if (!Array.isArray(bars) || bars.length === 0) return [];
+    const refBar = referenceBar || bars[bars.length - 1];
+    const refDate = this._resolveBarDateKey(refBar);
+    if (!refDate) return bars;
+    return bars.filter(b => {
+      const d = this._resolveBarDateKey(b);
+      return !d || d === refDate;
+    });
+  }
+
+  _checkDayRangeExhaustion(side, bar, f1Closed1m = []) {
+    const prof = this._getProfile();
+    const maxExt = prof.maxDayDirectionalExtensionPts;
+    if (!Number.isFinite(maxExt) || maxExt <= 0) return { exhausted: false };
+
+    const todayBars = this._filterSameTradingDay(f1Closed1m, bar);
+    if (todayBars.length < 10) return { exhausted: false };
+
+    const dayHigh = Math.max(...todayBars.map(b => Number(b.high ?? b.close)));
+    const dayLow = Math.min(...todayBars.map(b => Number(b.low ?? b.close)));
+    if (!Number.isFinite(dayHigh) || !Number.isFinite(dayLow)) return { exhausted: false };
+
+    const isLong = side === 'LONG';
+    const extensionPts = round1(isLong ? (bar.close - dayLow) : (dayHigh - bar.close));
+    if (extensionPts >= maxExt) {
+      const reasonCode = isLong ? 'DAY_RANGE_EXHAUSTION_LONG_BLOCK' : 'DAY_RANGE_EXHAUSTION_SHORT_BLOCK';
+      return {
+        exhausted: true,
+        reasonCode,
+        extensionPts,
+        dayHigh: round1(dayHigh),
+        dayLow: round1(dayLow),
+        detail: isLong
+          ? `Biên ngày đã kéo cạn +${extensionPts}đ từ đáy ${round1(dayLow)} (>= +${maxExt}đ) -> Khóa gài LONG đuổi đỉnh cuối sóng`
+          : `Biên ngày đã đạp cạn -${extensionPts}đ từ đỉnh ${round1(dayHigh)} (>= -${maxExt}đ) -> Khóa gài SHORT đuổi đáy cuối sóng`,
+      };
+    }
+    return { exhausted: false, extensionPts };
   }
 
   /**
@@ -195,16 +247,18 @@ class V16ApexSniperEngine {
   }
 
   /**
-   * Xây dựng Hộp Cân Bằng (Equilibrium Box) nhân quả 100% từ các nến 1M ĐÃ ĐÓNG.
+   * Xây dựng Hộp Cân Bằng (Equilibrium Box) nhân quả 100% từ các nến 1M ĐÃ ĐÓNG TRONG NGÀY.
    * Lưu ý vi cấu trúc: Sáng cơ sở khớp ATO xong lúc 09:15 nên hộp Spot sáng lấy 09:15–09:30 tránh nhiễu giá mở cửa kỹ thuật.
    */
   updateEquilibriumBoxes(f1Closed1m = [], spotClosed1m = [], currentTimeHHMM = '') {
     const prof = this._getProfile();
+    const todayF1 = this._filterSameTradingDay(f1Closed1m);
+    const todaySpot = this._filterSameTradingDay(spotClosed1m, todayF1[todayF1.length - 1]);
 
     const buildBox = (tag, fStart, sStart, end) => {
       if (currentTimeHHMM < end) return null;
-      const fIb = f1Closed1m.filter(b => b.time >= fStart && b.time < end);
-      const sIb = spotClosed1m.filter(b => b.time >= sStart && b.time < end);
+      const fIb = todayF1.filter(b => b.time >= fStart && b.time < end);
+      const sIb = todaySpot.filter(b => b.time >= sStart && b.time < end);
       const minFBars = tag === 'AM' ? 10 : 8;
       const minSBars = tag === 'AM' ? 7 : 6;
       if (fIb.length < minFBars) return null;
@@ -468,6 +522,15 @@ class V16ApexSniperEngine {
         );
         if (macroBlocked) {
           return { action: 'NO_TRADE', reasonCode: `MACRO_SHOCK_BLOCKS_${breakoutSide}` };
+        }
+
+        const exhaustionCheck = this._checkDayRangeExhaustion(breakoutSide, bar, f1Closed1m);
+        if (exhaustionCheck.exhausted) {
+          return {
+            action: 'NO_TRADE',
+            reasonCode: exhaustionCheck.reasonCode,
+            detail: exhaustionCheck.detail,
+          };
         }
 
         const trendCheck = this._check5mTrendAlignment(breakoutSide, f1Closed5m, spotClosed5m);

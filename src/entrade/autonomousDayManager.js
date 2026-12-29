@@ -47,6 +47,9 @@ class AutonomousDayManager {
     this.suppressMorningErrorAlerts = Boolean(options.suppressMorningErrorAlerts);
     // Bật ở production (volumeScalper): khóa cứng T7/CN & ngày lễ VN không quét, không login đối soát, không mở lệnh
     this.enforceTradingDayGuard = Boolean(options.enforceTradingDayGuard);
+    this.onPublicSignalBroadcast = typeof options.onPublicSignalBroadcast === 'function'
+      ? options.onPublicSignalBroadcast
+      : null;
 
     this.morningRun = null;
     this.lastMorningDate = null;
@@ -1187,6 +1190,24 @@ ${nextActionLine}
       this._dispatchNotiNonBlocking(
         this._formatPartialCloseMessage(trade, res, closeMeta, this.activePosition, summary)
       );
+      if (this.onPublicSignalBroadcast) {
+        Promise.resolve()
+          .then(() => this.onPublicSignalBroadcast({
+            eventType: 'PARTIAL_CLOSE',
+            trade,
+            closeMeta,
+            remainingPosition: this.activePosition ? {
+              side: this.activePosition.side,
+              confirmedQty: this.activePosition.confirmedQty,
+              initialQty: this.activePosition.initialQty,
+              avgEntryPrice: this.activePosition.avgEntryPrice,
+              hardStop: this.activePosition.hardStop,
+              tp2: this.activePosition.tp2,
+              tp3: this.activePosition.tp3,
+            } : null,
+          }))
+          .catch(() => null);
+      }
       return trade;
     }
 
@@ -1218,6 +1239,16 @@ ${nextActionLine}
     this._dispatchNotiNonBlocking(
       this._formatFullCloseMessage(trade, closeMeta, summary)
     );
+    if (this.onPublicSignalBroadcast) {
+      Promise.resolve()
+        .then(() => this.onPublicSignalBroadcast({
+          eventType: 'FULL_CLOSE',
+          trade,
+          closeMeta,
+          remainingPosition: null,
+        }))
+        .catch(() => null);
+    }
     return trade;
   }
 

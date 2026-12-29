@@ -106,8 +106,9 @@ function resolveFeatureFlags(env = process.env, explicitMode = null) {
     V14_EXECUTION_ENABLED: parseBoolFlag(env?.V14_EXECUTION_ENABLED, false),
     V14_SCALE_IN_ENABLED: parseBoolFlag(env?.V14_SCALE_IN_ENABLED, false),
     // V16 Apex Sniper (Shakeout Ambush + Full VN30 Cash Basket + 4+1 Asymmetric Harvest + News Shock Bridge)
-    V16_APEX_SNIPER_ENABLED: parseBoolFlag(env?.V16_APEX_SNIPER_ENABLED, true),
-    V16_GEMINI_GATE_ENABLED: parseBoolFlag(env?.V16_GEMINI_GATE_ENABLED, true),
+    V16_APEX_SNIPER_ENABLED: parseBoolFlag(env?.V16_APEX_SNIPER_ENABLED ?? env?.VN30F_V16_APEX_SNIPER, true),
+    V16_GEMINI_GATE_ENABLED: parseBoolFlag(env?.V16_GEMINI_GATE_ENABLED ?? env?.VN30F_V16_GEMINI_GATE, true),
+    V16_PS_GROUP_BROADCAST_ENABLED: parseBoolFlag(env?.V16_PS_GROUP_BROADCAST_ENABLED ?? env?.VN30F_V16_PS_BROADCAST, true),
   };
 }
 

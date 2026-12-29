@@ -565,3 +565,94 @@ test('V16-07 Bảng trạng thái /v16 hiển thị đúng trên Telegram', () =
   assert.match(msg, /V16/);
   assert.match(msg, /APEX|ACTIVE/);
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+test('V16-08 Bài học 29/12: Cô lập nến trong ngày & Khóa kiệt sức biên độ ngày (>= 26đ từ đáy/đỉnh ngày)', () => {
+  const { engine } = newEngineWithBullBasket();
+  const { f1, spot } = buildMorningBox();
+
+  // Thêm nến ngày hôm trước ở vùng 1740 -> updateEquilibriumBoxes phải tự cô lập đúng ngày hôm nay (width = 6.0đ)
+  const yesterdayBar = {
+    ...mkBar('09:10', { open: 1740, high: 1742, low: 1738, close: 1741, volume: 800 }),
+    timestamp: Math.floor((DAY_OPEN_MS - 24 * 3600_000) / 1000),
+  };
+  engine.updateEquilibriumBoxes([yesterdayBar, ...f1], spot, '09:30');
+  assert.equal(engine.boxes.AM.fWidth, 6);
+  assert.equal(engine.boxes.AM.widthValid, true);
+
+  // Mô phỏng chiều 29/12: buổi sáng có đáy sâu 1775.0, chiều hộp PM 1800–1806, lúc 13:43 F1 đóng 1807.2 (+32.2đ từ đáy ngày >= 26đ)
+  const pmF1 = [
+    mkBar('09:05', { open: 1780, high: 1781, low: 1775.0, close: 1776, volume: 900 }),
+  ];
+  const pmSpot = [];
+  for (let m = 0; m < 15; m++) {
+    const hhmm = `13:${pad(m)}`;
+    pmF1.push(mkBar(hhmm, { open: 1802, high: m === 5 ? 1806 : 1804.5, low: m === 2 ? 1800 : 1801, close: 1803, volume: 500 }));
+    pmSpot.push(mkBar(hhmm, { open: 1796, high: m === 6 ? 1798 : 1797.2, low: m === 3 ? 1795 : 1795.8, close: 1796.8, volume: 0 }));
+  }
+  const bar1315 = mkBar('13:15', { open: 1804.6, high: 1805.5, low: 1804.4, close: 1805.2, volume: 520 });
+  const spot1315 = mkBar('13:15', { open: 1797.0, high: 1797.7, low: 1796.9, close: 1797.5, volume: 0 });
+  pmF1.push(bar1315);
+  pmSpot.push(spot1315);
+  engine.evaluateOnClosed1mBar({ bar: bar1315, f1Closed1m: pmF1, spotClosed1m: pmSpot, spotPrice: 1797.5, catalystsOverride: [] });
+
+  const bullTrap1343 = mkBar('13:43', { open: 1805.5, high: 1807.5, low: 1805.3, close: 1807.2, volume: 900 });
+  const spot1343 = mkBar('13:43', { open: 1797.6, high: 1799.1, low: 1797.5, close: 1799.0, volume: 0 });
+  pmF1.push(bullTrap1343);
+  pmSpot.push(spot1343);
+  const blocked = engine.evaluateOnClosed1mBar({
+    bar: bullTrap1343,
+    f1Closed1m: pmF1,
+    spotClosed1m: pmSpot,
+    spotPrice: 1799.0,
+    catalystsOverride: [],
+  });
+  assert.equal(blocked.action, 'NO_TRADE');
+  assert.equal(blocked.reasonCode, 'DAY_RANGE_EXHAUSTION_LONG_BLOCK');
+  assert.equal(engine.armedAmbush, null);
+});
+
+test('V16-09 Định dạng tín hiệu Group PS đầy đủ 4 pha (Gài ổ / Hủy 0đ / Khớp / Thu hoạch 80%) & không lộ tài khoản (N07)', () => {
+  const volumeScalper = require('../../../src/derivatives/volumeScalper');
+  const { sanitizePublicPsMessage } = require('../../../src/telegramService');
+
+  const ambMsg = volumeScalper.formatV16PublicAmbushArmedMsg({
+    side: 'LONG',
+    limitPrice: 1664.1,
+    ambushTriggerPx: 1664.1,
+    hardStop: 1658.8,
+    slDistance: 5.3,
+    tp1: 1668.3,
+    tp2: 1670.6,
+    tp3: 1675.6,
+    box: { tag: 'PM', fLow: 1655.5, fHigh: 1665.2, hasSpot: true, sLow: 1648.0, sHigh: 1655.1 },
+  }, { basket: { available: true, top12Green: 9, top12Total: 12, weightedBullPct: 68.5 }, metrics: { basis: 6.7 } });
+  assert.match(ambMsg, /V16 PHỤC KÍCH/);
+  assert.match(ambMsg, /1664\.1/);
+
+  const cancelMsg = volumeScalper.formatV16PublicAmbushCancelMsg('LONG', 'VN30 Spot tụt ngược vào hộp');
+  assert.match(cancelMsg, /HỦY Ổ PHỤC KÍCH/);
+  assert.match(cancelMsg, /0đ/);
+
+  const fillMsg = volumeScalper.formatV16PublicEntryFillMsg({
+    side: 'SHORT',
+    entryPrice: 1751.1,
+    hardStop: 1755.7,
+    tp3: 1739.6,
+    sniperScore: 90,
+    label: 'V16 Phục Kích Nhịp Rũ Hộp PM',
+    harvestRules: { tp1Points: 4.2, tp2Points: 6.5, tp1ScaleOutRatio: 0.8 },
+  }, 1751.1);
+  assert.match(fillMsg, /KHỚP MỞ/);
+  assert.match(fillMsg, /80%/);
+
+  const partialMsg = volumeScalper.formatV16PublicExitMsg({
+    eventType: 'PARTIAL_CLOSE',
+    trade: { side: 'SHORT', entry: 1751.1, exit: 1746.9, grossPoints: 4.2, quantity: 4 },
+    closeMeta: { tpMilestone: 'TP1', reasonText: 'Đạt TP1 chốt 80% bỏ két' },
+    remainingPosition: { initialQty: 5, confirmedQty: 1, hardStop: 1752.3, tp3: 1739.6 },
+  });
+  assert.match(partialMsg, /CHỐT 80% BỎ KÉT/);
+  assert.doesNotMatch(sanitizePublicPsMessage(partialMsg), /Investor|Vốn thực tế|1000\d{6}/i);
+});
+
