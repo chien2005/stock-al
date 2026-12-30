@@ -308,7 +308,7 @@ function formatV16PublicAmbushArmedMsg(amb, cashSummary = null) {
     `🎯 <b>[V16 PHỤC KÍCH — CHỜ NHỊP RŨ ${isLong ? '🟢 LONG' : '🔴 SHORT'}]</b>`,
     '━━━━━━━━━━━━━━━━━━━━━━',
     `📦 <b>Hộp Cân Bằng ${box.tag || ''}:</b> F1 <code>${box.fLow}–${box.fHigh}</code>${box.hasSpot ? ` | VN30 Spot <code>${box.sLow}–${box.sHigh}</code>` : ''}`,
-    `🪤 <b>Vùng đặt ổ Limit:</b> <b><code>${amb.limitPrice.toFixed(1)}</code></b> (Bắt khi nhúng &lt;= <code>${amb.ambushTriggerPx.toFixed(1)}</code> &amp; Spot giữ biên)`,
+    `🪤 <b>Vùng đặt ổ Limit:</b> <b><code>${amb.limitPrice.toFixed(1)}</code></b> (${isLong ? 'Bắt khi nhúng &lt;=' : 'Bắt khi hồi &gt;='} <code>${amb.ambushTriggerPx.toFixed(1)}</code> &amp; Spot giữ biên)`,
     `🛡️ <b>HardStop cấu trúc:</b> <code>${amb.hardStop.toFixed(1)}</code> (-${amb.slDistance.toFixed(1)}đ)`,
     `💰 <b>Thu hoạch 4+1:</b> <b>TP1 <code>${amb.tp1.toFixed(1)}</code></b> (chốt 80%) | <b>TP2 <code>${amb.tp2.toFixed(1)}</code></b> (khóa +4đ) | <b>TP3 <code>${amb.tp3.toFixed(1)}</code></b> (Runner 20%)`,
     cashLine,

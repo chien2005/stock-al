@@ -96,6 +96,10 @@ class V16ApexSniperEngine {
       AM: null, // 09:00–09:30 (Spot 09:15–09:30)
       PM: null, // 13:00–13:15
     };
+    this.secondaryBoxes = {
+      AM2: null, // 09:35–09:49 (Post-ATO re-equilibrium)
+      PM2: null, // 13:27–13:40 (Mid-afternoon re-equilibrium)
+    };
     this.armedAmbush = null;
     this.activePositionThesis = null; // Lưu hộp gốc của lệnh đang mở để kiểm tra Cash-Fakeout Abort & Scratch 20p
     this.tradesExecutedByWindow = { AM: 0, PM: 0 };
@@ -113,6 +117,7 @@ class V16ApexSniperEngine {
 
   resetDaily() {
     this.boxes = { AM: null, PM: null };
+    this.secondaryBoxes = { AM2: null, PM2: null };
     this.armedAmbush = null;
     this.activePositionThesis = null;
     this.tradesExecutedByWindow = { AM: 0, PM: 0 };
@@ -301,6 +306,51 @@ class V16ApexSniperEngine {
     if (currentTimeHHMM >= '13:15' && (!this.boxes.PM || !this.boxes.PM.hasSpot)) {
       const pmBox = buildBox('PM', '13:00', '13:00', '13:15');
       if (pmBox) this.boxes.PM = pmBox;
+    }
+
+    const buildSecondaryBox = (tag, start, end, maxFWidth) => {
+      if (currentTimeHHMM < end) return null;
+      const fIb = todayF1.filter(b => b.time >= start && b.time < end);
+      const sIb = todaySpot.filter(b => b.time >= start && b.time < end);
+      if (fIb.length < 8 || sIb.length < 6) return null;
+
+      const fHigh = round1(Math.max(...fIb.map(b => b.high)));
+      const fLow = round1(Math.min(...fIb.map(b => b.low)));
+      const fWidth = round1(fHigh - fLow);
+      const sHigh = round1(Math.max(...sIb.map(b => b.high)));
+      const sLow = round1(Math.min(...sIb.map(b => b.low)));
+      const sWidth = round1(sHigh - sLow);
+      const avgVol = Math.round(fIb.reduce((s, b) => s + Number(b.volume || 0), 0) / fIb.length);
+
+      // Proportional Spot Equilibrium Guard: tránh dựng hộp giả trên sóng rơi tự do của Spot (VD 28/12 PM)
+      const spotPropValid = sWidth <= Math.max(5.5, round1(fWidth + 2.0));
+      const widthValid = fWidth >= 1.8 && fWidth <= maxFWidth && spotPropValid;
+      return {
+        tag,
+        isSecondary: true,
+        boxWindow: `${start}-${end}`,
+        fHigh,
+        fLow,
+        fMid: round1((fHigh + fLow) / 2),
+        fWidth,
+        avgVol: Math.max(300, avgVol),
+        hasSpot: true,
+        sHigh,
+        sLow,
+        sMid: round1((sHigh + sLow) / 2),
+        sWidth,
+        widthValid,
+        invalidReason: widthValid ? null : (!spotPropValid ? 'SPOT_WIDTH_DISPROPORTIONATE' : (fWidth < 1.8 ? 'BOX_TOO_NARROW' : 'BOX_TOO_WIDE_EXHAUSTED')),
+      };
+    };
+
+    if (currentTimeHHMM >= '09:49' && (!this.secondaryBoxes.AM2 || !this.secondaryBoxes.AM2.hasSpot)) {
+      const am2 = buildSecondaryBox('AM2', '09:35', '09:49', 9.0);
+      if (am2) this.secondaryBoxes.AM2 = am2;
+    }
+    if (currentTimeHHMM >= '13:40' && (!this.secondaryBoxes.PM2 || !this.secondaryBoxes.PM2.hasSpot)) {
+      const pm2 = buildSecondaryBox('PM2', '13:27', '13:40', 8.0);
+      if (pm2) this.secondaryBoxes.PM2 = pm2;
     }
     return this.boxes;
   }
@@ -603,6 +653,22 @@ class V16ApexSniperEngine {
       }
     }
 
+    // ─── C2. TÁI CÂN BẰNG HẬU ATO / GIỮA CHIỀU & LÒ XO HẸP PM (AM2 / PM_COIL / PM2) ───
+    if (!this.armedAmbush && Number.isFinite(effSpotPrice)) {
+      const secRes = this._tryArmSecondaryEquilibriumAmbush({
+        bar,
+        f1Closed1m,
+        f1Closed5m,
+        spotClosed5m,
+        effSpotPrice,
+        oiData,
+        shock,
+        win,
+        barCloseMs,
+      });
+      if (secRes) return secRes;
+    }
+
     // ─── D. THẾ ĐÁNH 2: EXTREME_BASIS_TRAP_REVERSAL ──────────────
     const trapCandidate = this._detectExtremeBasisTrapReversal({
       bar,
@@ -624,6 +690,171 @@ class V16ApexSniperEngine {
     }
 
     return { action: 'NO_TRADE', reasonCode: 'SCANNING_FOR_A_PLUS_AMBUSH' };
+  }
+
+  _tryArmSecondaryEquilibriumAmbush({
+    bar,
+    f1Closed1m = [],
+    f1Closed5m = [],
+    spotClosed5m = [],
+    effSpotPrice,
+    oiData = null,
+    shock = null,
+    win,
+    barCloseMs,
+  }) {
+    const prof = this._getProfile();
+    const timeHHMM = bar.time || '';
+    const todayF1 = this._filterSameTradingDay(f1Closed1m, bar);
+    const vwap = calcSessionVWAP(todayF1);
+
+    const candidates = [];
+    if (win.windowTag === 'AM' && timeHHMM >= '09:49' && timeHHMM <= '10:45' && this.secondaryBoxes?.AM2?.widthValid) {
+      candidates.push(this.secondaryBoxes.AM2);
+    } else if (win.windowTag === 'PM') {
+      const pm1 = this.boxes.PM;
+      if (pm1 && !pm1.widthValid && pm1.hasSpot && pm1.fWidth >= 1.8 && pm1.fWidth < prof.minBoxWidth && timeHHMM <= '13:52') {
+        candidates.push({ ...pm1, tag: 'PM_COIL', widthValid: true });
+      }
+      if (timeHHMM >= '13:40' && timeHHMM <= '13:55' && this.secondaryBoxes?.PM2?.widthValid) {
+        candidates.push(this.secondaryBoxes.PM2);
+      }
+    }
+
+    for (const secBox of candidates) {
+      const fExUp = round2(bar.close - secBox.fHigh);
+      const sExUp = round2(effSpotPrice - secBox.sHigh);
+      const fExDn = round2(secBox.fLow - bar.close);
+      const sExDn = round2(secBox.sLow - effSpotPrice);
+      const volOk = Number(bar.volume || 0) >= secBox.avgVol * 1.05;
+
+      let breakoutSide = null;
+      let fExcess = 0;
+      let sExcess = 0;
+      if (bar.isGreen && volOk && fExUp >= prof.minF1Excess && fExUp <= prof.maxF1Excess) {
+        breakoutSide = 'LONG';
+        fExcess = fExUp;
+        sExcess = sExUp;
+      } else if (!bar.isGreen && volOk && fExDn >= prof.minF1Excess && fExDn <= prof.maxF1Excess) {
+        breakoutSide = 'SHORT';
+        fExcess = fExDn;
+        sExcess = sExDn;
+      }
+      if (!breakoutSide) continue;
+
+      const isLong = breakoutSide === 'LONG';
+      const macroBlocked = shock && (
+        (isLong && shock.state === 'CRITICAL_BEAR_SHOCK') ||
+        (!isLong && shock.state === 'CRITICAL_BULL_SHOCK')
+      );
+      if (macroBlocked) {
+        return { action: 'NO_TRADE', reasonCode: `MACRO_SHOCK_BLOCKS_${breakoutSide}` };
+      }
+
+      // Intraday VWAP & Smart 5M Trend Filter (cho phép V-Reversal mạnh có Spot xác nhận >= 1.0đ vượt xa VWAP >= 1.5đ)
+      if (Number.isFinite(vwap) && (isLong ? bar.close < vwap : bar.close > vwap)) continue;
+
+      if (Array.isArray(f1Closed5m) && f1Closed5m.length >= 21) {
+        const fCloses = f1Closed5m.map(b => b.close);
+        const e9 = calcEMAValues(fCloses, 9);
+        const e21 = calcEMAValues(fCloses, 21);
+        if (e9.length && e21.length) {
+          const aligned5m = isLong
+            ? e9[e9.length - 1] >= e21[e21.length - 1] - 0.2
+            : e9[e9.length - 1] <= e21[e21.length - 1] + 0.2;
+          const vRev = Number.isFinite(vwap) && (
+            isLong
+              ? (bar.close >= vwap + 1.5 && sExcess >= 1.0)
+              : (bar.close <= vwap - 1.5 && sExcess >= 1.0)
+          );
+          if (!aligned5m && !vRev) continue;
+        }
+      }
+      if (!isLong && Array.isArray(spotClosed5m) && spotClosed5m.length >= 21) {
+        const sCloses = spotClosed5m.map(b => b.close);
+        const s9 = calcEMAValues(sCloses, 9);
+        const s21 = calcEMAValues(sCloses, 21);
+        if (s9.length && s21.length && s9[s9.length - 1] > s21[s21.length - 1] + 0.1) continue;
+      }
+
+      const exhaustionCheck = this._checkDayRangeExhaustion(breakoutSide, bar, f1Closed1m);
+      if (exhaustionCheck.exhausted) {
+        return {
+          action: 'NO_TRADE',
+          reasonCode: exhaustionCheck.reasonCode,
+          detail: exhaustionCheck.detail,
+        };
+      }
+
+      const cashCheck = this.cashBasketEngine
+        ? this.cashBasketEngine.verifyBreakoutConsensus(breakoutSide, {
+            fExcessPts: fExcess,
+            sExcessPts: sExcess,
+            selectivityMode: this.selectivityMode,
+            allowImpulseBreadth: win.windowTag === 'PM',
+          })
+        : { aligned: sExcess >= 0.3 && (fExcess - sExcess) <= 1.4 };
+      if (!cashCheck.aligned) continue;
+
+      const baseDip = this.selectivityMode === 'ACTIVE_SNIPER' ? 0.8 : 0.9;
+      const effDip = secBox.fWidth < 4.4
+        ? round1(Math.min(baseDip, Math.max(0.3, secBox.fWidth * 0.25)))
+        : baseDip;
+      const limitPrice = round1(isLong ? (secBox.fHigh - effDip) : (secBox.fLow + effDip));
+      let hardStop = isLong
+        ? round1(Math.max(secBox.fLow - 0.5, Math.min(secBox.fMid - 1.5, limitPrice - 4.6)))
+        : round1(Math.min(secBox.fHigh + 0.5, Math.max(secBox.fMid + 1.5, limitPrice + 4.6)));
+      if (isLong && (limitPrice - hardStop) < 3.2) hardStop = round1(limitPrice - 3.2);
+      if (!isLong && (hardStop - limitPrice) < 3.2) hardStop = round1(limitPrice + 3.2);
+      const slPts = round1(Math.abs(limitPrice - hardStop));
+      if (slPts < prof.minSlPts || slPts > prof.maxSlPts) continue;
+
+      const sniperScore = this._computeSniperScore({
+        side: breakoutSide,
+        volRatio: bar.volume / Math.max(1, secBox.avgVol),
+        cashCheck,
+        oiData,
+        shock,
+        baseScore: 84,
+      });
+      if (sniperScore < prof.minSniperScore) continue;
+
+      let ttlMs = 18 * 60_000;
+      if (secBox.tag === 'PM2' && timeHHMM.startsWith('13:')) {
+        const minsTo1358 = Math.max(3, 58 - Number(timeHHMM.slice(3, 5)));
+        ttlMs = Math.min(ttlMs, minsTo1358 * 60_000);
+      }
+
+      this.armedAmbush = {
+        id: `V16_AMB_${secBox.tag}_${breakoutSide}_${bar.timestamp || barCloseMs}`,
+        windowTag: win.windowTag,
+        cutoff: win.cutoff,
+        side: breakoutSide,
+        setupType: 'CASH_CONFIRMED_SHAKEOUT_AMBUSH',
+        box: { ...secBox },
+        breakoutBarTime: bar.time,
+        breakoutClose: bar.close,
+        limitPrice,
+        ambushTriggerPx: limitPrice,
+        hardStop,
+        softStop: round1(isLong ? hardStop + 0.5 : hardStop - 0.5),
+        slDistance: slPts,
+        tp1: round1(isLong ? limitPrice + prof.tp1Pts : limitPrice - prof.tp1Pts),
+        tp2: round1(isLong ? limitPrice + prof.tp2Pts : limitPrice - prof.tp2Pts),
+        tp3: round1(isLong ? limitPrice + prof.tp3Pts : limitPrice - prof.tp3Pts),
+        sniperScore,
+        armedAtTs: barCloseMs,
+        expiresAtTs: barCloseMs + ttlMs,
+      };
+      this.stats.ambushesArmedToday += 1;
+      return {
+        action: 'ARM_AMBUSH',
+        reasonCode: 'SECONDARY_EQUILIBRIUM_BREAKOUT_CONFIRMED',
+        armedAmbush: this.armedAmbush,
+      };
+    }
+
+    return null;
   }
 
   /**
@@ -1011,6 +1242,7 @@ class V16ApexSniperEngine {
     return {
       selectivityMode: this.selectivityMode,
       boxes: this.boxes,
+      secondaryBoxes: this.secondaryBoxes,
       armedAmbush: this.armedAmbush,
       activePositionThesis: this.activePositionThesis,
       tradesExecutedByWindow: this.tradesExecutedByWindow,

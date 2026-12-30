@@ -1217,6 +1217,8 @@ function formatV16StatusMessage(v16Status, scalperState = null) {
   const gg = v16Status?.geminiGate || {};
   const am = s.boxes?.AM || null;
   const pm = s.boxes?.PM || null;
+  const am2 = s.secondaryBoxes?.AM2 || null;
+  const pm2 = s.secondaryBoxes?.PM2 || null;
   const amb = s.armedAmbush || null;
   const stats = s.stats || {};
 
@@ -1231,7 +1233,9 @@ function formatV16StatusMessage(v16Status, scalperState = null) {
     `🦅 <b>VN30F1M V16 APEX SNIPER — EXECUTIVE DASHBOARD</b>`,
     `• <b>Trạng thái:</b> ${v16Status?.enabled ? '🟢 ACTIVE (4+1 Harvest Bất Bại)' : '⚪ OFF'} | Chế độ lọc: <code>${s.selectivityMode || 'APEX_SNIPER'}</code> | Nghỉ trưa 11:23: <code>${ns.lunchMode || 'PROTECTED_RUNNER_ONLY'}</code>`,
     `• <b>Hộp Cân Bằng Sáng (AM 09:00–09:30):</b> ${amTxt}`,
+    ...(am2 ? [`• <b>Hộp Tái Cân Bằng Sáng (AM2 09:35–09:49):</b> F1 <b>${am2.fLow}–${am2.fHigh}</b> (${am2.fWidth}đ) ${am2.widthValid ? '✅' : '⚪'}`] : []),
     `• <b>Hộp Cân Bằng Chiều (PM 13:00–13:15):</b> ${pmTxt}`,
+    ...(pm2 ? [`• <b>Hộp Tái Cân Bằng Chiều (PM2 13:27–13:40):</b> F1 <b>${pm2.fLow}–${pm2.fHigh}</b> (${pm2.fWidth}đ) ${pm2.widthValid ? '✅' : '⚪'}`] : []),
   ];
 
   if (amb) {

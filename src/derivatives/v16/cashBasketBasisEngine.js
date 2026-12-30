@@ -64,14 +64,15 @@ function round2(val) {
 
 class CashBasketBasisEngine {
   constructor(options = {}) {
-    this.maxHistoryMs = options.maxHistoryMs || 15 * 60 * 1000;
+    this.maxHistoryMs = options.maxHistoryMs || 35 * 60 * 1000;
     this.fakeMoveF1MinPts = options.fakeMoveF1MinPts ?? 2.2;
     this.fakeMoveSpotMaxPts = options.fakeMoveSpotMaxPts ?? 0.6;
     this.fakeBasisStretchMinPts = options.fakeBasisStretchMinPts ?? 1.6;
     this.maxBreakoutBasisStretchPts = options.maxBreakoutBasisStretchPts ?? 2.4;
 
-    this.priceHistory = [];   // [{ ts, f1Price, spotPrice, basis }]
-    this.breadthHistory = []; // [{ ts, greenCount, redCount, weightedBullPct, weightedBearPct, top12Green, top12Red }]
+    this.priceHistory = [];      // [{ ts, f1Price, spotPrice, basis }]
+    this.breadthHistory = [];    // [{ ts, greenCount, redCount, weightedBullPct, weightedBearPct, top12Green, top12Red }]
+    this.stockPriceHistory = []; // [{ ts, map: { [sym]: price } }]
     this.lastBasket = null;
     this.lastMetrics = null;
   }
@@ -79,6 +80,7 @@ class CashBasketBasisEngine {
   reset() {
     this.priceHistory = [];
     this.breadthHistory = [];
+    this.stockPriceHistory = [];
     this.lastBasket = null;
     this.lastMetrics = null;
   }
@@ -153,6 +155,7 @@ class CashBasketBasisEngine {
     const stocks = [];
 
     const seenSyms = new Set();
+    const stockPriceMap = {};
     for (const item of rawList) {
       const sym = String(item?.sym || item?.symbol || '').trim().toUpperCase();
       if (!sym || seenSyms.has(sym)) continue;
@@ -162,9 +165,11 @@ class CashBasketBasisEngine {
       const rawRef = Number(item.r ?? item.refPrice ?? item.referencePrice ?? item.open ?? 0);
       let changePct = Number.isFinite(item.explicitChangePct) ? Number(item.explicitChangePct) : null;
 
+      const px = rawPrice > 0 ? rawPrice : rawRef;
+      if (px > 0) stockPriceMap[sym] = px;
+
       if (changePct === null) {
         if (rawRef <= 0) continue;
-        const px = rawPrice > 0 ? rawPrice : rawRef;
         // TUYỆT ĐỐI tự tính từ (px - ref)/ref, KHÔNG dùng item.changePc không dấu của VPS
         changePct = ((px - rawRef) / rawRef) * 100;
       }
@@ -234,6 +239,18 @@ class CashBasketBasisEngine {
       topMoversDown,
       stocks,
     };
+
+    if (Object.keys(stockPriceMap).length >= 8) {
+      if (this.stockPriceHistory.length > 0 && this.stockPriceHistory[this.stockPriceHistory.length - 1].ts === observedAt) {
+        this.stockPriceHistory[this.stockPriceHistory.length - 1].map = stockPriceMap;
+      } else if (this.stockPriceHistory.length === 0 || observedAt > this.stockPriceHistory[this.stockPriceHistory.length - 1].ts) {
+        this.stockPriceHistory.push({ ts: observedAt, map: stockPriceMap });
+      }
+      const stockCutoff = observedAt - this.maxHistoryMs;
+      while (this.stockPriceHistory.length > 0 && this.stockPriceHistory[0].ts < stockCutoff) {
+        this.stockPriceHistory.shift();
+      }
+    }
 
     this._recordBreadthHistory(snap, observedAt);
     this.lastBasket = snap;
@@ -381,6 +398,62 @@ class CashBasketBasisEngine {
   }
 
   /**
+   * Đo xung lực đồng thuận nội phiên (5p / 15p / 30p) của Top-12 trụ VN30 + độ dịch chuyển VN30 Spot.
+   * Khắc phục điểm mù chiều khi tham chiếu sáng 09:00 vẫn đỏ nhưng rổ trụ đang kéo phục hồi đồng loạt.
+   */
+  evaluateRollingImpulseBreadth(side, nowTs = null) {
+    const isLong = side === 'LONG';
+    const hist = this.stockPriceHistory;
+    const pHist = this.priceHistory;
+    if (!Array.isArray(hist) || hist.length < 2 || !Array.isArray(pHist) || pHist.length < 2) {
+      return { aligned: false };
+    }
+    const effTs = Number.isFinite(nowTs) ? nowTs : hist[hist.length - 1].ts;
+    let curStock = hist[hist.length - 1];
+    for (let i = hist.length - 1; i >= 0; i--) {
+      if (hist[i].ts <= effTs) { curStock = hist[i]; break; }
+    }
+    let curPrice = pHist[pHist.length - 1];
+    for (let i = pHist.length - 1; i >= 0; i--) {
+      if (pHist[i].ts <= effTs) { curPrice = pHist[i]; break; }
+    }
+
+    for (const winMs of [300_000, 900_000, 1_800_000]) {
+      let refStock = null;
+      for (let i = hist.length - 2; i >= 0; i--) {
+        if (hist[i].ts <= effTs - winMs) { refStock = hist[i]; break; }
+      }
+      if (!refStock) continue;
+      let refPrice = null;
+      for (let i = pHist.length - 2; i >= 0; i--) {
+        if (pHist[i].ts <= effTs - winMs) { refPrice = pHist[i]; break; }
+      }
+      const spotMove = (curPrice && refPrice) ? round2(curPrice.spotPrice - refPrice.spotPrice) : 0;
+      let up = 0;
+      let dn = 0;
+      let total = 0;
+      for (const sym of TOP12_HEAVY_VN30) {
+        const p0 = refStock.map[sym];
+        const p1 = curStock.map[sym];
+        if (p0 > 0 && p1 > 0) {
+          total += 1;
+          const pct = ((p1 - p0) / p0) * 100;
+          if (pct > 0.06) up += 1;
+          else if (pct < -0.06) dn += 1;
+        }
+      }
+      if (total < 8) continue;
+      if (isLong && up >= 7 && up >= dn + 3 && spotMove >= 1.2) {
+        return { aligned: true, windowMin: Math.round(winMs / 60_000), top12Up: up, top12Down: dn, spotMove };
+      }
+      if (!isLong && dn >= 7 && dn >= up + 3 && spotMove <= -1.2) {
+        return { aligned: true, windowMin: Math.round(winMs / 60_000), top12Up: up, top12Down: dn, spotMove };
+      }
+    }
+    return { aligned: false };
+  }
+
+  /**
    * Kiểm định Phá Biên Thật (Cả F1 + VN30 Spot + Rổ Cơ Sở VN30 cùng đồng thuận, không bị F1 chạy láo 1 mình).
    */
   verifyBreakoutConsensus(side, {
@@ -388,6 +461,7 @@ class CashBasketBasisEngine {
     sExcessPts = 0,
     selectivityMode = 'APEX_SNIPER',
     basketOverride = null,
+    allowImpulseBreadth = false,
   } = {}) {
     const isLong = side === 'LONG';
     const basket = basketOverride || this.lastBasket;
@@ -430,6 +504,21 @@ class CashBasketBasisEngine {
           : false;
         const weightedOk = basket.weightedBullPct >= minWeightedPct && basket.weightedBullPct > basket.weightedBearPct + 6;
         if (hasTop12 ? !top12Ok : !weightedOk) {
+          if (allowImpulseBreadth && !basketOverride) {
+            const impulse = this.evaluateRollingImpulseBreadth(side, basket.ts);
+            if (impulse.aligned) {
+              return {
+                aligned: true,
+                reasonCode: 'INTRADAY_IMPULSE_BREADTH_CONFIRMED',
+                excessStretch,
+                impulseBreadth: impulse,
+                weightedBullPct: basket.weightedBullPct ?? null,
+                weightedBearPct: basket.weightedBearPct ?? null,
+                top12Green: Math.max(basket.top12Green || 0, impulse.top12Up),
+                top12Red: basket.top12Red ?? null,
+              };
+            }
+          }
           return {
             aligned: false,
             reasonCode: 'VN30_CASH_BREADTH_WEAK_FOR_LONG',
@@ -443,6 +532,21 @@ class CashBasketBasisEngine {
           : false;
         const weightedOk = basket.weightedBearPct >= minWeightedPct && basket.weightedBearPct > basket.weightedBullPct + 6;
         if (hasTop12 ? !top12Ok : !weightedOk) {
+          if (allowImpulseBreadth && !basketOverride) {
+            const impulse = this.evaluateRollingImpulseBreadth(side, basket.ts);
+            if (impulse.aligned) {
+              return {
+                aligned: true,
+                reasonCode: 'INTRADAY_IMPULSE_BREADTH_CONFIRMED',
+                excessStretch,
+                impulseBreadth: impulse,
+                weightedBullPct: basket.weightedBullPct ?? null,
+                weightedBearPct: basket.weightedBearPct ?? null,
+                top12Green: basket.top12Green ?? null,
+                top12Red: Math.max(basket.top12Red || 0, impulse.top12Down),
+              };
+            }
+          }
           return {
             aligned: false,
             reasonCode: 'VN30_CASH_BREADTH_WEAK_FOR_SHORT',
@@ -497,6 +601,9 @@ class CashBasketBasisEngine {
 
     if (basket && basket.available) {
       if (isLong && ((basket.top12Total >= 8 && basket.top12Red > basket.top12Green) || basket.weightedBearPct > basket.weightedBullPct + 8)) {
+        if (!basketOverride && this.evaluateRollingImpulseBreadth(side, basket.ts).aligned) {
+          return { cancel: false, reasonCode: null, preservedByImpulse: true };
+        }
         return {
           cancel: true,
           reasonCode: 'CASH_BREADTH_FLIPPED_BEARISH',
@@ -504,6 +611,9 @@ class CashBasketBasisEngine {
         };
       }
       if (!isLong && ((basket.top12Total >= 8 && basket.top12Green > basket.top12Red) || basket.weightedBullPct > basket.weightedBearPct + 8)) {
+        if (!basketOverride && this.evaluateRollingImpulseBreadth(side, basket.ts).aligned) {
+          return { cancel: false, reasonCode: null, preservedByImpulse: true };
+        }
         return {
           cancel: true,
           reasonCode: 'CASH_BREADTH_FLIPPED_BULLISH',

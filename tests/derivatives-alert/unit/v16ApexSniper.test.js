@@ -656,3 +656,173 @@ test('V16-09 Định dạng tín hiệu Group PS đầy đủ 4 pha (Gài ổ / 
   assert.doesNotMatch(sanitizePublicPsMessage(partialMsg), /Investor|Vốn thực tế|1000\d{6}/i);
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+test('V16-10 Bài học sáng 29/12: Hộp AM1 quá rộng 23đ -> Tái cân bằng hậu ATO (AM2 09:35–09:49) bắt trọn sóng LONG', () => {
+  const { engine } = newEngineWithBullBasket();
+  const f1 = [];
+  const spot = [];
+
+  // 09:00–09:29: biên độ 23.0đ (1635.5–1658.5) để AM1 bị khóa BOX_TOO_WIDE_EXHAUSTED
+  for (let i = 0; i < 30; i++) {
+    const t = minuteToHHMM(i);
+    f1.push(mkBar(t, {
+      open: 1645.0,
+      close: 1646.0,
+      high: i === 20 ? 1658.5 : 1647.0,
+      low: i === 5 ? 1635.5 : 1644.0,
+      volume: 1000,
+    }));
+    if (i >= 15) {
+      spot.push(mkBar(t, {
+        open: 1640.0,
+        close: 1640.5,
+        high: i === 20 ? 1646.0 : 1641.5,
+        low: i === 18 ? 1637.0 : 1639.5,
+        volume: 0,
+      }));
+    }
+  }
+  // 09:30–09:34: ổn định dần
+  for (let i = 30; i < 35; i++) {
+    const t = minuteToHHMM(i);
+    f1.push(mkBar(t, { open: 1648.0, close: 1648.2, high: 1649.0, low: 1647.0, volume: 700 }));
+    spot.push(mkBar(t, { open: 1640.5, close: 1640.2, high: 1641.0, low: 1639.5, volume: 0 }));
+  }
+  // 09:35–09:48: hộp tái cân bằng AM2 F1 1644.0–1652.3 (width 8.3đ), Spot 1633.5–1641.4 (width 7.9đ <= 10.3đ)
+  for (let i = 35; i < 49; i++) {
+    const t = minuteToHHMM(i);
+    f1.push(mkBar(t, {
+      open: 1646.5,
+      close: 1647.0,
+      high: i === 38 ? 1652.3 : 1649.0,
+      low: i === 45 ? 1644.0 : 1645.5,
+      volume: 900,
+    }));
+    spot.push(mkBar(t, {
+      open: 1637.5,
+      close: 1638.0,
+      high: i === 40 ? 1641.4 : 1639.2,
+      low: i === 45 ? 1633.5 : 1636.0,
+      volume: 0,
+    }));
+  }
+  // 09:49–09:51: tích lũy sát mép hộp
+  for (let i = 49; i < 52; i++) {
+    const t = minuteToHHMM(i);
+    f1.push(mkBar(t, { open: 1648.0, close: 1649.5, high: 1651.0, low: 1647.5, volume: 1000 }));
+    spot.push(mkBar(t, { open: 1639.0, close: 1640.8, high: 1641.2, low: 1638.8, volume: 0 }));
+    engine.evaluateOnClosed1mBar({
+      bar: f1[f1.length - 1],
+      f1Closed1m: f1,
+      spotClosed1m: spot,
+      spotPrice: 1640.8,
+      catalystsOverride: [],
+    });
+  }
+
+  assert.equal(engine.boxes.AM.widthValid, false);
+  assert.equal(engine.boxes.AM.invalidReason, 'BOX_TOO_WIDE_EXHAUSTED');
+  assert.ok(engine.secondaryBoxes.AM2);
+  assert.equal(engine.secondaryBoxes.AM2.widthValid, true);
+  assert.equal(engine.secondaryBoxes.AM2.fWidth, 8.3);
+
+  // 09:52: F1 phá hộp AM2 lên 1653.0 với Vol lớn & Spot xác nhận 1642.8
+  const brk0952 = mkBar('09:52', { open: 1650.0, high: 1653.2, low: 1649.8, close: 1653.0, volume: 2200 });
+  const sp0952 = mkBar('09:52', { open: 1641.0, high: 1643.0, low: 1640.9, close: 1642.8, volume: 0 });
+  f1.push(brk0952);
+  spot.push(sp0952);
+  const armRes = engine.evaluateOnClosed1mBar({
+    bar: brk0952, f1Closed1m: f1, spotClosed1m: spot, spotPrice: 1642.8, catalystsOverride: [],
+  });
+  assert.equal(armRes.action, 'ARM_AMBUSH', `Kỳ vọng ARM_AMBUSH AM2 nhưng nhận ${armRes.action}/${armRes.reasonCode}`);
+  assert.equal(armRes.reasonCode, 'SECONDARY_EQUILIBRIUM_BREAKOUT_CONFIRMED');
+  assert.equal(armRes.armedAmbush.box.tag, 'AM2');
+  assert.equal(armRes.armedAmbush.side, 'LONG');
+  assert.ok(armRes.armedAmbush.slDistance >= 3.0 && armRes.armedAmbush.slDistance <= 6.2);
+
+  // 09:53: nhúng rũ về 1650.5 trong khi Spot vẫn giữ vững 1642.9 -> bóp cò 4+1
+  const dip0953 = mkBar('09:53', { open: 1652.8, high: 1653.0, low: 1650.5, close: 1651.8, volume: 1200 });
+  const sp0953 = mkBar('09:53', { open: 1642.8, high: 1643.1, low: 1642.5, close: 1642.9, volume: 0 });
+  f1.push(dip0953);
+  spot.push(sp0953);
+  const fireRes = engine.evaluateOnClosed1mBar({
+    bar: dip0953, f1Closed1m: f1, spotClosed1m: spot, spotPrice: 1642.9, catalystsOverride: [],
+  });
+  assert.equal(fireRes.action, 'FIRE_SNIPER_ENTRY');
+  assert.equal(fireRes.candidate.side, 'LONG');
+  assert.equal(fireRes.candidate.harvestRules.harvestProfile, 'V16_ASYMMETRIC_4_1');
+});
+
+test('V16-11 Bài học chiều 30/12: Xung lực Rổ Trụ nội phiên (PM impulse breadth) & Hộp lò xo hẹp PM_COIL sàn SL 3.2đ', () => {
+  // Phần A: Rổ trụ còn đỏ so với tham chiếu sáng 09:00 nhưng tăng đồng loạt >= 7/12 mã trong 20 phút kèm Spot +3.5đ
+  const cash = new CashBasketBasisEngine();
+  const t0 = hhmmToMs('13:15');
+  const tMid = hhmmToMs('13:25');
+  const tPrev = hhmmToMs('13:33');
+  const t1 = hhmmToMs('13:35');
+
+  const mkPillarSnap = (overrides) => TOP12_HEAVY_VN30.map((sym, idx) => ({
+    sym,
+    r: 100,
+    lastPrice: overrides(idx),
+  }));
+
+  cash.ingestCashBasket({ raw: mkPillarSnap(i => (i < 6 ? 99.55 : (i < 9 ? 99.70 : 99.80))) }, t0);
+  cash.ingestPrices({ f1Price: 1667.5, spotPrice: 1660.0, ts: t0 });
+  cash.ingestCashBasket({ raw: mkPillarSnap(i => (i < 6 ? 99.65 : (i < 9 ? 99.80 : 99.90))) }, tMid);
+  cash.ingestPrices({ f1Price: 1669.8, spotPrice: 1661.5, ts: tMid });
+  cash.ingestPrices({ f1Price: 1671.3, spotPrice: 1662.5, ts: tPrev });
+  // Tại t1: 6 mã vẫn <= -0.20% (đỏ so với sáng), 3 mã -0.05%, 3 mã +0.05% (neutral) -> top12Green=0, top12Red=6
+  // Nhưng 9/12 mã tăng +0.25% so với t0 (20p trước -> cửa sổ 15p/30p) và Spot +3.5đ
+  const snapT1 = cash.ingestCashBasket({ raw: mkPillarSnap(i => (i < 6 ? 99.80 : (i < 9 ? 99.95 : 100.05))) }, t1);
+  cash.ingestPrices({ f1Price: 1672.5, spotPrice: 1663.5, ts: t1 });
+  assert.equal(snapT1.top12Green, 0);
+  assert.equal(snapT1.top12Red, 6);
+
+  const strictPrimary = cash.verifyBreakoutConsensus('LONG', { fExcessPts: 1.2, sExcessPts: 0.5, allowImpulseBreadth: false });
+  assert.equal(strictPrimary.aligned, false);
+  assert.equal(strictPrimary.reasonCode, 'VN30_CASH_BREADTH_WEAK_FOR_LONG');
+
+  const pmImpulse = cash.verifyBreakoutConsensus('LONG', { fExcessPts: 1.2, sExcessPts: 0.5, allowImpulseBreadth: true });
+  assert.equal(pmImpulse.aligned, true);
+  assert.equal(pmImpulse.reasonCode, 'INTRADAY_IMPULSE_BREADTH_CONFIRMED');
+
+  // Phần B: Hộp PM1 lò xo hẹp 2.2đ (1666.4–1668.6) -> mở khóa PM_COIL với HardStop sàn 3.2đ
+  const { engine } = newEngineWithBullBasket();
+  const f1 = [];
+  const spot = [];
+  for (let m = 0; m < 15; m++) {
+    const t = `13:${pad(m)}`;
+    f1.push(mkBar(t, {
+      open: 1667.2,
+      close: 1667.5,
+      high: m === 8 ? 1668.6 : 1668.0,
+      low: m === 3 ? 1666.4 : 1666.8,
+      volume: 400,
+    }));
+    spot.push(mkBar(t, {
+      open: 1660.8,
+      close: 1661.0,
+      high: m === 10 ? 1662.2 : 1661.5,
+      low: m === 4 ? 1660.0 : 1660.4,
+      volume: 0,
+    }));
+  }
+  const bar1315 = mkBar('13:15', { open: 1667.5, high: 1668.4, low: 1667.3, close: 1668.0, volume: 450 });
+  const sp1315 = mkBar('13:15', { open: 1661.0, high: 1661.8, low: 1660.8, close: 1661.4, volume: 0 });
+  f1.push(bar1315);
+  spot.push(sp1315);
+  engine.evaluateOnClosed1mBar({ bar: bar1315, f1Closed1m: f1, spotClosed1m: spot, spotPrice: 1661.4, catalystsOverride: [] });
+
+  assert.equal(engine.boxes.PM.widthValid, false);
+  assert.equal(engine.boxes.PM.invalidReason, 'BOX_TOO_NARROW');
+
+  const brk1320 = mkBar('13:20', { open: 1668.0, high: 1669.8, low: 1667.9, close: 1669.5, volume: 1200 });
+  const sp1320 = mkBar('13:20', { open: 1661.8, high: 1663.2, low: 1661.7, close: 1663.0, volume: 0 });
+  f1.push(brk1320);
+  spot.push(sp1320);
+  const coilArm = engine.evaluateOnClosed1mBar({ bar: brk1320, f1Closed1m: f1, spotClosed1m: spot, spotPrice: 1663.0, catalystsOverride: [] });
+  assert.equal(coilArm.action, 'ARM_AMBUSH', `Kỳ vọng ARM_AMBUSH PM_COIL nhưng nhận ${coilArm.action}/${coilArm.reasonCode}`);
+  assert.equal(coilArm.armedAmbush.box.tag, 'PM_COIL');
+  assert.equal(coilArm.armedAmbush.slDistance, 3.2);
+});
