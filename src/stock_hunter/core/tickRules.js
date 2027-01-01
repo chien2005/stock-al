@@ -46,6 +46,38 @@ function getPriceBand(refPriceVnd, exchange = 'HOSE') {
   return { ceiling, floor };
 }
 
+function stepTicks(priceVnd, steps, exchange = 'HOSE') {
+  if (!Number.isFinite(priceVnd) || priceVnd <= 0) return 0;
+  const count = Math.trunc(steps || 0);
+  if (count === 0) return roundToTick(priceVnd, exchange, 'nearest');
+  const dir = count > 0 ? 1 : -1;
+  let cur = roundToTick(priceVnd, exchange, dir > 0 ? 'floor' : 'ceil');
+  if (Math.abs(cur - priceVnd) < 1e-6) {
+    // exact on tick grid
+  } else {
+    cur = roundToTick(priceVnd, exchange, 'nearest');
+  }
+  const ex = (exchange || 'HOSE').toUpperCase();
+  for (let i = 0; i < Math.abs(count); i++) {
+    let tick;
+    if (ex === 'HNX' || ex === 'UPCOM') {
+      tick = 100;
+    } else if (dir < 0) {
+      // Stepping down across HOSE thresholds: 50,000 -> 49,950; 10,000 -> 9,990
+      if (cur <= 10000) tick = 10;
+      else if (cur <= 50000) tick = 50;
+      else tick = 100;
+    } else {
+      // Stepping up across HOSE thresholds: 9,990 -> 10,000; 49,950 -> 50,000
+      if (cur < 10000) tick = 10;
+      else if (cur < 50000) tick = 50;
+      else tick = 100;
+    }
+    cur = Math.max(tick, cur + dir * tick);
+  }
+  return Math.round(cur);
+}
+
 function isValidTick(priceVnd, exchange = 'HOSE') {
   if (!Number.isFinite(priceVnd) || priceVnd <= 0) return false;
   const tick = getTickSize(priceVnd, exchange);
@@ -55,6 +87,7 @@ function isValidTick(priceVnd, exchange = 'HOSE') {
 module.exports = {
   getTickSize,
   roundToTick,
+  stepTicks,
   getPriceBand,
   isValidTick,
 };

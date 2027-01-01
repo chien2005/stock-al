@@ -624,13 +624,186 @@ async function fetchMarketIndicesSnapshot() {
   }
 }
 
+/**
+ * V6.1: Parse raw intraday bars (M5 / M15 / M1) preserving ALL continuous bars AND the 14:45 ATC match bar.
+ * Does NOT alter existing `normalizeTradingViewBars(..., '15m', ...)` behavior (preserving V30-05).
+ */
+function normalizeRawIntradayBars(symbol, rawTv, resolution = '5', exchange = 'HOSE', source = 'VPS', priceUnit = 'THOUSAND_VND') {
+  if (!rawTv || !Array.isArray(rawTv.c) || !Array.isArray(rawTv.t) || rawTv.c.length === 0) {
+    return { bars: [], rejected: 0 };
+  }
+  const mult = priceUnit === 'THOUSAND_VND' ? 1000 : 1;
+  const ex = (exchange || 'HOSE').toUpperCase();
+  const dedup = new Map();
+  let rejected = 0;
+
+  for (let i = 0; i < rawTv.c.length; i++) {
+    const tsSec = Number(rawTv.t[i]);
+    if (!Number.isFinite(tsSec) || tsSec <= 0) { rejected++; continue; }
+    const close = Math.round(Number(rawTv.c[i]) * mult * 100) / 100;
+    const open = rawTv.o && rawTv.o[i] != null ? Math.round(Number(rawTv.o[i]) * mult * 100) / 100 : close;
+    const high = rawTv.h && rawTv.h[i] != null ? Math.round(Number(rawTv.h[i]) * mult * 100) / 100 : Math.max(open, close);
+    const low = rawTv.l && rawTv.l[i] != null ? Math.round(Number(rawTv.l[i]) * mult * 100) / 100 : Math.min(open, close);
+    const volume = rawTv.v && rawTv.v[i] != null ? Math.round(Number(rawTv.v[i])) : 0;
+
+    const bar = { open, high, low, close, volume };
+    if (!validateBar(bar).valid) { rejected++; continue; }
+
+    const vn = toVnComponents(new Date(tsSec * 1000));
+    let barKind = 'OTHER';
+    if (vn.hhmm === 1445 && ex !== 'UPCOM') {
+      barKind = 'ATC';
+    } else if (vn.hhmm >= 900 && vn.hhmm < 915 && ex === 'HOSE') {
+      barKind = 'ATO';
+    } else if ((ex === 'UPCOM' ? vn.hhmm >= 900 : vn.hhmm >= 915) && vn.hhmm < 1130) {
+      barKind = 'CONTINUOUS_AM';
+    } else if (vn.hhmm >= 1300 && (ex === 'UPCOM' ? vn.hhmm < 1500 : vn.hhmm < 1430)) {
+      barKind = 'CONTINUOUS_PM';
+    } else if (ex === 'HNX' && vn.hhmm >= 1445 && vn.hhmm <= 1500) {
+      barKind = 'PLO';
+    }
+
+    dedup.set(tsSec, {
+      symbol,
+      exchange: ex,
+      resolution: String(resolution),
+      timestamp: tsSec,
+      dateStr: vn.dateStr,
+      timeLabel: vn.timeLabel,
+      hhmm: vn.hhmm,
+      barKind,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      source,
+    });
+  }
+
+  return {
+    bars: Array.from(dedup.values()).sort((a, b) => a.timestamp - b.timestamp),
+    rejected,
+  };
+}
+
+/**
+ * V6.1: Fetch raw intraday history (M5/M15/M1) from an explicit source ('VPS' or 'VNDIRECT').
+ */
+async function fetchRawIntradayHistory(symbol, resolution = '5', lookbackDays = 6, exchange = 'HOSE', preferredSource = 'VPS', asOfMs = Date.now(), priceUnit = 'THOUSAND_VND') {
+  const toSec = Math.floor(asOfMs / 1000);
+  const fromSec = toSec - lookbackDays * 86400;
+  const order = preferredSource === 'VNDIRECT'
+    ? [
+        { name: 'VNDIRECT', url: `${VNDIRECT_CHART_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}` },
+        { name: 'VPS', url: `${VPS_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}` },
+      ]
+    : [
+        { name: 'VPS', url: `${VPS_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}` },
+        { name: 'VNDIRECT', url: `${VNDIRECT_CHART_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}` },
+      ];
+
+  for (const src of order) {
+    try {
+      const res = await axios.get(src.url, { headers: HEADERS, timeout: 10000 });
+      if (res.data && Array.isArray(res.data.c) && res.data.c.length > 0) {
+        const parsed = normalizeRawIntradayBars(symbol, res.data, resolution, exchange, src.name, priceUnit);
+        if (parsed.bars.length > 0) {
+          return { bars: parsed.bars, source: src.name, rejected: parsed.rejected };
+        }
+      }
+    } catch (e) {
+      // Fallback sang nguồn tiếp theo
+    }
+  }
+  return { bars: [], source: null, rejected: 0 };
+}
+
+/**
+ * V6.1: Fetch strictly one named source (used for independent secondary cross-check without self-fallback).
+ */
+async function fetchRawIntradayFromSingleSource(symbol, resolution = '5', lookbackDays = 6, exchange = 'HOSE', sourceName = 'VNDIRECT', asOfMs = Date.now(), priceUnit = 'THOUSAND_VND') {
+  const toSec = Math.floor(asOfMs / 1000);
+  const fromSec = toSec - lookbackDays * 86400;
+  const url = sourceName === 'VNDIRECT'
+    ? `${VNDIRECT_CHART_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}`
+    : `${VPS_HISTORY_URL}?symbol=${encodeURIComponent(symbol)}&resolution=${resolution}&from=${fromSec}&to=${toSec}`;
+  try {
+    const res = await axios.get(url, { headers: HEADERS, timeout: 10000 });
+    if (res.data && Array.isArray(res.data.c) && res.data.c.length > 0) {
+      const parsed = normalizeRawIntradayBars(symbol, res.data, resolution, exchange, sourceName, priceUnit);
+      return { bars: parsed.bars, source: sourceName, rejected: parsed.rejected };
+    }
+  } catch (e) {
+    // caller records missing secondary source
+  }
+  return { bars: [], source: null, rejected: 0 };
+}
+
+/**
+ * V6.1: Batch M5 (+ optional independent VNDIRECT cross-check & M15 fallback) for a target session date.
+ */
+async function fetchM5BatchForSession(symbols = [], exchangeMap = {}, {
+  targetDateStr = null,
+  lookbackDays = 5,
+  crossCheckSymbols = new Set(),
+  asOfMs = Date.now(),
+  batchSize = 8,
+} = {}) {
+  const out = new Map();
+  if (!Array.isArray(symbols) || symbols.length === 0) return out;
+
+  for (let i = 0; i < symbols.length; i += batchSize) {
+    const batch = symbols.slice(i, i + batchSize);
+    await Promise.all(batch.map(async (sym) => {
+      const ex = exchangeMap[sym] || 'HOSE';
+      const primary = await fetchRawIntradayHistory(sym, '5', lookbackDays, ex, 'VPS', asOfMs);
+      const dayBars = targetDateStr ? primary.bars.filter(b => b.dateStr === targetDateStr) : primary.bars;
+      let m15Bars = [];
+      let m15Source = null;
+      let secondaryBars = [];
+      let secondarySource = null;
+
+      if (dayBars.length === 0) {
+        const fb15 = await fetchRawIntradayHistory(sym, '15', lookbackDays, ex, 'VPS', asOfMs);
+        m15Bars = targetDateStr ? fb15.bars.filter(b => b.dateStr === targetDateStr) : fb15.bars;
+        m15Source = fb15.source;
+      } else if (crossCheckSymbols && crossCheckSymbols.has(sym)) {
+        const secName = primary.source === 'VPS' ? 'VNDIRECT' : 'VPS';
+        const sec = await fetchRawIntradayFromSingleSource(sym, '5', lookbackDays, ex, secName, asOfMs);
+        secondaryBars = targetDateStr ? sec.bars.filter(b => b.dateStr === targetDateStr) : sec.bars;
+        secondarySource = sec.source;
+      }
+
+      out.set(sym, {
+        symbol: sym,
+        exchange: ex,
+        targetDateStr,
+        m5Bars: dayBars,
+        m5Source: primary.source,
+        m5SecondaryBars: secondaryBars,
+        m5SecondarySource: secondarySource,
+        m15Bars,
+        m15Source,
+        allM5HistoryBars: primary.bars,
+      });
+    }));
+    if (i + batchSize < symbols.length) await sleep(80);
+  }
+  return out;
+}
+
 module.exports = {
   validateBar,
   normalizeTradingViewBars,
+  normalizeRawIntradayBars,
   normalizeVpsQuote,
   aggregateTimeframeBars,
   fetchRealtimeBatch,
   fetchTvHistory,
+  fetchRawIntradayHistory,
+  fetchRawIntradayFromSingleSource,
+  fetchM5BatchForSession,
   loadDailyCache,
   saveDailyCache,
   clearMemoryCaches,

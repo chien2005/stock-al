@@ -18,6 +18,7 @@
     "backtest:tritier": "node scripts/backtest_tritier_v6.js",
     "seed:stock-agent": "node scripts/backtest_stock_hunter.js --seed",
     "test:stock": "node scripts/test_stock_hunter.js",
+    "verify:v61": "node scripts/verify_v61_tplus.js",
     "build": "echo 'Build OK'"
   },
   "keywords": [

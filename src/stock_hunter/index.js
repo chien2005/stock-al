@@ -6,9 +6,12 @@ const { STOCK_HUNTER_CONFIG, HOLIDAYS_BY_YEAR } = require('./config/stockHunterC
 const {
   VN30_DEFAULT_SYMBOLS,
   VN30_DEFAULT_SET,
+  CORE_31_SYMBOLS,
+  VIETTEL_GROUP_SYMBOLS,
   SEED_INSTRUMENTS,
   SEED_GROUPS,
   SEED_MAP,
+  EXTRA_SCAN_CANDIDATES,
   getInstrumentMeta,
   mergeDynamicVn30Instruments,
 } = require('./config/universeSeed');
@@ -37,6 +40,7 @@ const riskEngine = require('./engines/riskEngine');
 const exitEngine = require('./engines/exitEngine');
 const decisionEngine = require('./engines/decisionEngine');
 const dnaEntryPlanner = require('./engines/dnaEntryPlanner');
+const antiSharkEngine = require('./engines/antiSharkEngine');
 const tplusRanker = require('./engines/tplusRanker');
 const mediumTermEngine = require('./engines/mediumTermEngine');
 const contrarianBottomEngine = require('./engines/contrarianBottomEngine');
@@ -50,15 +54,19 @@ const newsDigestAgentService = require('./services/newsDigestAgentService');
 const morningTriTierService = require('./services/morningTriTierService');
 const scanService = require('./services/scanService');
 const stockLearning = require('./learning/stockAgentMemoryBridge');
+const v61 = require('./v61');
 
 module.exports = {
   STOCK_HUNTER_CONFIG,
   HOLIDAYS_BY_YEAR,
   VN30_DEFAULT_SYMBOLS,
   VN30_DEFAULT_SET,
+  CORE_31_SYMBOLS,
+  VIETTEL_GROUP_SYMBOLS,
   SEED_INSTRUMENTS,
   SEED_GROUPS,
   SEED_MAP,
+  EXTRA_SCAN_CANDIDATES,
   getInstrumentMeta,
   mergeDynamicVn30Instruments,
   qualityProfiles,
@@ -86,6 +94,7 @@ module.exports = {
   exitEngine,
   decisionEngine,
   dnaEntryPlanner,
+  antiSharkEngine,
   tplusRanker,
   mediumTermEngine,
   contrarianBottomEngine,
@@ -99,5 +108,6 @@ module.exports = {
   runScheduledNewsDigest: newsDigestAgentService.runScheduledNewsDigest,
   morningTriTierService,
   stockLearning,
+  v61,
   ...scanService,
 };

@@ -1762,8 +1762,401 @@ test('V60-07 & V60-08', 'Pre-Market 08:10 Quote Hydration (chống lỗi 0-volum
   assert(html.includes('NVL (-55.20%)'));
 });
 
+// ═══════════════════════════════════════════════════════════════
+// V6.1: T+ TRƯỚC PHIÊN • TRONG PHIÊN • SAU PHIÊN (M=149, M5, ATC, V1/V6)
+// ═══════════════════════════════════════════════════════════════
+
+test('V61-01', 'Universe V6.1: Chính xác 149 mã nền duy nhất (17 nhóm), TCX≠TCB, 30/30 VN30, nhóm Viettel & phân hoạch T+W+B+Thiếu=M', () => {
+  assert.strictEqual(sh.SEED_INSTRUMENTS.length, 149, `Phải đúng 149 mã nền (thực tế: ${sh.SEED_INSTRUMENTS.length})`);
+  assert.strictEqual(sh.SEED_GROUPS.length, 17, 'Phải đúng 17 nhóm nghiên cứu');
+  assert(sh.SEED_MAP.has('TCX') && sh.SEED_MAP.has('TCB') && sh.SEED_MAP.get('TCX').sectorCode === 'SECURITIES' && sh.SEED_MAP.get('TCB').sectorCode === 'BANK');
+  for (const s of ['VGI', 'CTR', 'VTP', 'VTK', 'MBB']) assert(sh.SEED_MAP.has(s), `Thiếu mã Viettel ${s}`);
+  assert.strictEqual(sh.SEED_INSTRUMENTS.filter(i => i.isVn30).length, 30);
+
+  // Kiểm phân hoạch T + W + B + insufficient === M
+  const vni = makeDailyBars({ count: 70, startPrice: 1200, step: 1, volume: 500000000, startDate: '2026-09-15' });
+  const evalDate = vni[vni.length - 1].dateStr;
+  const metricsList = sh.SEED_INSTRUMENTS.map((inst, idx) => {
+    const step = idx % 3 === 0 ? 150 : (idx % 3 === 1 ? -180 : 10);
+    const bars = idx >= 145 ? [] : makeDailyBars({ count: 70, startPrice: 25000, step, volume: 1500000, startDate: '2026-09-15' });
+    return sh.v61.computeV61SymbolBaseMetrics({ inst, dailyBars: bars, vnindexBars: vni, evalDateStr: evalDate });
+  });
+  const ms = sh.v61.classifyV5MarketState({ vnindexBars: vni, metricsList, evalDateStr: evalDate });
+  const part = sh.v61.partitionAndScoreUniverse(metricsList, ms);
+  assert.strictEqual(part.M, 149);
+  assert.strictEqual(part.partitionCheck.exactMatch, true, `T+W+B+insufficient=${part.partitionCheck.sum} != 149`);
+});
+
+test('V61-02', 'Công thức V6.1: P(x) average tie, CMF20 flat bar safe, V6 partial coverage không chuẩn hóa & VN30 P(TV20) fallback', () => {
+  const pMap = sh.v61.computePercentileMap([
+    { symbol: 'A', v: 10 }, { symbol: 'B', v: 20 }, { symbol: 'C', v: 20 }, { symbol: 'D', v: 30 },
+  ], x => x.v);
+  assert.strictEqual(pMap.get('A'), 25);
+  assert.strictEqual(pMap.get('B'), 62.5); // avg(2,3)=2.5 / 4 * 100
+  assert.strictEqual(pMap.get('C'), 62.5);
+  assert.strictEqual(pMap.get('D'), 100);
+
+  const flatBars = Array.from({ length: 20 }, (_, i) => ({ open: 10000, high: 10000, low: 10000, close: 10000, volume: 1000 + i }));
+  assert.strictEqual(sh.v61.computeCmf20(flatBars), 0);
+
+  // V6 unnormalized partial coverage when unverified quality profile
+  const mUnverified = {
+    symbol: 'TESTX', exchange: 'HOSE', sectorCode: 'TECH', dataGate: 'PARTIAL_TECH',
+    close: 25000, ma20: 24000, ma50: 23000, ma20W: null, rsi14W: null,
+    atr14Pct: 2.5, clv: 0.7, lowerWickRatio: 0.2, volContracted: true, alreadyRan: false,
+    cmf20: 0.1, rv5: 1.2, tv20Bil: 40, rs5: 2, rs20: 3, high20: 27000,
+    isFloorLocked: false, isAtCeiling: false, profile: { verified: false },
+  };
+  const sc = sh.v61.scoreV6DailyCandidate(mUnverified, { stateCode: 'B' }, new Map([['TECH', { medianRs20: 1.5 }]]));
+  assert.strictEqual(sc.coverageWeight, 95, 'Thiếu thẩm định DN (5đ) phải ghi coverage 95/100, không scale lên 100');
+  assert.strictEqual(sc.isFullCoverage, false);
+});
+
+test('V61-03', 'stepTicks HOSE biên 10k/50k, Z1/Z2 không chồng lấn & luật lọc R ròng V1 trước làm tròn', () => {
+  assert.strictEqual(sh.tickRules.stepTicks(50000, -1, 'HOSE'), 49950);
+  assert.strictEqual(sh.tickRules.stepTicks(49950, 1, 'HOSE'), 50000);
+  assert.strictEqual(sh.tickRules.stepTicks(10000, -1, 'HOSE'), 9990);
+  assert.strictEqual(sh.tickRules.stepTicks(9990, 1, 'HOSE'), 10000);
+
+  const r1 = sh.v61.calcNetR(55000, 50000, 48000);
+  assert(r1 > 1.0 && r1 < 3.0);
+  const bars = makeDailyBars({ count: 65, startPrice: 25000, step: 150, volume: 2000000, startDate: '2026-09-15' });
+  const vni = makeDailyBars({ count: 65, startPrice: 1200, step: 2, volume: 500000000, startDate: '2026-09-15' });
+  const m = sh.v61.computeV61SymbolBaseMetrics({ inst: sh.SEED_MAP.get('FPT'), dailyBars: bars, vnindexBars: vni, evalDateStr: bars[bars.length - 1].dateStr });
+  m.partitionGroup = 'T';
+  const plan = sh.v61.buildV61ZonesAndPlan(m, '2027-01-04');
+  assert(plan.z1 && plan.z1.min < plan.z1.max);
+  if (plan.z2) assert(plan.z2.max < plan.z1.min, 'Z2 phải thấp hơn độc lập, không chồng lấn Z1');
+});
+
+test('V61-04', '8 bảng TOP 10 đủ 10 mã không trùng, bảng Sàn bổ sung kịch bản giả định, bảng 6/7 có 5 dấu & A/B', () => {
+  const vni = makeDailyBars({ count: 70, startPrice: 1200, step: 1, volume: 500000000, startDate: '2026-09-15' });
+  const evalDate = vni[vni.length - 1].dateStr;
+  const metricsList = sh.SEED_INSTRUMENTS.map((inst, idx) => {
+    const step = idx < 35 ? 180 : (idx < 70 ? -220 : 15);
+    const bars = makeDailyBars({ count: 70, startPrice: 30000, step, volume: 1800000, startDate: '2026-09-15' });
+    return sh.v61.computeV61SymbolBaseMetrics({ inst, dailyBars: bars, vnindexBars: vni, evalDateStr: evalDate });
+  });
+  const ms = sh.v61.classifyV5MarketState({ vnindexBars: vni, metricsList, evalDateStr: evalDate });
+  const part = sh.v61.partitionAndScoreUniverse(metricsList, ms);
+  const dec = sh.v61.buildV61DecisionTables({ partResult: part, targetDateStr: '2027-01-04' });
+
+  assert.strictEqual(dec.tables.length, 8, 'Phải có đúng 8 bảng TOP 10 riêng biệt');
+  for (const tbl of dec.tables) {
+    assert.strictEqual(tbl.rows.length, 10, `Bảng ${tbl.key} phải đủ 10 mã`);
+    assert.strictEqual(new Set(tbl.rows.map(r => r.symbol)).size, 10, `Bảng ${tbl.key} không được trùng mã`);
+  }
+  const floorTbl = dec.tables.find(t => t.key === 'FLOOR_ESCAPE');
+  assert(floorTbl.rows.some(r => r.isHypotheticalFloor), 'Thiếu mã sàn thực phải bổ sung giả định về sàn');
+  const strongTbl = dec.tables.find(t => t.key === 'STRONG_LEAD');
+  assert(strongTbl.rows[0].statusText.includes('A:') && strongTbl.rows[0].statusText.includes('B:'), 'Bảng khỏe phải có nhánh A/B');
+  assert(/[+\-?]{5}/.test(strongTbl.rows[0].statusText), 'Bảng khỏe phải có chuỗi 5 dấu V6.1');
+});
+
+test('V61-05 & V61-06', 'M5 2 chiều + ATC trọng số 0 + Bảng Biến động ATC độc lập & Bất biến không đổi xếp hạng/lệnh', () => {
+  // Tạo đủ 45 nến liên tục HOSE + 1 nến ATC 14:45 có cú kéo +2.5%
+  const mkHoSeDay = (p5Px, pPx, cPx) => {
+    const bars = [];
+    let t = Math.floor(new Date('2026-12-31T09:15:00+07:00').getTime() / 1000);
+    for (let i = 0; i < 45; i++) {
+      const d = new Date(t * 1000);
+      const vn = sh.calendar.toVnComponents(d);
+      if (vn.hhmm >= 1130 && vn.hhmm < 1300) {
+        t = Math.floor(new Date('2026-12-31T13:00:00+07:00').getTime() / 1000);
+      }
+      const vn2 = sh.calendar.toVnComponents(new Date(t * 1000));
+      const px = vn2.hhmm === 1420 ? p5Px : (vn2.hhmm === 1425 ? pPx : 40000);
+      bars.push({
+        symbol: 'FPT', exchange: 'HOSE', timestamp: t, dateStr: '2026-12-31', timeLabel: vn2.timeLabel, hhmm: vn2.hhmm,
+        barKind: vn2.hhmm < 1130 ? 'CONTINUOUS_AM' : 'CONTINUOUS_PM', open: px, high: px, low: px, close: px, volume: 100000, source: 'VPS',
+      });
+      t += 300;
+    }
+    bars.push({
+      symbol: 'FPT', exchange: 'HOSE', timestamp: Math.floor(new Date('2026-12-31T14:45:00+07:00').getTime() / 1000),
+      dateStr: '2026-12-31', timeLabel: '14:45', hhmm: 1445, barKind: 'ATC', open: cPx, high: cPx, low: cPx, close: cPx, volume: 500000, source: 'VPS',
+    });
+    return bars;
+  };
+
+  const aPull = sh.v61.analyzeSymbolM5AndAtc({
+    symbol: 'FPT', sectorCode: 'TECH', exchange: 'HOSE',
+    d1Bar: { open: 40000, high: 41000, low: 39800, close: 41000, volume: 5000000 }, prevClose: 40000,
+    m5Bars: mkHoSeDay(40000, 40000, 41000), m5Source: 'VPS',
+  });
+  assert.strictEqual(aPull.m5CoverageStatus, 'FULL');
+  assert.strictEqual(aPull.m5Label, '(kéo giật)');
+  assert(Math.abs(aPull.dRaw - 2.5) < 0.01);
+
+  const aUpcom = sh.v61.analyzeSymbolM5AndAtc({ symbol: 'ACV', exchange: 'UPCOM', d1Bar: { open: 30000, high: 31000, low: 29500, close: 30300, volume: 100000 }, prevClose: 30000, m5Bars: [] });
+  assert.strictEqual(aUpcom.atcStatus, 'NOT_APPLICABLE');
+  assert(aUpcom.mergedTag.includes('ATC không áp dụng'));
+
+  const aZero = sh.v61.analyzeSymbolM5AndAtc({
+    symbol: 'VCB', exchange: 'HOSE', d1Bar: { open: 40000, high: 40500, low: 39800, close: 40000, volume: 5000000 }, prevClose: 40000,
+    m5Bars: mkHoSeDay(40000, 40000, 40000), m5Source: 'VPS',
+  });
+  const atcTbl = sh.v61.buildStandaloneAtcTable(new Map([['FPT', aPull], ['ACV', aUpcom], ['VCB', aZero]]), new Map([['FPT', { sector: 'CNTT' }]]), '2026-12-31');
+  assert.strictEqual(atcTbl.top10Pull.length, 1);
+  assert.strictEqual(atcTbl.top10Pull[0].symbol, 'FPT');
+  assert.strictEqual(atcTbl.zeroCount, 1); // VCB excluded from Top 10 pull/dump
+
+  // Kiểm bất biến trọng số 0: gắn nhãn kéo/đạp cực đoan không đổi TOP 1, V1 hay 8 bảng
+  const vni = makeDailyBars({ count: 65, startPrice: 1200, step: 1, volume: 500000000, startDate: '2026-09-15' });
+  const evalDate = vni[vni.length - 1].dateStr;
+  const ml = sh.SEED_INSTRUMENTS.slice(0, 25).map((inst, i) =>
+    sh.v61.computeV61SymbolBaseMetrics({ inst, dailyBars: makeDailyBars({ count: 65, startPrice: 25000, step: i % 2 === 0 ? 120 : -120, volume: 1500000, startDate: '2026-09-15' }), vnindexBars: vni, evalDateStr: evalDate })
+  );
+  const part = sh.v61.partitionAndScoreUniverse(ml, sh.v61.classifyV5MarketState({ vnindexBars: vni, metricsList: ml, evalDateStr: evalDate }));
+  const dec = sh.v61.buildV61DecisionTables({ partResult: part, targetDateStr: '2027-01-04' });
+  sh.v61.attachZeroWeightAnnotations(dec, new Map([['FPT', aPull], ['VCB', aZero]]));
+  assert.strictEqual(sh.v61.assertZeroWeightInvariance(dec.coreSnapshot, dec), true);
+});
+
+test('V61-07 & V61-08', 'Run modes (TPlus_AM khóa trước 09:00, trễ, ngày nghỉ, sau giờ), word budget <=80 & HTML chunk <3850', () => {
+  assert.strictEqual(sh.v61.resolveV61RunMode(new Date('2027-01-01T11:00:00+07:00')).runMode, 'HOLIDAY');
+  assert.strictEqual(sh.v61.resolveV61RunMode(new Date('2027-01-04T08:10:00+07:00')).runMode, 'OFFICIAL_PRE_MARKET');
+  assert.strictEqual(sh.v61.resolveV61RunMode(new Date('2027-01-04T10:30:00+07:00')).runMode, 'INTRADAY_TRIAL');
+  assert.strictEqual(sh.v61.resolveV61RunMode(new Date('2027-01-04T15:30:00+07:00')).runMode, 'POST_CLOSE_TRIAL');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sh-v61-test-'));
+  try {
+    const planPath = path.join(tmpDir, 'am.json');
+    const ledgerPath = path.join(tmpDir, 'led.json');
+    const vni = makeDailyBars({ count: 65, startPrice: 1200, step: 1, volume: 500000000, startDate: '2026-09-25' });
+    const dbs = { VNINDEX: vni, VN30: vni };
+    for (const inst of sh.SEED_INSTRUMENTS) dbs[inst.symbol] = makeDailyBars({ count: 65, startPrice: 25000, step: 80, volume: 1500000, startDate: '2026-09-25' });
+
+    const p1 = sh.v61.runV61PlanFromData({ now: new Date('2027-01-04T08:10:00+07:00'), dailyBarsBySymbol: dbs, planStorePath: planPath, ledgerFilePath: ledgerPath });
+    assert.strictEqual(p1.locked, true);
+    assert.strictEqual(p1.headerLabel, 'TPlus_AM_20270104 V6.1');
+
+    // Gọi lại 08:25 -> phải tái sử dụng bản khóa đầu tiên (không ghi đè)
+    const p2 = sh.v61.runV61PlanFromData({ now: new Date('2027-01-04T08:25:00+07:00'), dailyBarsBySymbol: dbs, planStorePath: planPath, ledgerFilePath: ledgerPath });
+    assert.strictEqual(p2.reusedLockedPlan, true);
+    assert.strictEqual(p2.runId, p1.runId);
+
+    // Kiểm tra format sạch đẹp cho khách hàng: không <pre>, không thuật ngữ nội bộ, rõ Vùng vào & SL
+    const html = sh.v61.formatV61PreOrIntraReport(p1);
+    assert(!html.includes('<pre>'), 'Không được dùng hộp <pre> gây khó đọc trên Telegram');
+    assert(!/\bZ1\b|\bZ2\b|Rg\/Rs1|rũ nông|rũ sâu/.test(html), 'Không được để thuật ngữ nội bộ (Z1/Z2/Rg/Rs1/rũ nông/rũ sâu)');
+    assert(html.includes('Vùng vào:') && html.includes('SL:'), 'Phải hiển thị rõ Vùng vào và SL');
+    const chunks = sh.v61.splitV61HtmlIntoTelegramChunks(html, 3850);
+    assert(chunks.length <= 3, `Bản sáng phải gọn <= 3 tin (thực tế: ${chunks.length})`);
+    assert(chunks.every(c => c.length <= 3850), 'Mọi mảnh Telegram phải <= 3850 ký tự');
+    assert(chunks.every(c => (c.match(/<b>/g) || []).length === (c.match(/<\/b>/g) || []).length), 'Thẻ <b> phải cân bằng trong từng mảnh');
+    assert(chunks.every(c => (c.match(/<i>/g) || []).length === (c.match(/<\/i>/g) || []).length), 'Thẻ <i> phải cân bằng trong từng mảnh');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('V61-09 & V61-10', 'Sổ V1 60tr (genesis 30/12, bội 200, xuyên ≥1 bước), V6 độc lập 100cp@O (TP/SL ceil), r(X) ATC', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sh-v61-eod-'));
+  try {
+    const ledgerPath = path.join(tmpDir, 'sim_ledger.json');
+    const dbs = {
+      VNINDEX: [
+        { dateStr: '2026-12-30', open: 1500, high: 1510, low: 1495, close: 1505, volume: 600000000 },
+        { dateStr: '2026-12-31', open: 1505, high: 1512, low: 1500, close: 1510, volume: 620000000 },
+      ],
+      PET: [{ dateStr: '2026-12-30', open: 53000, high: 53500, low: 52500, close: 52800, volume: 1000000 }],
+      FPT: [
+        { dateStr: '2026-12-30', open: 44000, high: 45000, low: 43900, close: 44600, volume: 4000000 },
+        { dateStr: '2026-12-31', open: 44500, high: 45200, low: 43900, close: 44900, volume: 4500000 },
+      ],
+    };
+    const r0 = sh.v61.runV61AfterMarketReconcile({ sessionDateStr: '2026-12-30', dailyBarsBySymbol: dbs, ledgerFilePath: ledgerPath });
+    assert.strictEqual(r0.ledger.navVnd, 60_000_000);
+    assert.strictEqual(r0.ledger.baseVnIndexClose, 1505);
+    assert.strictEqual(r0.ledger.genesisCheck20261230.find(x => x.symbol === 'PET').touched, true);
+
+    const mockLockedAm = {
+      locked: true,
+      runId: 'TPlus_AM_20261231_V61',
+      completedAt: '2026-12-31T08:15:00+07:00',
+      top1DailyV6: { id: 'D6-20261231-FPT', symbol: 'FPT', exchange: 'HOSE', strategy: 'B:Hỗ trợ', forced: false },
+      v1Inputs: [{
+        symbol: 'FPT', sector: 'Công nghệ', exchange: 'HOSE',
+        z1: { min: 43800, max: 44200 }, entryCeilVnd: 44200, slVnd: 43000, tp1Vnd: 46500, tp2Vnd: 49000,
+      }],
+      tables: [],
+    };
+    const r1 = sh.v61.runV61AfterMarketReconcile({
+      sessionDateStr: '2026-12-31', dailyBarsBySymbol: dbs, lockedAmPlanOverride: mockLockedAm, ledgerFilePath: ledgerPath,
+    });
+    assert.strictEqual(r1.ledger.v1FilledTotal, 1);
+    assert.strictEqual(r1.ledger.v1OpenLots[0].qty % 200, 0);
+    assert.strictEqual(r1.ledger.v6.simBuyCount, 1);
+    const v6Levels = sh.v61.computeV6DailyLevels(44500, 'HOSE');
+    assert.strictEqual(r1.ledger.v6.openLots[0].tpVnd, v6Levels.tpVnd);
+    assert.strictEqual(r1.ledger.v6.openLots[0].slVnd, v6Levels.slVnd);
+    assert(r1.ledger.v6.openLots[0].tpVnd > 44500 * 1.025); // covers +2% net after 0.2%/0.3% fees
+
+    // r(X) ATC retrace: kéo 40k -> 41k, hôm sau đóng 40.5k -> trả lại 50%
+    assert.strictEqual(sh.v61.calcAtcRetracePct(40000, 41000, 40500), 50);
+    assert.strictEqual(sh.v61.calcAtcRetracePct(40000, 41000, 41000), 0);
+    assert.strictEqual(sh.v61.calcAtcRetracePct(40000, 41000, 40000), 100);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+// ═══════════════════════════════════════════════════════════════
+// V7.0 (V6.2): ANTI-SHARK INSTITUTIONAL T+ DEFENSE TESTS
+// ═══════════════════════════════════════════════════════════════
+
+test('V70-01', 'Anti-Shark Fake ATC Mark-Up Veto & Pre-ATC Price Anchor (PET +6.43%/69.8% vol, VIB +1.47%/61.6% vol)', () => {
+  const petBars = makeDailyBars({ count: 65, startPrice: 44000, step: 140, volume: 600000, startDate: '2026-09-25' });
+  const petLast = petBars[petBars.length - 1];
+  petLast.open = 51800;
+  petLast.high = 53200;
+  petLast.low = 49400;
+  petLast.close = 53000;
+  petBars[petBars.length - 2].close = 52000;
+
+  const petAudit = {
+    m5CoverageStatus: 'FULL',
+    m5Label: '(kéo giật)',
+    atcStatus: 'VALID',
+    P: 49800,
+    C: 53000,
+    dRaw: 6.4257,
+    klAtcPct: 69.8,
+  };
+  const vPet = sh.antiSharkEngine.evaluateAntiSharkVerdict({
+    inst: { symbol: 'PET', isVn30: false },
+    bars: petBars,
+    prevClose: 52000,
+    m5Audit: petAudit,
+    tv20Bil: 30,
+  });
+  assert.strictEqual(vPet.atcM5.isFakeAtcPull, true, 'PET đỏ liên tục rồi kéo ATC +6.43% (69.8% KL) phải bị bắt');
+  assert.strictEqual(vPet.atcM5.paintedGreenInAtc, true, 'Phải gắn cờ đỏ suốt phiên kéo xanh ATC');
+  assert.strictEqual(vPet.anchorPriceVnd, 49800, 'Phải neo vùng mua theo giá thực trước ATC 49.80, không neo 53.00');
+  assert.strictEqual(vPet.hardBlockedForTPlusBuy, true, 'PET phải bị chặn cứng khỏi danh sách mua T+');
+
+  const vibBars = makeDailyBars({ count: 65, startPrice: 12000, step: 28, volume: 4000000, startDate: '2026-09-25' });
+  const vibLast = vibBars[vibBars.length - 1];
+  vibLast.close = 13800;
+  const vVib = sh.antiSharkEngine.evaluateAntiSharkVerdict({
+    inst: { symbol: 'VIB', isVn30: true },
+    bars: vibBars,
+    prevClose: 13700,
+    m5Audit: { m5CoverageStatus: 'FULL', m5Label: '(kéo giật)', atcStatus: 'VALID', P: 13600, C: 13800, dRaw: 1.47, klAtcPct: 61.6 },
+    tv20Bil: 59,
+  });
+  assert.strictEqual(vVib.atcM5.isFakeAtcPull, true, 'VIB 61.6% vol dồn ATC (+1.47%) phải bị bắt');
+  assert.strictEqual(vVib.anchorPriceVnd, 13600);
+  assert.strictEqual(vVib.hardBlockedForTPlusBuy, true);
+});
+
+test('V70-02', 'Anti-Shark Mathematical Bo-Cung & Blacklist Veto: SBT & PAN bị chặn, STB (VN30 thanh khoản thật) sạch', () => {
+  const cache = sh.marketDataProvider.loadDailyCache();
+  const dbs = cache?.barsBySymbol || {};
+  if (dbs.SBT?.length >= 60 && dbs.STB?.length >= 60 && dbs.PAN?.length >= 60) {
+    const sbtV = sh.antiSharkEngine.evaluateAntiSharkVerdict({ inst: sh.SEED_MAP.get('SBT'), bars: dbs.SBT });
+    const stbV = sh.antiSharkEngine.evaluateAntiSharkVerdict({ inst: sh.SEED_MAP.get('STB'), bars: dbs.STB });
+    const panV = sh.antiSharkEngine.evaluateAntiSharkVerdict({ inst: sh.SEED_MAP.get('PAN'), bars: dbs.PAN });
+    assert.strictEqual(sbtV.boCung.isBoCung, true, `SBT phải bị phát hiện bo cung toán học (cvVol15=${sbtV.boCung.cvVol15})`);
+    assert.strictEqual(sbtV.hardBlockedForTPlusBuy, true);
+    assert.strictEqual(panV.isBlacklist, true, 'PAN phải bị chặn blacklist');
+    assert.strictEqual(panV.hardBlockedForTPlusBuy, true);
+    assert.strictEqual(stbV.boCung.isBoCung, false, `STB (Sacombank VN30) tuyệt đối không được nhận nhầm là bo cung (cvVol15=${stbV.boCung.cvVol15})`);
+
+    // Kiểm tra cổng Universe chặn SBT & PAN
+    const uni = sh.universe.buildActiveUniverse({ SBT: dbs.SBT, PAN: dbs.PAN, STB: dbs.STB });
+    assert.strictEqual(uni.eligibleMap.has('SBT'), false, 'Universe phải loại SBT');
+    assert.strictEqual(uni.eligibleMap.has('PAN'), false, 'Universe phải loại PAN');
+  } else {
+    // Synthetic fallback if cache absent
+    const wash = makeDailyBars({ count: 30, startPrice: 20000, step: 50, volume: 1000000 }).map((b, i) => ({
+      ...b, volume: 1000000 + ((i % 2 === 0 ? 1 : -1) * 80000), low: b.open - 50, high: b.close, close: b.close,
+    }));
+    const res = sh.antiSharkEngine.detectWashTradingBoCung({ bars: wash, tv20Bil: 24, isVn30: false });
+    assert.strictEqual(res.isBoCung, true);
+  }
+});
+
+test('V70-03', 'Anti-Shark Case thực chiến BSI tháng 12/2026: Chặn bẫy cản kẹp hàng & phân phối vol lớn (không đề xuất retest 27.0-27.5)', () => {
+  const cache = sh.marketDataProvider.loadDailyCache();
+  const bsiBars = cache?.barsBySymbol?.BSI || [];
+  if (bsiBars.length >= 65) {
+    for (const dStr of ['2026-12-23', '2026-12-24', '2026-12-29', '2026-12-30', '2026-12-31']) {
+      const idx = bsiBars.findIndex(b => b.dateStr === dStr);
+      if (idx < 60) continue;
+      const slice = bsiBars.slice(0, idx + 1);
+      const last = slice[slice.length - 1];
+      const prev = slice[slice.length - 2];
+      const v = sh.antiSharkEngine.evaluateAntiSharkVerdict({ inst: sh.SEED_MAP.get('BSI'), bars: slice });
+      if (['2026-12-24', '2026-12-29', '2026-12-30', '2026-12-31'].includes(dStr)) {
+        assert.strictEqual(v.hardBlockedForTPlusBuy, true, `BSI ngày ${dStr} phải bị khóa mua T+ (${v.trapFlags.join(',')})`);
+      }
+      const dnaRes = sh.dnaEntryPlanner.evaluateDnaEntryPlan({
+        symbol: 'BSI', exchange: 'HOSE', sectorCode: 'SECURITIES',
+        feature: {
+          currentPrice: last.close,
+          changePct: ((last.close - prev.close) / prev.close) * 100,
+          daily: { closedBars: slice, ma9: 27000, ma20: 26300, atr14Pct: 3.5, rvolPartial: 1.0 },
+        },
+        dna: { medianAtrPct: 3.5, whipsawIndex: 0.30 },
+      });
+      if (['2026-12-24', '2026-12-29', '2026-12-30', '2026-12-31'].includes(dStr)) {
+        assert.strictEqual(dnaRes.entryTactic, 'NO_BUY_OVERHEAD_WALL_OR_DISTRIBUTION', `dnaEntryPlanner BSI ${dStr} không được xúi retest`);
+        assert.strictEqual(dnaRes.capMaxGrade, 'C');
+        assert.strictEqual(dnaRes.customEntryZone, null);
+      }
+    }
+  }
+});
+
+test('V70-04', 'Anti-Shark Chặn bẫy sách vở tăng trần/nóng hôm nay (VJC +6.8%): isSpikeChaseTrap = true', () => {
+  const bars = makeDailyBars({ count: 65, startPrice: 140000, step: 150, volume: 800000, startDate: '2026-09-25' });
+  const prevC = bars[bars.length - 2].close;
+  bars[bars.length - 1].close = Math.round(prevC * 1.068);
+  bars[bars.length - 1].high = Math.round(prevC * 1.069);
+  const v = sh.antiSharkEngine.evaluateAntiSharkVerdict({ inst: { symbol: 'VJC', isVn30: true }, bars, prevClose: prevC });
+  assert.strictEqual(v.isSpikeChaseTrap, true);
+  assert.strictEqual(v.hardBlockedForTPlusBuy, true);
+});
+
+test('V70-05', 'Anti-Shark Telegram Formatter sạch đẹp: hiện tỷ trọng tiền mặt, khối 🦈 cảnh báo bẫy, không <pre>, không jargon', () => {
+  const vni = makeDailyBars({ count: 65, startPrice: 1550, step: -0.5, volume: 600000000, startDate: '2026-09-25' });
+  const dbs = { VNINDEX: vni, VN30: vni };
+  for (const inst of sh.SEED_INSTRUMENTS) {
+    dbs[inst.symbol] = makeDailyBars({ count: 65, startPrice: 25000, step: inst.symbol === 'VJC' ? 120 : -20, volume: 1800000, startDate: '2026-09-25' });
+  }
+  const m5Mock = new Map([
+    ['PET', { m5Source: 'VPS', m5Bars: [] }],
+  ]);
+  // Inject a fake ATC bar via direct check on VJC surge
+  const vjcArr = dbs.VJC;
+  vjcArr[vjcArr.length - 1].close = Math.round(vjcArr[vjcArr.length - 2].close * 1.068);
+  vjcArr[vjcArr.length - 1].high = vjcArr[vjcArr.length - 1].close;
+
+  const plan = sh.v61.runV61PlanFromData({
+    now: new Date('2027-01-01T11:00:00+07:00'),
+    dailyBarsBySymbol: dbs,
+    m5AuditDataBySymbol: m5Mock,
+    dryRun: true,
+  });
+  assert(plan.sharkTrapWarnings && plan.sharkTrapWarnings.length > 0, 'Phải có cảnh báo bẫy cá mập');
+  assert(!plan.v1Inputs.some(x => x.symbol === 'VJC'), 'VJC tăng trần +6.8% không được lọt v1Inputs');
+  const html = sh.v61.formatV61PreOrIntraReport(plan);
+  assert(html.includes('Quản trị vốn:'), 'Phải nêu tỷ trọng tiền mặt');
+  assert(html.includes('TOP 10 MÃ ĐỐI ỨNG'), 'Phải đủ Top 10 mã đối ứng');
+  assert(html.includes('TOP 10 CP T+'), 'Phải đủ Top 10 CP T+ & chờ mua');
+  assert(html.includes('CẦN TRÁNH — BẪY CÁ MẬP'), 'Phải hiển thị khối Cần tránh ngắn gọn');
+  assert(!html.includes('<pre>'), 'Không được dùng hộp <pre>');
+  assert(!/\bZ1\b|\bZ2\b|Rg\/Rs1|rũ nông|rũ sâu/.test(html), 'Không được có thuật ngữ nội bộ');
+  const chunks = sh.v61.splitV61HtmlIntoTelegramChunks(html, 3850);
+  assert(chunks.length <= 3, `Bản sáng phải gọn <= 3 tin (thực tế: ${chunks.length})`);
+  assert(chunks.every(c => (c.match(/<b>/g) || []).length === (c.match(/<\/b>/g) || []).length), 'Thẻ <b> cân bằng');
+  assert(chunks.every(c => (c.match(/<i>/g) || []).length === (c.match(/<\/i>/g) || []).length), 'Thẻ <i> cân bằng');
+});
+
 console.log('\n═══════════════════════════════════════════════════════════════');
-console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V6.0: ${passed} PASSED | ${failed} FAILED`);
+console.log(`🏁 KẾT QUẢ TEST STOCK HUNTER V7 (ANTI-SHARK): ${passed} PASSED | ${failed} FAILED`);
 console.log('═══════════════════════════════════════════════════════════════\n');
 
 if (failed > 0) process.exit(1);

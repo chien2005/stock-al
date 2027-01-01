@@ -16,6 +16,7 @@
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { roundToTick, getTickSize } = require('../core/tickRules');
 const { evaluateDnaEntryPlan } = require('./dnaEntryPlanner');
+const { analyzeOverheadSupplyAndWall } = require('./antiSharkEngine');
 
 const GRADE_META = {
   S: {
@@ -146,10 +147,17 @@ function buildAdaptiveTPlusPlan({ symbol, exchange = 'HOSE', feature, zones, exi
   const stopDistancePct = entryWorst > 0 ? parseFloat((((entryWorst - stopVnd) / entryWorst) * 100).toFixed(2)) : 4.5;
 
   // TP1: kháng cự gần nhất (> +3.2%) hoặc measured move 2.1 * ATR (tối thiểu +4.5%)
+  // Anti-Shark V7: trên dữ liệu thật (closedBars >= 25), giới hạn TP1 theo cản thật để không bịa R:R xuyên trần bê tông!
   const resZones = (zones?.resistanceZones || []).filter(z => z.low > entryWorst * 1.032);
   let tp1Vnd = resZones[0] ? roundToTick(resZones[0].low, exchange, 'floor') : null;
   if (!tp1Vnd) {
     tp1Vnd = roundToTick(Math.max(entryWorst + atrD * 2.1, entryWorst * 1.055), exchange, 'floor');
+  }
+  if (Array.isArray(d.closedBars) && d.closedBars.length >= 25) {
+    const wall = analyzeOverheadSupplyAndWall({ bars: d.closedBars, refPriceVnd: entryWorst });
+    if (!wall.isBlueSkyCleanAir && Number.isFinite(wall.trueResistanceVnd) && wall.trueResistanceVnd > entryWorst * 1.003) {
+      tp1Vnd = Math.min(tp1Vnd, roundToTick(wall.trueResistanceVnd, exchange, 'floor'));
+    }
   }
   const tp1GainPct = entryWorst > 0 ? parseFloat((((tp1Vnd - entryWorst) / entryWorst) * 100).toFixed(2)) : 5.5;
 
@@ -266,6 +274,9 @@ function gradeSingleStockTPlus({
   }
   if (specialWatchEpisode?.state === 'B0_FALLING_KNIFE') {
     hardBlockReasons.push('B0_FALLING_KNIFE');
+  }
+  if (inst.fundamentalClass === 'PUMP_DUMP_BLACKLIST') {
+    hardBlockReasons.push('PUMP_DUMP_BLACKLIST');
   }
 
   if (hardBlockReasons.length > 0) {
@@ -434,6 +445,7 @@ function gradeSingleStockTPlus({
     dna,
     sectorState,
     quote,
+    marketRegime,
   });
 
   if (dnaPlan.isTrueTrendLeader) {
@@ -441,6 +453,8 @@ function gradeSingleStockTPlus({
   }
   if (dnaPlan.entryTactic === 'LOOSE_BASE_RETEST_READY') {
     passedTags.unshift('Retest nền chặt cạn vol');
+  } else if (dnaPlan.entryTactic === 'NO_BUY_OVERHEAD_WALL_OR_DISTRIBUTION') {
+    missingTags.unshift('Sát cản kẹp hàng / có nến phân phối');
   } else if (dnaPlan.entryTactic === 'NO_BUY_LOOSE_EXTENDED') {
     missingTags.unshift('Biên lỏng thiếu nền — cấm đuổi');
   } else if (dnaPlan.entryTactic === 'WAIT_DEEP_BASE_RETEST') {
@@ -477,6 +491,8 @@ function gradeSingleStockTPlus({
 
   // ── 3. PHÂN HẠNG MINH BẠCH S / A / B / C / D ──
   const isMarketPanic = marketRegime?.regime === 'PANIC';
+  const isWeakMarketChop = marketRegime?.regime === 'DOWNTREND'
+    || (marketRegime?.regime === 'RANGE_NARROW' && (marketRegime?.breadth?.pctAboveMA20 ?? 50) < 38);
   const isBlockedChaseByDna = Boolean(dnaPlan.capMaxGrade) || (dnaPlan.dnaClass !== 'TIGHT_DNA' && (nearCeiling || changePct > (STOCK_HUNTER_CONFIG.strategies.maxSingleDayGainChase || 5.5)));
   const rrNet = plan?.rrNet ?? 0;
 
@@ -486,7 +502,7 @@ function gradeSingleStockTPlus({
   } else if (
     !isMarketPanic &&
     !isBlockedChaseByDna &&
-    (approvedBuy || (tplusScore >= 72 && stage !== 'STAGE_4_MARKDOWN' && (aboveMA9 || aboveMA20) && rrNet >= 1.35))
+    (approvedBuy || (!isWeakMarketChop && tplusScore >= 72 && stage !== 'STAGE_4_MARKDOWN' && (aboveMA9 || aboveMA20) && rrNet >= 1.35))
   ) {
     grade = 'A';
   } else if (tplusScore >= 58 && stage !== 'STAGE_4_MARKDOWN') {
@@ -497,10 +513,13 @@ function gradeSingleStockTPlus({
     grade = 'D';
   }
 
-  // Áp trần hạng theo kỷ luật DNA (ví dụ mã biên lỏng tăng không nền tối đa hạng C — Quan sát, không cho mua đuổi)
+  // Áp trần hạng theo kỷ luật DNA & Anti-Shark (sát cản phân phối / biên lỏng thiếu nền tối đa C)
   const gradeOrder = { S: 5, A: 4, B: 3, C: 2, D: 1, F: 0 };
   if (!approvedBuy && dnaPlan.capMaxGrade && gradeOrder[grade] > gradeOrder[dnaPlan.capMaxGrade]) {
     grade = dnaPlan.capMaxGrade;
+  }
+  if (!approvedBuy && dnaPlan.entryTactic === 'NO_BUY_OVERHEAD_WALL_OR_DISTRIBUTION' && rrNet < 0.9 && gradeOrder[grade] > gradeOrder.C) {
+    grade = 'C';
   }
 
   const pattern = inferTPlusPatternTag({

@@ -20,6 +20,9 @@ const { config } = require('./config');
 const {
   runStockHunterScan,
   runMorningStockStrategyReport,
+  runV61MorningPlanJob,
+  runV61IntradaySnapshotJob,
+  runV61AfterMarketJob,
   runIntradayShockCheck,
   getLedgerService,
   getStateStore,
@@ -39,6 +42,7 @@ const {
   journalSyncService,
   notifierService,
   getInstrumentMeta,
+  v61,
 } = require('./stock_hunter');
 const { isLotSettledAt } = require('./stock_hunter/core/calendar');
 const {
@@ -88,7 +92,11 @@ function startBotHandler() {
     bot.onText(/^\/help/, handleHelpCommand);
     bot.onText(/^\/gia\s+(.+)/i, handlePriceCommand);
     bot.onText(/^\/quet/i, handleScanCommand);
-    bot.onText(/^\/(plan_cs|tritier|batday|trunghan|list0810)\b/i, handleMorningTriTierCommand);
+    bot.onText(/^\/(v61|truocphien|kehoachtplus|plan_cs)\b/i, handleV61PlanCommand);
+    bot.onText(/^\/trongphien\b/i, handleV61IntradayCommand);
+    bot.onText(/^\/(sauphien|sov61|backtest_cs)\b/i, handleV61AfterMarketCommand);
+    bot.onText(/^\/atc_cs\b/i, handleV61AtcCommand);
+    bot.onText(/^\/(tritier|batday|trunghan|list0810)\b/i, handleMorningTriTierCommand);
     bot.onText(/^\/(top10|tplus|rank)\b/i, handleTop10TPlusCommand);
     bot.onText(/^\/mua\s+(.+)/i, handleBuyFillCommand);
     bot.onText(/^\/ban\s+(.+)/i, handleSellFillCommand);
@@ -189,8 +197,12 @@ async function handleStartCommand(msg) {
 async function handleHelpCommand(msg) {
   const chatId = msg.chat.id;
   const help = `📖 <b>AI STOCK HUNTER v6.0 (CHIẾN LƯỢC 3 TẦNG 08:10 &amp; ANTI-SHARK) &amp; VN30F V16 APEX SNIPER</b>\n\n` +
-    `<b>📌 Lệnh Cơ sở (VN30 + &gt;100 mã ngành chủ lực):</b>\n` +
-    `<code>/plan_cs</code> (hoặc <code>/tritier</code>, <code>/batday</code>) - Bản tin Chiến lược 3 Tầng đầu ngày (T+ DNA | Trung hạn Định giá | Bắt đáy sớm Buffett + List chuẩn bị bắt đáy)\n` +
+    `<b>📌 Lệnh Cơ sở (149 mã nền V6.1 + 30/30 VN30):</b>\n` +
+    `<code>/v61</code> (hoặc <code>/plan_cs</code>, <code>/truocphien</code>) - Kế hoạch T+ V6.1 (TOP 1 DAILY V6 • V1 • 8×TOP 10 • M5 • ATC)\n` +
+    `<code>/trongphien</code> - Ảnh chụp trong phiên (kiểm vùng Z1 mất &amp; nhánh B M15, không sửa bản khóa sáng)\n` +
+    `<code>/sauphien</code> (hoặc <code>/sov61</code>) - Sổ T+ V1 (60tr) + TOP 1 DAILY V6 + Backtest V6.1\n` +
+    `<code>/atc_cs</code> - Bảng độc lập Biến động ATC (TOP 10 KÉO / ĐẠP) &amp; Hồ sơ tháng\n` +
+    `<code>/tritier</code> (hoặc <code>/batday</code>) - Bản tin Chiến lược 3 Tầng V6.0 (T+ DNA | Trung hạn | Bắt đáy Buffett)\n` +
     `<code>/quet</code> - Quét toàn bộ Universe (136 mã) kèm Top 10 T+ &amp; Trí nhớ AI Agent\n` +
     `<code>/top10</code> (hoặc <code>/tplus</code>) - Bảng xếp hạng Top 10 CP Trading T+ theo mức độ (S/A/B/C)\n` +
     `<code>/som</code> - Radar phát hiện sớm bám MA9 / Rũ bỏ lấy lại nền (S08/S09/S10)\n` +
@@ -266,6 +278,74 @@ async function handleScanCommand(msg) {
     await sendSafeTelegramMessage(chatId, report);
   } catch (error) {
     await bot.sendMessage(chatId, `❌ Lỗi quét: ${error.message}`);
+  }
+}
+
+async function handleV61PlanCommand(msg) {
+  const chatId = msg.chat.id;
+  await bot.sendMessage(chatId, '⏳ Đang chạy Kế hoạch T+ V6.1 (149 mã + VN30, M5 & ATC trọng số 0)...');
+  try {
+    const { html } = await runV61MorningPlanJob({ sendTelegram: false, dryRun: false });
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await bot.sendMessage(chatId, chunk, { parse_mode: 'HTML' });
+    }
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi chạy V6.1: ${error.message}`);
+  }
+}
+
+async function handleV61IntradayCommand(msg) {
+  const chatId = msg.chat.id;
+  await bot.sendMessage(chatId, '⏳ Đang chụp ảnh trong phiên V6.1 (không ghi đè bản khóa sáng)...');
+  try {
+    const { html } = await runV61IntradaySnapshotJob({ sendTelegram: false });
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await bot.sendMessage(chatId, chunk, { parse_mode: 'HTML' });
+    }
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi ảnh chụp trong phiên V6.1: ${error.message}`);
+  }
+}
+
+async function handleV61AfterMarketCommand(msg) {
+  const chatId = msg.chat.id;
+  await bot.sendMessage(chatId, '⏳ Đang đọc/đối soát Sổ T+ mô phỏng V1 + TOP 1 DAILY V6 + Backtest V6.1...');
+  try {
+    const { html } = await runV61AfterMarketJob({ sendTelegram: false });
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await bot.sendMessage(chatId, chunk, { parse_mode: 'HTML' });
+    }
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi đối soát sau phiên V6.1: ${error.message}`);
+  }
+}
+
+async function handleV61AtcCommand(msg) {
+  const chatId = msg.chat.id;
+  try {
+    const { plan } = await runV61MorningPlanJob({ sendTelegram: false, dryRun: true });
+    const atc = plan.atcTable;
+    const prof = v61.loadAtcMonthlyProfile();
+    const lines = [
+      `⏱️ <b>BIẾN ĐỘNG CUỐI PHIÊN ATC — ${atc?.evalDateStr || plan.dataAnchorDateStr}</b>`,
+      `<i>Độ phủ hợp lệ: ${atc?.validCount || 0}/${atc?.eligibleCount || 0} mã</i>`,
+      '━━━━━━━━━━━━━━━━━━',
+      '🟢 <b>Kéo tăng mạnh (tránh FOMO mua đuổi):</b>',
+      ...((atc?.top10Pull || []).length > 0
+        ? atc.top10Pull.map((r, i) => `${i + 1}. <b>${r.symbol}</b> (+${r.dRaw.toFixed(2)}%${Number.isFinite(r.klAtcPct) ? ` • ${r.klAtcPct.toFixed(0)}% KL` : ''})`)
+        : ['• <i>Không có mã kéo đáng kể.</i>']),
+      '',
+      '🔴 <b>Bị bán mạnh (chờ cân bằng ổn định):</b>',
+      ...((atc?.top10Dump || []).length > 0
+        ? atc.top10Dump.map((r, i) => `${i + 1}. <b>${r.symbol}</b> (${r.dRaw.toFixed(2)}%${Number.isFinite(r.klAtcPct) ? ` • ${r.klAtcPct.toFixed(0)}% KL` : ''})`)
+        : ['• <i>Không có mã bị bán đáng kể.</i>']),
+    ];
+    if (prof?.summary) {
+      lines.push('', `📊 <i>Thống kê tháng ${prof.monthKey}: ${prof.summary.totalEvents} phiên • giữ sau kéo ${prof.summary.pullHeld50Pct ?? '—'}% • hồi sau đạp ${prof.summary.dumpRecovered50Pct ?? '—'}%</i>`);
+    }
+    await bot.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+  } catch (error) {
+    await bot.sendMessage(chatId, `❌ Lỗi đọc /atc_cs: ${error.message}`);
   }
 }
 

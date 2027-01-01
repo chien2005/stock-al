@@ -38,6 +38,7 @@ const {
   runMorningTriTierReport,
   checkAndNotifyIntradayTriTierTriggers,
 } = require('./morningTriTierService');
+const v61 = require('../v61');
 const { fetchLiveVN30Symbols } = require('../../vn30Resolver');
 const { evaluateExitForSymbol } = require('../engines/exitEngine');
 const { LedgerService } = require('./ledgerService');
@@ -521,9 +522,45 @@ async function runMorningStockStrategyReport({ label = '08:10 SÁNG', sendTelegr
   });
 }
 
+async function runV61MorningPlanJob({ sendTelegram = true, forceRefresh = false, dryRun = false } = {}) {
+  const plan = await v61.runV61Plan({ dryRun, forceRefresh, fetchM5: true });
+  const html = v61.formatV61PreOrIntraReport(plan);
+  if (sendTelegram) {
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await sendTelegramMessage(chunk);
+    }
+  }
+  return { plan, html };
+}
+
+async function runV61IntradaySnapshotJob({ sendTelegram = false } = {}) {
+  const plan = await v61.runV61Plan({ explicitMode: 'INTRADAY', dryRun: true, fetchM5: true });
+  const html = v61.formatV61PreOrIntraReport(plan);
+  if (sendTelegram) {
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await sendTelegramMessage(chunk);
+    }
+  }
+  return { plan, html };
+}
+
+async function runV61AfterMarketJob({ sendTelegram = true, sessionDateStr = null } = {}) {
+  const res = v61.runV61AfterMarketReconcile({ sessionDateStr });
+  const html = v61.formatV61AfterMarketReport(res);
+  if (sendTelegram) {
+    for (const chunk of v61.splitV61HtmlIntoTelegramChunks(html, 3850)) {
+      await sendTelegramMessage(chunk);
+    }
+  }
+  return { res, html };
+}
+
 module.exports = {
   runStockHunterScan,
   runMorningStockStrategyReport,
+  runV61MorningPlanJob,
+  runV61IntradaySnapshotJob,
+  runV61AfterMarketJob,
   runFastPositionGuardian,
   runIntradayShockCheck,
   runNewsCatalystPoll,

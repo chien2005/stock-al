@@ -13,6 +13,7 @@
 
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { roundToTick } = require('../core/tickRules');
+const { analyzeOverheadSupplyAndWall, detectDistributionAndWhipsaw } = require('./antiSharkEngine');
 
 // Các ngành bản chất có hệ số Beta cao, khi tăng trần cần kiểm định nền tích lũy kỹ
 const INHERENT_HIGH_BETA_SECTORS = new Set(['SECURITIES', 'STEEL_MAT', 'REAL_ESTATE']);
@@ -25,6 +26,7 @@ function evaluateDnaEntryPlan({
   dna = null,
   sectorState = null,
   quote = null,
+  marketRegime = null,
 }) {
   const cfg = STOCK_HUNTER_CONFIG.triTierMorning || {};
   const tightAtrMax = cfg.tightDnaMaxAtrPct ?? 2.35;
@@ -96,11 +98,54 @@ function evaluateDnaEntryPlan({
       : 6;
   }
 
-  // 3. Quy tắc Chọn Điểm Mua T+ Theo DNA & Kiểm Định Quá Trình Tích Lũy Trước Nổ
+  // 3. Anti-Shark V7: Kiểm tra vùng cản kẹp hàng & nến xả phân phối trên dữ liệu thật (closedBars >= 25)
+  const sb = d.surgeBase || null;
+  const hasRealClosedBars = Array.isArray(d.closedBars) && d.closedBars.length >= 25;
+  let overheadWall = null;
+  let distInfo = null;
+  if (hasRealClosedBars) {
+    overheadWall = analyzeOverheadSupplyAndWall({ bars: d.closedBars, refPriceVnd: price });
+    distInfo = detectDistributionAndWhipsaw(d.closedBars);
+    const hasRecentSurge = Boolean(sb?.hasRecentSurge && sb.daysSinceSurge <= 5);
+    const nearWallTrap = Boolean(!overheadWall.isBlueSkyCleanAir && overheadWall.roomToResistancePct < 4.2);
+    const heavyOverheadTrap = Boolean((overheadWall.overheadSupplyRatio ?? 0) > 1.35 && (changePct >= 2.5 || hasRecentSurge));
+    const distributionWhipsawTrap = Boolean(distInfo.hasFailedBreakoutDump || distInfo.hasChurningStall);
+
+    if (nearWallTrap || heavyOverheadTrap || distributionWhipsawTrap) {
+      const reasons = [];
+      if (distInfo.detailVi) reasons.push(distInfo.detailVi);
+      if (overheadWall.trueResistanceVnd && !overheadWall.isBlueSkyCleanAir) {
+        reasons.push(`sát cản kẹp hàng ${(overheadWall.trueResistanceVnd / 1000).toFixed(2)}k (dư địa +${overheadWall.roomToResistancePct.toFixed(1)}%)`);
+      }
+      return {
+        dnaClass,
+        dnaLabelVi,
+        effAtrPct,
+        sectorTightnessState: sectorState?.tightnessState || 'BALANCED',
+        sectorTightnessLabelVi: sectorState?.tightnessLabelVi || 'Cân bằng',
+        isTrueTrendLeader,
+        isHealthyRestingDip,
+        leaderPersistenceBonus: 0,
+        entryTactic: 'NO_BUY_OVERHEAD_WALL_OR_DISTRIBUTION',
+        tacticLabelVi: 'Sát cản kẹp hàng / Có nến phân phối — Ngừng mua',
+        tacticActionVi: `CẤM kê mua retest! ${reasons.length ? reasons.join(', ') : 'Áp lực xả cuối sóng'} — đứng ngoài tránh bẫy trần sàn`,
+        chasePenaltyPts: 16,
+        retestBonusPts: 0,
+        capMaxGrade: 'C',
+        customEntryZone: null,
+        priorBaseWidth15dPct: sb?.baseWidth15dPct ?? null,
+        isTightPriorBase: sb?.isTightPriorBase ?? null,
+        overheadWall,
+        distInfo,
+      };
+    }
+  }
+
+  // 4. Quy tắc Chọn Điểm Mua T+ Theo DNA & Kiểm Định Quá Trình Tích Lũy Trước Nổ
   const nearCeiling = Boolean(quote?.ceilingVnd && price >= quote.ceilingVnd * 0.992);
   const surgeToday = nearCeiling || changePct >= 4.2;
   const bigCeilingSurgeToday = nearCeiling || changePct >= 5.2;
-  const sb = d.surgeBase || null;
+  const weakMarketRegime = ['DOWNTREND', 'PANIC', 'RANGE_NARROW'].includes(marketRegime?.regime);
 
   let entryTactic = isTrueTrendLeader ? 'BUY_MA9_PULLBACK' : 'WAIT_TREND_TRIGGER';
   let tacticLabelVi = isTrueTrendLeader ? 'Khỏe kép MA9>MA20 — Canh nhúng mua' : 'Theo dõi chờ lấy lại MA9/MA20';
@@ -115,7 +160,14 @@ function evaluateDnaEntryPlan({
   if (dnaClass === 'TIGHT_DNA') {
     if (surgeToday) {
       const overextendedFar = (d.distMA20Atr ?? 0) >= 2.7;
-      if (!overextendedFar && isTrueTrendLeader) {
+      const overheadBlocksShallow = hasRealClosedBars && ((overheadWall?.overheadSupplyRatio ?? 0) > 0.8 || weakMarketRegime);
+      if (overheadBlocksShallow) {
+        entryTactic = 'WAIT_TIGHT_PULLBACK';
+        tacticLabelVi = 'Vừa tăng mạnh — Chờ hàng T+2.5 kiểm định cung';
+        tacticActionVi = 'Không mua đuổi hay kê retest vội sau phiên tăng mạnh; chờ T+2.5 về giữ nền cạn vol';
+        chasePenaltyPts = 10;
+        capMaxGrade = 'C';
+      } else if (!overextendedFar && isTrueTrendLeader) {
         // Ví dụ FPT tăng 5% từ 45 -> 47 trong cấu trúc biên chặt: KHÔNG phạt nặng, hướng dẫn canh rũ nông mua!
         entryTactic = 'BUY_SHALLOW_SHAKEOUT';
         tacticLabelVi = 'DNA Chặt vừa bứt nền — Canh rũ nông';
@@ -229,6 +281,8 @@ function evaluateDnaEntryPlan({
     customEntryZone,
     priorBaseWidth15dPct: sb?.baseWidth15dPct ?? null,
     isTightPriorBase: sb?.isTightPriorBase ?? null,
+    overheadWall,
+    distInfo,
   };
 }
 

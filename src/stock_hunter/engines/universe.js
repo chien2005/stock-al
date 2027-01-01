@@ -13,6 +13,7 @@
 const { STOCK_HUNTER_CONFIG } = require('../config/stockHunterConfig');
 const { SEED_INSTRUMENTS } = require('../config/universeSeed');
 const { getQualityProfile } = require('../config/qualityProfiles');
+const { detectWashTradingBoCung } = require('./antiSharkEngine');
 
 function computeMedian(values) {
   if (!Array.isArray(values) || values.length === 0) return 0;
@@ -168,9 +169,12 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     failReasons.push('U05_LOW_MARKET_CAP');
   }
 
-  // U06 / U07: Material risk event & 2-Tier Quality Classification
+  // U06 / U07: Material risk event, Blacklist & 2-Tier Quality Classification
   if (metadataOverride.materialEventBlock === true) {
     failReasons.push('U07_MATERIAL_EVENT_BLOCK');
+  }
+  if (metadataOverride.fundamentalClass === 'PUMP_DUMP_BLACKLIST') {
+    failReasons.push('U06_PUMP_DUMP_BLACKLIST');
   }
 
   let qualityState = 'UNKNOWN';
@@ -221,6 +225,16 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     }
   }
 
+  // U09: Bộ lọc toán học chống Bo Cung / Quay tay vẽ nến (bắt SBT, NAB, SSB, PDR...)
+  const boCungCheck = detectWashTradingBoCung({
+    bars: validBars,
+    tv20Bil: liq.medianValue20 / 1e9,
+    isVn30: Boolean(instrument.isVn30),
+  });
+  if (boCungCheck.isBoCung) {
+    failReasons.push('U09_BO_CUNG_WASH_TRADE');
+  }
+
   const qualityPermitted = cfg.requireVerifiedQualityProfile
     ? qualityState === 'QUALITY_TIER_A'
     : (qualityState === 'QUALITY_TIER_A' || qualityState === 'QUALITY_TIER_B');
@@ -242,6 +256,8 @@ function evaluateInstrumentGates(instrument, dailyBars = [], realtimeQuote = nul
     liqRatio9vs20: liq.liqRatio9vs20,
     liqRatio20vs50: liq.liqRatio20vs50,
     historyBarsCount: validBars.length,
+    fundamentalClass: metadataOverride.fundamentalClass || null,
+    isBoCung: boCungCheck.isBoCung,
     qualityState,
     qualityTier,
   };

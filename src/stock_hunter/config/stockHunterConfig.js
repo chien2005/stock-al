@@ -37,8 +37,8 @@ const HOLIDAYS_BY_YEAR = {
 const ALL_HOLIDAYS = Object.values(HOLIDAYS_BY_YEAR).flat();
 
 const STOCK_HUNTER_CONFIG = {
-  schemaVersion: '6.0',
-  ruleVersion: '6.0.0',
+  schemaVersion: '6.1',
+  ruleVersion: '6.1.0',
   mode: (process.env.SH_MODE || 'paper').toLowerCase(), // 'research' | 'paper' | 'live_advisory'
 
   market: {
@@ -241,6 +241,31 @@ const STOCK_HUNTER_CONFIG = {
     topActiveBottomDisplayCount: 6,
     topPrepareBottomDisplayCount: 6,
     intradayTriggerAlertEnabled: process.env.SH_TRITIER_INTRADAY_ALERT !== 'false',
+  },
+
+  // V6.1: Trước phiên (TPlus_AM_YYYYMMDD) • Trong phiên (Snapshot) • Sau phiên (Sổ V1 60tr + TOP 1 DAILY V6 + Backtest 5 yếu tố & ATC)
+  v61: {
+    enabled: process.env.SH_V61_ENABLED !== 'false',
+    morningLockCron: process.env.SH_V61_MORNING_CRON || '10 8 * * 1-5',
+    afterMarketCron: process.env.SH_V61_AFTER_MARKET_CRON || '10 15 * * 1-5',
+    buyFeeRate: 0.002,              // 0.20% mua trọn gói
+    sellFeeRate: 0.003,             // 0.30% bán trọn gói (gồm thuế + trượt giá giả định)
+    v1InitialCapitalVnd: 60_000_000,
+    v1GenesisDate: '2026-12-30',
+    v1MaxOpenPositions: 2,
+    v1MaxPerSector: 1,
+    v1MaxAllocPct: 0.20,
+    v1MaxRiskPct: 0.005,
+    v1LotMultiple: 200,
+    v1DrawdownLockPct: 0.05,
+    v1MaxHoldSessions: 10,
+    v6LotShares: 100,
+    v6TargetNetPct: 0.02,
+    v6StopNetPct: -0.02,
+    v6MaxHoldSessions: 5,
+    v6ForceEdgeMinScore: 62,
+    proseWordBudget: 80,
+    m5CrossCheckNonVn30: process.env.SH_V61_M5_CROSSCHECK !== 'false',
   },
 };
 
